@@ -1,0 +1,103 @@
+# Builds every firmware on each push, runs the host tests, and on a "v*" tag
+# publishes a GitHub Release. The DialOS OTA page ("Atualizar do GitHub") fetches
+#   releases/latest/download/dialos-diag-s3.bin
+# so tagging is all it takes to ship an update to the Dial, from the iPad.
+name: build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run DialLink host tests (ASan/UBSan)
+        run: |
+          cmake -S tests -B build/tests -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build/tests -j
+          ctest --test-dir build/tests --output-on-failure
+
+  firmware:
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v6.1.1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: diag-s3
+            target: esp32s3
+            artifact: dialos-diag-s3
+          - project: dialcore-diag
+            target: esp32
+            artifact: dialcore-diag
+          - project: zprobe-c6-usb-test
+            target: esp32c6
+            artifact: zprobe-c6-usb-test
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="0.0.0-dev.$(git rev-parse --short HEAD 2>/dev/null || echo ${GITHUB_SHA::7})"
+          fi
+          echo "DIALOS_VERSION=$v" >> "$GITHUB_ENV"
+          echo "Version: $v"
+      - name: Build
+        working-directory: firmware/${{ matrix.project }}
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py set-target ${{ matrix.target }}
+          idf.py build
+          idf.py merge-bin -o ${{ matrix.artifact }}-full.bin
+      - name: Collect
+        run: |
+          b=firmware/${{ matrix.project }}/build
+          mkdir -p out
+          cp "$b/${{ matrix.artifact }}.bin" out/
+          cp "$b/${{ matrix.artifact }}-full.bin" out/
+          cp "$b/${{ matrix.artifact }}.elf" out/
+          cp "$b/flash_args" "out/${{ matrix.artifact }}.flash_args"
+          (cd out && sha256sum *.bin > ${{ matrix.artifact }}.sha256)
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [host-tests, firmware]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          gh release create "$GITHUB_REF_NAME" dist/*.bin dist/*.sha256 dist/*.elf dist/*.flash_args \
+            --repo "$GITHUB_REPOSITORY" --title "DialOS $GITHUB_REF_NAME" --generate-notes
