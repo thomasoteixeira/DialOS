@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components")
+set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components/dialink" "${CMAKE_CURRENT_LIST_DIR}/../../components/dialink_node")
 if(DEFINED ENV{DIALOS_VERSION})
     set(PROJECT_VER "$ENV{DIALOS_VERSION}")
 else()
