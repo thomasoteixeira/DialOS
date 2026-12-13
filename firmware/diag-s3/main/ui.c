@@ -77,13 +77,16 @@ static void page_display(void)
     static const uint16_t bars[] = {RGB(255, 0, 0), RGB(0, 255, 0), RGB(0, 0, 255),
                                     RGB(255, 255, 255), RGB(255, 255, 0), RGB(0, 255, 255)};
     for (int i = 0; i < 6; i++) gfx_fill_rect(60 + i * 40, 80, 40, 90, bars[i]);
+    /* Rotation check: text and this triangle must be upright for the way the
+     * Dial sits on the desk. If both are upside down, rebuild with DIAG_ROTATE_180. */
+    for (int r = 0; r < 24; r++) gfx_fill_rect(180 - r, 36 + r, 2 * r + 1, 1, C_ACCENT);
     char l[4][40] = {{0}};
     snprintf(l[0], 40, "QSPI %d MHz", CONFIG_DIAG_LCD_PCLK_MHZ);
     if (s_bench_ms > 0) {
         snprintf(l[1], 40, "%.1f ms/frame", s_bench_ms);
         snprintf(l[2], 40, "%.0f FPS full screen", 1000.0f / s_bench_ms);
     }
-    snprintf(l[3], 40, "cores corretas? R G B");
+    snprintf(l[3], 40, "R G B ok? seta p/ cima?");
     draw_lines(l, 4, 186);
 }
 

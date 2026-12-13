@@ -1,0 +1,96 @@
+# 08 — GitHub Actions e operação só pelo iPad
+
+## 1. O pipeline (`.github/workflows/build.yml`)
+
+| Job | Faz | Quando |
+|---|---|---|
+| `host-tests` | compila e roda `tests/` (DialLink, ASan/UBSan) | todo push / PR |
+| `firmware` (matriz) | compila `diag-s3` (S3), `dialcore-diag` (ESP32), `zprobe-c6-usb-test` (C6) no container `espressif/idf:v6.1.1` | todo push / PR |
+| `release` | publica um GitHub Release com os binários | push de tag `v*` |
+
+Artefatos por firmware: `<nome>.bin` (para OTA), `<nome>-full.bin` (imagem completa a partir de 0x0,
+para a primeira gravação), `.elf` (para decodificar crashes), `.flash_args` e `.sha256`.
+
+**Versão:** numa tag `v0.2.0`, todo firmware é compilado com `DIALOS_VERSION=0.2.0` (aparece na diag,
+na WebUI e no HELLO do DialLink). Fora de tags, a versão é `0.0.0-dev.<sha>`.
+
+Os componentes `espressif/usb`, `usb_host_cdc_acm`, `mdns` e `cjson` vêm do Component Registry
+(`main/idf_component.yml`), baixados pelo próprio build no CI.
+
+## 2. Publicar uma atualização só com o iPad
+
+1. Edite o código no app GitHub, em github.dev (Safari), no Working Copy ou peça a um agente na nuvem.
+2. Faça o commit na branch → o CI compila e testa. Acompanhe pelo app GitHub (aba Actions).
+3. Crie a tag/release: no Safari, **Releases → Draft a new release → tag `v0.2.0` → Publish**. O
+   workflow anexa os binários ao release automaticamente.
+4. No Dial, abra `http://dialos.local` → **"Atualizar do GitHub"**. Pronto.
+
+Se o repositório for **privado**, o passo 4 vira: baixe `dialos-diag-s3.bin` do release (app GitHub
+logado) → na WebUI, **toque para escolher** → selecione o arquivo no app Arquivos.
+
+## 3. A primeira gravação (uma única vez, precisa de computador)
+
+O Safari no iPad não tem WebSerial, então não dá para gravar por cabo a partir do iPad. Faça uma vez,
+de qualquer computador com Python:
+
+```bash
+pip install esptool
+```
+
+1. **Backup dos dois chips** (ver `01-hardware.md`, "Backup antes de gravar").
+2. ESP32-S3 (orientação do USB-C que enumera `303a:1001`):
+
+```bash
+python -m esptool --chip esp32s3 -p /dev/ttyACM0 erase-flash
+```
+
+```bash
+python -m esptool --chip esp32s3 -p /dev/ttyACM0 -b 921600 write-flash 0x0 dialos-diag-s3-full.bin
+```
+
+3. ESP32 clássico (vire o cabo; enumera o CH340 `1a86:7523`). Isso é opcional na primeira sessão, porque a
+   diag do S3 já mostra se a fábrica do DialCore responde (bytes `0xBD`):
+
+```bash
+python -m esptool --chip esp32 -p /dev/ttyUSB0 erase-flash
+```
+
+```bash
+python -m esptool --chip esp32 -p /dev/ttyUSB0 -b 921600 write-flash 0x0 dialcore-diag-full.bin
+```
+
+Se o S3 não entrar em modo de gravação sozinho, segure BOOT (GPIO0, na sub-placa) ao conectar.
+
+A partir daí, **o DialOS é atualizado só por OTA**, e o DialCore e o C6 são atualizados pelo DialOS
+(níveis 3 e 4, ver `05`).
+
+### Estação de gravação (opcional)
+
+Um container/VM no Proxmox com um hub USB passado para ele, rodando um pequeno serviço web com
+`esptool` atrás: o iPad escolhe o release e o chip, e a estação grava pelo cabo. Isso resolve a recuperação
+do DialCore (que o S3 não consegue resetar) e as primeiras gravações de placas novas sem precisar do
+notebook. Fica para a Fase 2, se a recuperação por cabo virar rotina.
+
+## 4. Builds locais
+
+```bash
+cd firmware/diag-s3
+idf.py set-target esp32s3 build
+```
+
+Sem acesso ao Component Registry (redes restritas), clone `espressif/esp-usb`, `espressif/esp-protocols`
+e `espressif/idf-extra-components` (com o submódulo `cjson/cJSON`) e aponte:
+
+```bash
+export DIALOS_EXTRA_COMPONENTS="$HOME/esp-usb/host/usb;$HOME/esp-usb/host/class/cdc/usb_host_cdc_acm;$HOME/esp-protocols/components/mdns;$HOME/idf-extra-components/cjson"
+```
+
+```bash
+IDF_COMPONENT_MANAGER=0 idf.py build
+```
+
+Testes de host:
+
+```bash
+cmake -S tests -B build/tests && cmake --build build/tests && ctest --test-dir build/tests
+```

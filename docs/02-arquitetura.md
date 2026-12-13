@@ -1,0 +1,138 @@
+# 02 — Arquitetura DialOS / DialCore
+
+## Princípios
+
+1. **Um firmware principal, muitos apps.** Os apps nativos são linkados estaticamente no DialOS. Os apps
+   declarativos são dados (pacotes) interpretados por um runtime. Trocar de app = trocar de tela,
+   em menos de 100 ms, sem reboot.
+2. **Engines compartilhadas, instâncias configuradas.** Uma engine (Home Assistant, ZProbe, Survey…)
+   é carregada uma vez e serve N instâncias (HA Araruama, HA São Paulo).
+3. **O hardware é dono dos recursos; os apps pedem emprestado.** Rádio, USB Host, áudio, háptico e SD
+   passam por um gerenciador de recursos com prioridade e preempção.
+4. **Medir antes de separar.** Um app só ganha firmware próprio (slot `guest`, multiboot) se uma
+   medição mostrar que ele não cabe junto (RAM, latência ou rádio exclusivo).
+5. **Tudo atualizável sem cabo** depois da primeira gravação.
+
+## Divisão entre os chips
+
+| Função | DialOS (ESP32-S3) | DialCore (ESP32 clássico) | Rádio externo (XIAO C6) |
+|---|---|---|---|
+| UI, display, touch, knob 1, háptico | ✔ | | |
+| Wi-Fi STA/AP, HTTP, OTA, mDNS | ✔ | | |
+| Home Assistant (WebSocket) | ✔ | | |
+| Armazenamento (SD, sysfs, NVS cifrado) | ✔ | NVS próprio | |
+| Áudio (DAC, cues, tons) | | ✔ | |
+| Encoder 2 | | ✔ | |
+| BLE scan / GATT, Bluetooth Classic (A2DP) | | ✔ | |
+| ESP-NOW / TH-NOW (canal independente do Wi-Fi do S3) | | ✔ | |
+| IEEE 802.15.4: sniff, ED scan (ZProbe) | | | ✔ |
+
+Por que o rádio Bluetooth/ESP-NOW fica no DialCore: o S3 precisa do Wi-Fi o tempo todo (HA + OTA), e
+dividir o mesmo rádio entre Wi-Fi e BLE/ESP-NOW custa latência e troca de canal. O DialCore tem um
+rádio inteiro livre, e o custo é só a UART de 921600 baud (~90 KB/s úteis). Isso basta para
+eventos, resumos e comandos, não para streams brutos.
+
+## Camadas do DialOS
+
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│ Launcher · Apps nativos · Apps declarativos (runtime)                  │  apps
+├────────────────────────────────────────────────────────────────────────┤
+│ Engines: HA · ZProbe · Survey · Universal Dial · TH-NOW                │  engines
+├────────────────────────────────────────────────────────────────────────┤
+│ Serviços: ui (LVGL) · input · haptic · net · ota · storage · power ·   │  serviços
+│           link (DialLink → DialCore) · usbhost (DialLink → C6) · log   │
+├────────────────────────────────────────────────────────────────────────┤
+│ Gerenciador de recursos · Event bus · Settings/credenciais (NVS enc.)  │  núcleo
+├────────────────────────────────────────────────────────────────────────┤
+│ BSP Dial (pinos, init, detecção) · ESP-IDF v6.1.1 · FreeRTOS SMP       │  plataforma
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+### Núcleo: CPU e memória
+
+| Recurso | Política |
+|---|---|
+| Core 1 | UI: LVGL, flush do display, input. Nada bloqueante. |
+| Core 0 | Wi-Fi/lwIP, HTTP, DialLink, USB Host, engines |
+| RAM interna (~320 KB livres) | DMA do display (2 faixas × 30 linhas × 720 B ≈ 43 KB), pilhas de tarefas, buffers de rádio e ISRs |
+| PSRAM (8 MB) | framebuffer(s) de 253 KB, heaps de apps, caches de imagens, buffers do HA, relatórios |
+| Prioridades | ISR knob → tarefa input (alta) → UI → link/USB → net → engines → tarefas de fundo |
+
+Meta de latência knob→pixel: **< 25 ms p95** (um quadro a 40 MHz custa ~29 ms no pior caso,
+14 ms a 80 MHz; quadros parciais custam bem menos). A Fase 0 mede a parte ISR→UI.
+
+### Event bus
+
+`esp_event` com um loop dedicado, e eventos tipados por domínio (`INPUT`, `NET`, `LINK`, `HA`, `POWER`,
+`OTA`). Apps assinam ao entrar em foco e cancelam a assinatura ao sair, para que um app em segundo plano
+não gaste CPU com a UI.
+
+## Modelo de app
+
+```c
+typedef struct {
+    const char *id;            /* "ha", "zprobe", "diag"                      */
+    const char *engine;        /* engine requerida, ou NULL                    */
+    uint32_t    resources;     /* RES_WIFI | RES_USB_HOST | RES_AUDIO ...      */
+    uint32_t    psram_budget;  /* bytes, verificado na abertura                */
+    void (*on_create)(app_ctx_t *, const app_instance_cfg_t *);
+    void (*on_resume)(app_ctx_t *);   /* ganhou a tela                         */
+    void (*on_input)(app_ctx_t *, const input_evt_t *);
+    void (*on_pause)(app_ctx_t *);    /* perdeu a tela, pode continuar em bg   */
+    void (*on_destroy)(app_ctx_t *);
+} app_desc_t;
+```
+
+- **Instância** = app + configuração (por exemplo, `ha@araruama` com URL e ID de credencial). O launcher
+  lista instâncias, não apps.
+- **Engines** têm ciclo de vida próprio: `start` na primeira instância que precisa delas, `stop`
+  depois de N segundos sem uso. A engine HA mantém **uma conexão WebSocket por servidor**,
+  compartilhada entre as telas daquele servidor.
+- **Apps declarativos** são instâncias do app nativo `runtime` (ver `04`).
+
+### Entrada sem botão
+
+| Ação | Gesto |
+|---|---|
+| Navegar / ajustar valor | girar o knob |
+| Confirmar / ativar | toque |
+| Voltar | deslizar para a direita, ou toque longo na borda |
+| Launcher | toque longo no centro (≥ 600 ms) |
+| Ação perigosa (alarme, fechadura) | tela de confirmação + PIN no knob (girar escolhe os dígitos) |
+
+O háptico confirma cada passo de knob em listas (efeito curto) e cada ação (efeito "click forte").
+
+## Gerenciador de recursos
+
+| Recurso | Donos possíveis | Regra |
+|---|---|---|
+| `RES_WIFI` (modo/canal) | net (sempre), Survey (scan agressivo) | scan exclusivo por janela, net tem prioridade |
+| `RES_USB_HOST` | ZProbe, diag | exclusivo; ligar o host desliga o console USB-JTAG |
+| `RES_AUDIO` | qualquer um, via DialCore | fila com prioridade (alerta > feedback > mídia) |
+| `RES_HAPTIC` | input, apps | preempção pelo mais recente |
+| `RES_SD` | storage | FATFS com locks; apps usam a API de storage |
+| `RES_BT_RADIO` (DialCore) | Survey (BLE), Universal Dial, TH-NOW | o DialCore arbitra; o S3 pede via `SYS_START_SERVICE` |
+
+Cada pedido retorna `GRANTED`, `QUEUED` ou `DENIED(motivo)`. Um app que não recebe o recurso mostra o
+motivo e não fica travado.
+
+## DialCore
+
+Firmware pequeno (~240 KB na Fase 0), atualizado pelo S3 via DialLink OTA:
+
+- `link`: DialLink sobre UART1 921600 (TX IO23 / RX IO18).
+- `input`: encoder 2 (IO19/IO22) → eventos `INPUT_KNOB2` agregados a cada 10 ms.
+- `audio`: I²S 44,1 kHz → PCM5100A, controle de XSMT, tons e **cues** guardados na partição `cues`.
+- Fases seguintes: `ble`, `bt` (A2DP sink/source), `espnow`, com o rádio arbitrado localmente.
+- **Watchdog do link:** se o S3 ficar mudo por mais de 10 s, o DialCore silencia o áudio e para os rádios
+  não essenciais.
+
+Como o S3 **não consegue resetar o DialCore** (EN/IO0 só no CH340), o DialCore implementa
+`SYS_REBOOT` por software e confirma cada nova imagem **somente depois** de receber `OTA_CONFIRM` do S3.
+Sem confirmação, o bootloader volta à imagem anterior no próximo reset.
+
+## C6 (ZProbe radio)
+
+O XIAO ESP32-C6 roda `zprobe-c6-usb-test` (Fase 0) e depois `zprobe-radio`. Ele fala DialLink sobre o
+USB-Serial-JTAG dele mesmo, e o S3 é o USB Host CDC-ACM. Detalhes em `06-usb-c6-zprobe.md`.
