@@ -1,0 +1,220 @@
+/*
+ * DialLink message catalogue (protocol version 1).
+ *
+ * type = (service << 8) | message. Payloads are packed little-endian structs;
+ * every struct starts small and only grows at the end, so an older peer can
+ * read the prefix it knows (forward compatibility). Never reorder fields.
+ *
+ * Full specification: docs/03-protocolo-dialink.md
+ */
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define DL_TYPE(svc, msg) ((uint16_t)(((svc) << 8) | (msg)))
+#define DL_SVC(type) ((uint8_t)((type) >> 8))
+
+/* ------------------------------------------------------------- services */
+enum {
+    DL_SVC_SYS = 0x00,    /* discovery, health, control — mandatory everywhere   */
+    DL_SVC_LOG = 0x01,    /* remote log lines                                    */
+    DL_SVC_TEST = 0x02,   /* echo, counters, throughput generators (diagnostics) */
+    DL_SVC_OTA = 0x03,    /* firmware update of the peer                         */
+    DL_SVC_INPUT = 0x04,  /* second encoder etc. (DialCore)                      */
+    DL_SVC_AUDIO = 0x05,  /* DAC / tones / A2DP (DialCore)                       */
+    DL_SVC_ESPNOW = 0x06, /* ESP-NOW / TH-NOW (DialCore)                         */
+    DL_SVC_BLE = 0x07,    /* BLE scan / GATT (DialCore)                          */
+    DL_SVC_BT = 0x08,     /* Bluetooth Classic (DialCore)                        */
+    DL_SVC_WIFI = 0x09,   /* Wi-Fi scan/sniff on the coprocessor                 */
+    DL_SVC_ZB = 0x10,     /* IEEE 802.15.4 / ZProbe radio (C6)                   */
+    DL_SVC_UI = 0x20,     /* Universal Dial remote UI                            */
+};
+
+/* ------------------------------------------------------------- SYS */
+enum {
+    DL_SYS_HELLO = DL_TYPE(DL_SVC_SYS, 0x01),        /* both ways, payload dl_hello_t       */
+    DL_SYS_GET_INFO = DL_TYPE(DL_SVC_SYS, 0x02),     /* -> dl_hello_t                       */
+    DL_SYS_GET_CAPS = DL_TYPE(DL_SVC_SYS, 0x03),     /* -> array of dl_cap_t                */
+    DL_SYS_GET_STATUS = DL_TYPE(DL_SVC_SYS, 0x04),   /* -> dl_status_t                      */
+    DL_SYS_HEARTBEAT = DL_TYPE(DL_SVC_SYS, 0x05),    /* event, dl_status_t                  */
+    DL_SYS_START_SERVICE = DL_TYPE(DL_SVC_SYS, 0x06),/* u8 service, -> dl_result_t           */
+    DL_SYS_STOP_SERVICE = DL_TYPE(DL_SVC_SYS, 0x07), /* u8 service, -> dl_result_t           */
+    DL_SYS_CANCEL = DL_TYPE(DL_SVC_SYS, 0x08),       /* u16 seq of the request to cancel     */
+    DL_SYS_REBOOT = DL_TYPE(DL_SVC_SYS, 0x09),       /* u8 mode (0 normal, 1 previous slot)  */
+    DL_SYS_GET_STATS = DL_TYPE(DL_SVC_SYS, 0x0A),    /* -> dl_link_stats_wire_t              */
+    DL_SYS_TIME_SYNC = DL_TYPE(DL_SVC_SYS, 0x0B),    /* u64 unix_us (S3 -> peer)             */
+    DL_SYS_RESULT = DL_TYPE(DL_SVC_SYS, 0x7F),       /* generic dl_result_t                  */
+};
+
+/* ------------------------------------------------------------- TEST */
+enum {
+    DL_TEST_PING = DL_TYPE(DL_SVC_TEST, 0x01),      /* u32 t0 -> same payload back          */
+    DL_TEST_ECHO = DL_TYPE(DL_SVC_TEST, 0x02),      /* bytes -> same bytes back             */
+    DL_TEST_STREAM_START = DL_TYPE(DL_SVC_TEST, 0x03), /* dl_stream_cfg_t                   */
+    DL_TEST_STREAM_STOP = DL_TYPE(DL_SVC_TEST, 0x04),
+    DL_TEST_STREAM_DATA = DL_TYPE(DL_SVC_TEST, 0x05),  /* event: u32 counter + pattern      */
+    DL_TEST_GET_COUNTERS = DL_TYPE(DL_SVC_TEST, 0x06), /* -> dl_test_counters_t              */
+};
+
+/* ------------------------------------------------------------- INPUT / AUDIO (DialCore) */
+enum {
+    DL_INPUT_KNOB2 = DL_TYPE(DL_SVC_INPUT, 0x01), /* event: i8 steps (+cw / -ccw), u32 t_us */
+    DL_AUDIO_TONE = DL_TYPE(DL_SVC_AUDIO, 0x01),  /* dl_tone_t                               */
+    DL_AUDIO_MUTE = DL_TYPE(DL_SVC_AUDIO, 0x02),  /* u8 muted                                */
+    DL_AUDIO_CUE = DL_TYPE(DL_SVC_AUDIO, 0x03),   /* u16 cue id (sound stored on DialCore)   */
+};
+
+/* ------------------------------------------------------------- OTA (peer update) */
+enum {
+    DL_OTA_BEGIN = DL_TYPE(DL_SVC_OTA, 0x01), /* dl_ota_begin_t -> dl_result_t              */
+    DL_OTA_DATA = DL_TYPE(DL_SVC_OTA, 0x02),  /* u32 offset + bytes -> dl_result_t          */
+    DL_OTA_END = DL_TYPE(DL_SVC_OTA, 0x03),   /* -> dl_result_t (image verified, slot set)  */
+    DL_OTA_ABORT = DL_TYPE(DL_SVC_OTA, 0x04),
+    DL_OTA_CONFIRM = DL_TYPE(DL_SVC_OTA, 0x05), /* S3 confirms new image is healthy           */
+};
+
+/* ------------------------------------------------------------- ZB (ZProbe radio, C6) */
+enum {
+    DL_ZB_SET_CHANNEL = DL_TYPE(DL_SVC_ZB, 0x01), /* u8 channel 11..26                       */
+    DL_ZB_ED_SCAN = DL_TYPE(DL_SVC_ZB, 0x02),     /* dl_zb_ed_req_t -> dl_zb_ed_result_t     */
+    DL_ZB_SNIFF_START = DL_TYPE(DL_SVC_ZB, 0x03), /* u8 channel                              */
+    DL_ZB_SNIFF_STOP = DL_TYPE(DL_SVC_ZB, 0x04),
+    DL_ZB_FRAME = DL_TYPE(DL_SVC_ZB, 0x05),       /* event: dl_zb_frame_hdr_t + PSDU         */
+    DL_ZB_SUMMARY = DL_TYPE(DL_SVC_ZB, 0x06),     /* event: dl_zb_summary_t (aggregated)     */
+};
+
+/* ------------------------------------------------------------- payloads */
+
+#if defined(__GNUC__)
+#define DL_PACKED __attribute__((packed))
+#else
+#define DL_PACKED
+#endif
+
+/* Chip ids follow esp_chip_model_t numbering where possible. */
+enum {
+    DL_CHIP_HOST = 0,
+    DL_CHIP_ESP32 = 1,
+    DL_CHIP_ESP32S3 = 9,
+    DL_CHIP_ESP32C6 = 13,
+};
+
+/* Role of the node in the DialOS system. */
+enum {
+    DL_ROLE_DIALOS = 1,
+    DL_ROLE_DIALCORE = 2,
+    DL_ROLE_ZPROBE_RADIO = 3,
+    DL_ROLE_CARDPUTER = 4,
+    DL_ROLE_UNIVERSAL_CLIENT = 5,
+    DL_ROLE_BENCH_TOOL = 6,
+};
+
+typedef struct DL_PACKED {
+    uint8_t proto_version; /* DL_PROTO_VERSION                       */
+    uint8_t role;          /* DL_ROLE_*                              */
+    uint8_t chip;          /* DL_CHIP_*                              */
+    uint8_t chip_rev;      /* major*100+minor, truncated              */
+    uint32_t boot_id;      /* random per boot: detects peer reboots   */
+    uint32_t uptime_ms;
+    uint8_t mac[6];
+    uint16_t max_payload;  /* receiver limit; sender must respect it  */
+    char fw_name[16];      /* NUL padded                              */
+    char fw_version[16];   /* semver, NUL padded                      */
+    uint32_t caps_bitmap;  /* bit n = service n available (0..31)     */
+} dl_hello_t;
+
+/* GET_CAPS answer is an array of these. */
+typedef struct DL_PACKED {
+    uint8_t service;   /* DL_SVC_*                                       */
+    uint8_t version;   /* service API version                            */
+    uint8_t state;     /* 0 stopped, 1 running, 2 failed, 3 unsupported  */
+    uint8_t flags;     /* service specific                               */
+} dl_cap_t;
+
+typedef struct DL_PACKED {
+    uint32_t uptime_ms;
+    uint32_t free_heap;
+    uint32_t min_free_heap;
+    uint8_t cpu_load_pct; /* 255 = unknown */
+    uint8_t reset_reason;
+    uint16_t services_running; /* bitmap of the first 16 services */
+} dl_status_t;
+
+typedef struct DL_PACKED {
+    int16_t code;   /* 0 ok, <0 errno-like */
+    char msg[32];   /* optional, NUL padded */
+} dl_result_t;
+
+typedef struct DL_PACKED {
+    uint16_t rate_hz;     /* frames per second, 0 = as fast as possible */
+    uint16_t payload_len; /* bytes per frame (>= 4)                     */
+    uint32_t count;       /* 0 = until STOP                             */
+    uint8_t reliable;     /* use link-level ACKs                        */
+} dl_stream_cfg_t;
+
+typedef struct DL_PACKED {
+    uint32_t stream_sent;
+    uint32_t echo_count;
+    uint32_t ping_count;
+    uint32_t rx_frames;
+    uint32_t rx_crc_errors;
+    uint32_t rx_cobs_errors;
+    uint32_t rx_overflows;
+    uint32_t tx_retransmits;
+    uint32_t tx_give_ups;
+} dl_test_counters_t;
+
+typedef struct DL_PACKED {
+    uint16_t freq_hz;
+    uint16_t duration_ms;
+    uint8_t volume_pct;
+} dl_tone_t;
+
+typedef struct DL_PACKED {
+    uint32_t image_size;
+    uint8_t sha256[32];
+    char version[16];
+} dl_ota_begin_t;
+
+typedef struct DL_PACKED {
+    uint32_t channel_mask; /* bit n = channel n (11..26)            */
+    uint16_t dwell_ms;     /* per channel                           */
+    uint8_t passes;
+} dl_zb_ed_req_t;
+
+typedef struct DL_PACKED {
+    uint8_t channel;
+    int8_t ed_dbm_max;
+    int8_t ed_dbm_avg;
+    uint8_t samples;
+} dl_zb_ed_result_t;
+
+typedef struct DL_PACKED {
+    uint32_t t_us;     /* capture timestamp, C6 clock (see TIME_SYNC) */
+    uint8_t channel;
+    int8_t rssi_dbm;
+    uint8_t lqi;
+    uint8_t flags;     /* bit0 fcs_ok */
+    uint8_t psdu_len;
+    /* followed by psdu_len bytes */
+} dl_zb_frame_hdr_t;
+
+typedef struct DL_PACKED {
+    uint32_t window_ms;
+    uint8_t channel;
+    uint16_t frames;
+    uint16_t frames_fcs_bad;
+    int8_t rssi_min;
+    int8_t rssi_max;
+    int8_t rssi_avg;
+    uint8_t lqi_avg;
+    uint16_t drops; /* frames the radio saw but could not forward */
+} dl_zb_summary_t;
+
+#ifdef __cplusplus
+}
+#endif
