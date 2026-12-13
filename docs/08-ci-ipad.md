@@ -6,13 +6,15 @@
 |---|---|---|
 | `host-tests` | compila e roda `tests/` (DialLink, ASan/UBSan) | todo push / PR |
 | `firmware` (matriz) | compila `diag-s3` (S3), `dialcore-diag` (ESP32), `zprobe-c6-usb-test` (C6) no container `espressif/idf:v6.1.1` | todo push / PR |
-| `release` | publica um GitHub Release com os binários | push de tag `v*` |
+| `release` | publica o GitHub Release `v<VERSION>` com os binários | push no branch principal (ou tag `v*`) |
 
 Artefatos por firmware: `<nome>.bin` (para OTA), `<nome>-full.bin` (imagem completa a partir de 0x0,
 para a primeira gravação), `.elf` (para decodificar crashes), `.flash_args` e `.sha256`.
 
-**Versão:** numa tag `v0.2.0`, todo firmware é compilado com `DIALOS_VERSION=0.2.0` (aparece na diag,
-na WebUI e no HELLO do DialLink). Fora de tags, a versão é `0.0.0-dev.<sha>`.
+**Versão:** vem do arquivo `VERSION`. Um push no branch principal compila tudo com
+`DIALOS_VERSION=<VERSION>` (aparece na diag, na WebUI e no HELLO do DialLink) e publica o release
+`v<VERSION>`. **Para lançar uma versão nova, suba o `VERSION`.** Sem isso, o release existente tem os
+arquivos substituídos. Em outros branches, a versão é `0.0.0-dev.<sha>`, e nada é publicado.
 
 Os componentes `espressif/usb`, `usb_host_cdc_acm`, `mdns` e `cjson` vêm do Component Registry
 (`main/idf_component.yml`), baixados pelo próprio build no CI.
@@ -21,8 +23,8 @@ Os componentes `espressif/usb`, `usb_host_cdc_acm`, `mdns` e `cjson` vêm do Com
 
 1. Edite o código no app GitHub, em github.dev (Safari), no Working Copy ou peça a um agente na nuvem.
 2. Faça o commit na branch → o CI compila e testa. Acompanhe pelo app GitHub (aba Actions).
-3. Crie a tag/release: no Safari, **Releases → Draft a new release → tag `v0.2.0` → Publish**. O
-   workflow anexa os binários ao release automaticamente.
+3. Para lançar, suba o arquivo `VERSION` (por exemplo, `0.2.0`) no mesmo commit. O CI publica o release
+   `v0.2.0` com os binários, sem precisar criar tag.
 4. No Dial, abra `http://dialos.local` → **"Atualizar do GitHub"**. Pronto.
 
 Se o repositório for **privado**, o passo 4 vira: baixe `dialos-diag-s3.bin` do release (app GitHub

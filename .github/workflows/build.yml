@@ -1,5 +1,6 @@
-# Builds every firmware on each push, runs the host tests, and on a "v*" tag
-# publishes a GitHub Release. The DialOS OTA page ("Atualizar do GitHub") fetches
+# Builds every firmware on each push and runs the host tests. A push to the
+# default branch (or a "v*" tag) publishes the GitHub Release "v<VERSION>":
+# bump the VERSION file to ship a new one (same release = files replaced). The DialOS OTA page ("Atualizar do GitHub") fetches
 #   releases/latest/download/dialos-diag-s3.bin
 # so tagging is all it takes to ship an update to the Dial, from the iPad.
 name: build
@@ -55,6 +56,8 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             v="${GITHUB_REF_NAME#v}"
+          elif [[ "$GITHUB_REF" == "refs/heads/${{ github.event.repository.default_branch }}" && "$GITHUB_EVENT_NAME" == push ]]; then
+            v="$(cat VERSION)"
           else
             v="0.0.0-dev.$(git rev-parse --short HEAD 2>/dev/null || echo ${GITHUB_SHA::7})"
           fi
@@ -84,12 +87,15 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     needs: [host-tests, firmware]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -99,5 +105,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la dist
-          gh release create "$GITHUB_REF_NAME" dist/*.bin dist/*.sha256 dist/*.elf dist/*.flash_args \
-            --repo "$GITHUB_REPOSITORY" --title "DialOS $GITHUB_REF_NAME" --generate-notes
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"; else tag="v$(cat VERSION)"; fi
+          files=(dist/*.bin dist/*.sha256 dist/*.elf dist/*.flash_args)
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::warning::release $tag already exists: replacing its files (bump VERSION for a new release)"
+            gh release upload "$tag" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --latest \
+              --repo "$GITHUB_REPOSITORY" --title "DialOS $tag" --generate-notes
+          fi

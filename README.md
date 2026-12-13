@@ -46,5 +46,5 @@ docs/                     documentação (PT-BR)
 1. **Backup** dos dois chips e a primeira gravação (com um computador, uma vez): [08 §3](docs/08-ci-ipad.md).
 2. No iPad, abra `http://dialos.local`. A partir daí, cada atualização é um toque em **"Atualizar do GitHub"**
    ou o upload de um `.bin`, com rollback automático.
-3. Para publicar uma versão, crie uma tag `vX.Y.Z` (dá para fazer pelo Safari). O CI compila e anexa
-   `dialos-diag-s3.bin` ao release.
+3. Para publicar uma versão, suba o arquivo `VERSION`. O CI compila e publica o release `vX.Y.Z` com
+   `dialos-diag-s3.bin` e `dialos-diag-s3-full.bin`.
