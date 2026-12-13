@@ -46,13 +46,13 @@ divergem, vale **M > D > E**, e o firmware de diagnóstico verifica.
 | Touch INT | GPIO9: apenas um pulso, por isso **o firmware faz polling a 100 Hz** | M |
 | Touch RST | GPIO10 | ? |
 | Háptico | DRV2605L, I²C 0x5A, motor LRA (~161 Hz) | E/M |
-| Enable do háptico | na prática **GPIO38**; o esquemático liga HAPTIC_EN ao 3V3 | M/? |
+| Enable do háptico | HAPTIC_EN ligado ao 3V3 (esquemático); **confirmado na bancada**: o háptico funciona sem o GPIO38 | **Bancada** |
 | Knob | GPIO8 = horário, GPIO7 = anti-horário; um pulso ativo-baixo de 15–30 ms por passo; ~37–41 passos/volta | M |
 | Botão no knob | **não existe** | M/E |
 | microSD | SDMMC 4-bit: CLK4 CMD3 D0=5 D1=6 D2=42 D3=2 | E/D |
 | Microfone PDM | GPIO45 / GPIO46 | E |
 | BATT_ADC | GPIO1 = trilho "5V" ÷ 2 (R62/R63 no net 5V) | E |
-| UART com o DialCore | **TX=40 / RX=39** (M) × TX=38 / RX=48 (E) | ? |
+| UART com o DialCore | **TX=38 / RX=48, 921600** — confirmado na bancada (HELLO do `dialcore-diag`). Os pinos 40/39 do teetotum não valem para esta placa | **Bancada** |
 | CH445P (seletor I²S) | select = GPIO0 do S3; medido: não tem efeito audível | M |
 
 ### Display: detalhes que importam para a performance
@@ -150,4 +150,5 @@ possivelmente, dados da fábrica).
 | — | RAM interna livre: 90 KB, maior bloco 31 KB (com Wi-Fi, HTTP e USB Host) | apertado: na Fase 1, mover mais buffers para a PSRAM |
 | — | Wi-Fi: AP de setup OK; scan acha a rede da casa no canal 9 (−59 dBm) | ok |
 
-Pendentes: touch e knob (critérios da página INPUT), página LINK (bytes recebidos / `0xBD`), OTA, DialCore, C6.
+**H1 fechado:** com o `dialcore-diag` gravado, a página LINK mostra `pins tx38 rx48 921600` e `dialcore-diag 0.1.0`
+(HELLO do DialLink recebido). Touch e knob: OK (relato do usuário). Pendentes: knob2/tom documentados, OTA medido, C6.

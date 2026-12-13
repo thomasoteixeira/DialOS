@@ -36,7 +36,7 @@
 
 ## 3. Riscos técnicos, em ordem de impacto
 
-1. **Os pinos da UART interna.** Se nenhum dos dois pares funcionar, o DialCore fica inacessível
+1. ~~**Os pinos da UART interna.**~~ **Resolvido na bancada: TX=38 / RX=48 a 921600, DialLink funcionando.** Se nenhum dos dois pares funcionar, o DialCore fica inacessível
    pelo S3, e áudio, encoder 2, BLE/BT e ESP-NOW dependem dele. *Mitigação:* a detecção automática
    na Fase 0 e o contador de bytes `0xBD` (protocolo de fábrica) mostram se há algo do outro lado,
    mesmo antes do DialCore novo ser gravado.
