@@ -34,8 +34,12 @@ RGB565 já trocado, flush sem busy-wait, heap do LVGL na PSRAM), `firmware/dialo
 carrossel (knob + háptico, toque abre, deslizar volta), apps Sistema (estado + "Atualizar do GitHub"),
 Ajustes (brilho no knob, salvo no NVS), DialCore (RTT, knob 2, tom) e "em breve" para Casa/ZProbe/
 Survey/TH-NOW; overlay de OTA em qualquer tela; `wifi.txt` do SD importado para o NVS e apagado;
-relógio por SNTP. **Falta nesta fase:** credenciais em `nvs_sec` cifrado, event bus, OTA do DialCore,
-imagens assinadas e as medidas de saída abaixo.
+relógio por SNTP. **v0.2.0 em bancada:** OTA pela diag e pelo próprio DialOS ok.
+
+**v0.3.0:** OTA do DialCore pelo DialLink (nível 3), progresso do DialCore no anel de OTA e na WebUI,
+medida knob → tela (p50/p95) em Sistema, tempo de quadro medido no fim real do DMA.
+**Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: decisão do dono),
+event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
 
 - BSP `dial_bsp` com os resultados da Fase 0 (sem detecção quando já se sabe a resposta).
 - LVGL 9.x fixado, com flush pelas faixas de DMA, tema redondo e fontes pré-renderizadas.

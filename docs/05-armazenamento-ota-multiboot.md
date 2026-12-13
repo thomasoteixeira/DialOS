@@ -59,6 +59,15 @@ NVS e **apagado do cartão** (Fase 1; a diag da Fase 0 só lê o arquivo). Token
 Todos podem ser disparados pela WebUI no iPad. Os níveis 3 e 4 usam binários que o S3 baixa do GitHub
 Releases e repassa.
 
+**Nível 3 (v0.3.0):** o S3 baixa `dialcore-diag.bin` inteiro para a PSRAM, confere (imagem ESP,
+chip ESP32, projeto `dialcore*`, tamanho do slot), calcula o SHA-256 e envia por DialLink:
+`OTA_BEGIN {tamanho, sha256, versão}` → `OTA_DATA {offset, 1020 bytes}` (um por vez, cada um com
+`RESULT`) → `OTA_END`. O DialCore grava numa task própria (a UART nunca trava em apagamento de
+flash), confere o SHA-256 e a imagem, troca de slot e reinicia. A imagem nova só fica se o DialOS
+mandar `OTA_CONFIRM` (logo após o HELLO); sem isso em 60 s ela volta sozinha. Dispara pelo app
+DialCore no Dial (botão ⤓) ou pelo cartão DialCore na WebUI (GitHub ou upload de `.bin`).
+A primeira versão com OTA (0.3.0) precisa ser gravada uma vez por USB; a 0.1.0 responde "unsupported".
+
 ## 5. OTA do DialOS: como funciona hoje (Fase 0)
 
 Requisito do usuário: *"OTA desde sempre. Tem que ser LINDO, FÁCIL, Rápido e funcional."*

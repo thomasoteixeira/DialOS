@@ -8,6 +8,7 @@
  *   - the PCM5100A DAC it owns: XSMT mute on IO32, I2S BCK IO25 / DIN IO26 /
  *     LRCK IO27                                                  -> DL_AUDIO_TONE
  *   - rollback: the image stays "pending verify" until DialOS confirms it
+ *   - OTA over DialLink (ota.c): DialOS downloads the image and streams it here
  *
  * WARNING: flashing this replaces Waveshare's factory Bluetooth-audio firmware.
  * Back the 4 MB flash up first (docs/01-hardware.md, "Backup antes de gravar").
@@ -19,6 +20,7 @@
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "driver/uart.h"
+#include "esp_app_desc.h"
 #include "esp_chip_info.h"
 #include "esp_flash.h"
 #include "esp_log.h"
@@ -27,9 +29,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "ota.h"
 
 static const char *TAG = "dialcore";
-#define FW_VERSION "0.1.0"
+#define FW_VERSION (esp_app_get_description()->version)
 
 #define LINK_UART UART_NUM_1
 #define LINK_BAUD 921600
@@ -199,6 +202,9 @@ static void on_frame(dl_node_t *node, const dl_frame_t *f, void *ctx)
     if (f->hdr.flags & DL_F_RESPONSE) {
         return;
     }
+    if (dc_ota_frame(node, f)) {
+        return;
+    }
     switch (f->hdr.type) {
     case DL_AUDIO_TONE: {
         dl_tone_t t = {.freq_hz = 880, .duration_ms = 200, .volume_pct = 30};
@@ -272,7 +278,7 @@ void app_main(void)
     static const dl_cap_t caps[] = {
         {.service = DL_SVC_INPUT, .version = 1, .state = 1},
         {.service = DL_SVC_AUDIO, .version = 1, .state = 1, .flags = 0x01 /* tone only */},
-        {.service = DL_SVC_OTA, .version = 1, .state = 3 /* confirm only in v0.1 */},
+        {.service = DL_SVC_OTA, .version = 1, .state = 1},
     };
     dl_node_cfg_t cfg = {
         .fw_name = "dialcore-diag",
@@ -288,6 +294,7 @@ void app_main(void)
         .core = 1,
     };
     dl_node_t *node = dl_node_start(&cfg);
+    dc_ota_init(node);
     xTaskCreate(knob_task, "knob2", 3072, node, 9, NULL);
     xTaskCreate(tone_task, "tone", 4096, NULL, 6, NULL);
 

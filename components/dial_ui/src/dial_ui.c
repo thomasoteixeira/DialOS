@@ -9,6 +9,7 @@
  *  - Flush completion is a semaphore given from the SPI DMA ISR: the render
  *    task sleeps instead of spinning while pixels go out.
  */
+#include <stdlib.h>
 #include <string.h>
 
 #include "dial_bsp.h"
@@ -34,6 +35,17 @@ static volatile bool s_fading;
 static volatile bool s_frame_ok;
 static uint32_t s_fps, s_frame_ms, s_frames_acc, s_ms_acc;
 static int64_t s_render_t0, s_perf_t0;
+/* Transfers complete in order: the ISR stamps the end of the transfer that
+ * carried the last area of a frame. */
+static volatile uint32_t s_xfer_queued, s_xfer_done, s_xfer_last;
+static volatile int64_t s_frame_end_us;
+static volatile bool s_frame_end;
+/* knob -> pixel: time from the knob edge to the end of the flush that shows it */
+static int64_t s_knob_t;        /* 0 = nothing pending */
+static int64_t s_knob_render_t; /* knob event seen by the frame being rendered */
+#define LAT_N 32
+static uint32_t s_lat[LAT_N];
+static uint32_t s_lat_n;
 
 void dial_ui_lock(void)
 {
@@ -77,18 +89,58 @@ void dial_ui_perf(uint32_t *fps, uint32_t *frame_ms)
 static void lcd_done(void *ctx)
 {
     BaseType_t woken = pdFALSE;
+    if (++s_xfer_done == s_xfer_last) {
+        s_frame_end_us = esp_timer_get_time();
+        s_frame_end = true;
+    }
     xSemaphoreGiveFromISR(s_flush_sem, &woken);
     portYIELD_FROM_ISR(woken);
 }
 
+static void frame_done(int64_t now)
+{
+    s_frames_acc++;
+    s_ms_acc += (uint32_t)((now - s_render_t0) / 1000);
+    if (s_knob_render_t) {
+        s_lat[s_lat_n++ % LAT_N] = (uint32_t)(now - s_knob_render_t);
+        s_knob_render_t = 0;
+    }
+    if (now - s_perf_t0 >= 1000000) {
+        s_fps = s_frames_acc;
+        s_frame_ms = s_frames_acc ? s_ms_acc / s_frames_acc : 0;
+        s_frames_acc = s_ms_acc = 0;
+        s_perf_t0 = now;
+    }
+}
+
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
+    uint32_t q = ++s_xfer_queued;
+    if (lv_display_flush_is_last(d)) s_xfer_last = q;
     dial_lcd_draw_rows(a->y1, a->y2 + 1, px);
 }
 
 static void flush_wait_cb(lv_display_t *d)
 {
     xSemaphoreTake(s_flush_sem, portMAX_DELAY);
+}
+
+static int cmp_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+bool dial_ui_knob_latency(uint32_t *p50_us, uint32_t *p95_us)
+{
+    uint32_t n = s_lat_n < LAT_N ? s_lat_n : LAT_N;
+    if (!n) return false;
+    uint32_t v[LAT_N];
+    memcpy(v, s_lat, n * sizeof(v[0]));
+    qsort(v, n, sizeof(v[0]), cmp_u32);
+    if (p50_us) *p50_us = v[n / 2];
+    if (p95_us) *p95_us = v[(n * 95 + 99) / 100 - 1];
+    return true;
 }
 
 static void rounder_cb(lv_event_t *e)
@@ -103,19 +155,14 @@ static void rounder_cb(lv_event_t *e)
 static void render_start_cb(lv_event_t *e)
 {
     s_render_t0 = esp_timer_get_time();
+    if (s_knob_t) {
+        s_knob_render_t = s_knob_t;
+        s_knob_t = 0;
+    }
 }
 
 static void render_ready_cb(lv_event_t *e)
 {
-    int64_t now = esp_timer_get_time();
-    s_frames_acc++;
-    s_ms_acc += (uint32_t)((now - s_render_t0) / 1000);
-    if (now - s_perf_t0 >= 1000000) {
-        s_fps = s_frames_acc;
-        s_frame_ms = s_frames_acc ? s_ms_acc / s_frames_acc : 0;
-        s_frames_acc = s_ms_acc = 0;
-        s_perf_t0 = now;
-    }
     if (!s_frame_ok) {
         s_frame_ok = true;
         s_fading = true; /* fade the backlight in from black */
@@ -152,9 +199,16 @@ static void ui_task(void *arg)
     for (;;) {
         int steps = dial_knob_take();
         lv_lock();
-        if (steps && s_knob_cb) s_knob_cb(steps);
+        if (steps && s_knob_cb) {
+            if (!s_knob_t) s_knob_t = dial_knob_last_us();
+            s_knob_cb(steps);
+        }
         uint32_t wait = lv_timer_handler();
         lv_unlock();
+        if (s_frame_end) {
+            s_frame_end = false;
+            frame_done(s_frame_end_us);
+        }
         if (s_fading) {
             /* ~250 ms fade-in after the first frame. */
             shown = shown + 4 < s_bright ? shown + 4 : s_bright;

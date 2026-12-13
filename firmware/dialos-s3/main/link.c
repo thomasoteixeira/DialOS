@@ -10,6 +10,7 @@
 #include "driver/uart.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "freertos/semphr.h"
 #include "link.h"
 
 static const char *TAG = "link";
@@ -19,6 +20,12 @@ static dl_node_t *s_node;
 static volatile uint32_t s_knob2;
 static volatile int32_t s_knob2_pos;
 static char s_peer[40];
+static char s_peer_ver[16];
+
+/* One outstanding request at a time (used by the DialCore OTA). */
+static SemaphoreHandle_t s_req_mutex, s_req_done;
+static volatile uint16_t s_res_ref = 0xFFFF; /* ref of the last RESULT received */
+static dl_result_t s_res;
 
 static int rd(uint8_t *buf, size_t cap, uint32_t timeout_ms, void *ctx)
 {
@@ -33,6 +40,7 @@ static bool wr(const uint8_t *d, size_t n, void *ctx)
 static void on_peer(dl_node_t *n, const dl_hello_t *p, bool rebooted, void *ctx)
 {
     snprintf(s_peer, sizeof(s_peer), "%.16s %.12s", p->fw_name, p->fw_version);
+    snprintf(s_peer_ver, sizeof(s_peer_ver), "%.15s", p->fw_version);
     ESP_LOGI(TAG, "DialCore HELLO: %s%s", s_peer, rebooted ? " (rebooted)" : "");
     /* Tell DialCore its image works, so its bootloader keeps it (rollback guard). */
     dl_node_send(n, DL_OTA_CONFIRM, 0, DL_PRIO_CONTROL, NULL, 0, true, NULL);
@@ -40,6 +48,14 @@ static void on_peer(dl_node_t *n, const dl_hello_t *p, bool rebooted, void *ctx)
 
 static void on_frame(dl_node_t *n, const dl_frame_t *f, void *ctx)
 {
+    if ((f->hdr.flags & DL_F_RESPONSE) && f->hdr.type == DL_SYS_RESULT) {
+        memset(&s_res, 0, sizeof(s_res));
+        memcpy(&s_res, f->payload, f->len < sizeof(s_res) ? f->len : sizeof(s_res));
+        s_res.msg[sizeof(s_res.msg) - 1] = 0;
+        s_res_ref = f->hdr.ref;
+        xSemaphoreGive(s_req_done);
+        return;
+    }
     if (f->hdr.type == DL_INPUT_KNOB2 && f->len >= 1) {
         s_knob2++;
         s_knob2_pos += (int8_t)f->payload[0];
@@ -65,7 +81,44 @@ void link_start(void)
                          .read = rd, .write = wr, .on_frame = on_frame, .on_peer = on_peer,
                          .on_peer_lost = on_lost, .heartbeat_ms = 1000, .task_stack = 4096,
                          .core = 0};
+    s_req_mutex = xSemaphoreCreateMutex();
+    s_req_done = xSemaphoreCreateBinary();
     s_node = dl_node_start(&cfg);
+}
+
+int link_request(uint16_t type, const void *payload, size_t len, uint32_t timeout_ms, char *msg, size_t msg_len)
+{
+    if (msg && msg_len) msg[0] = 0;
+    if (!s_node || !dl_node_peer_alive(s_node)) return -107; /* ENOTCONN */
+    xSemaphoreTake(s_req_mutex, portMAX_DELAY);
+    xSemaphoreTake(s_req_done, 0);
+    uint16_t seq = 0;
+    dl_err_t e = dl_node_send(s_node, type, 0, DL_PRIO_HIGH, payload, len, true, &seq);
+    int code = -110; /* ETIMEDOUT */
+    if (e != DL_OK) {
+        code = -105; /* ENOBUFS */
+    } else {
+        /* The answer can arrive before dl_node_send returns: match on ref. */
+        TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+        for (;;) {
+            if (s_res_ref == seq) {
+                code = s_res.code;
+                if (msg) snprintf(msg, msg_len, "%s", s_res.msg);
+                s_res_ref = (uint16_t)(seq - 1);
+                break;
+            }
+            TickType_t now = xTaskGetTickCount();
+            if ((int32_t)(end - now) <= 0) break;
+            xSemaphoreTake(s_req_done, end - now);
+        }
+    }
+    xSemaphoreGive(s_req_mutex);
+    return code;
+}
+
+const char *link_peer_version(void)
+{
+    return s_peer_ver;
 }
 
 void link_get_state(link_state_t *o)

@@ -96,6 +96,14 @@ input{width:100%;padding:13px 14px;border-radius:12px;border:1px solid var(--lin
     </section>
 
     <section class="card">
+      <h2>DialCore</h2>
+      <div class="kv" id="dc"></div>
+      <div class="sub" id="dcp" style="margin-top:8px"></div>
+      <input type="file" id="dcfile" accept=".bin,application/octet-stream" hidden>
+      <div class="row"><button id="dcgh">Atualizar do GitHub</button><button class="ghost" id="dcup">Enviar .bin</button></div>
+    </section>
+
+    <section class="card">
       <h2>Sistema</h2>
       <div class="kv" id="sys"></div>
       <div class="row"><button class="danger" id="reboot">Reiniciar</button></div>
@@ -158,7 +166,24 @@ $('#scan').onclick=async()=>{$('#scan').disabled=true;$('#nets').innerHTML='<div
   catch(e){toast(esc(e.message))}$('#scan').disabled=false};
 $('#join').onclick=async()=>{try{await j('/api/wifi',{method:'POST',body:JSON.stringify({ssid:selSsid,pass:$('#pass').value})});
   toast(info&&info.ap_mode?`Conectando a <b>${esc(selSsid)}</b>. Volte o iPad para essa rede e abra <b>dialos.local</b>.`:'Conectando…',9000)}catch(e){toast(esc(e.message))}};
-refresh();setInterval(refresh,2000);
+let dcBusy=false;
+async function dcRefresh(){try{const d=await j('/api/dialcore');
+  $('#dc').innerHTML=`<span>Estado</span><span>${d.alive?'<span class="okc">conectado</span>':'<span class="badc">sem resposta</span>'}</span><span>Firmware</span><span>${esc(d.peer||'—')}</span><span>Ida e volta</span><span>${d.rtt_us?(d.rtt_us/1000).toFixed(1)+' ms':'—'}</span>`;
+  const act=['receiving','verifying','rebooting'].includes(d.phase);
+  $('#dcp').innerHTML=act?`${d.progress}% · ${esc(d.message)}${d.target?' ('+esc(d.target)+')':''}`:d.phase==='failed'?`<span class="badc">Falhou: ${esc(d.message)}</span>`:'';
+  if(dcBusy&&!act){dcBusy=false;if(d.phase!=='failed')toast(`DialCore atualizado: <b>${esc(d.version)}</b>`)}
+  if(act)dcBusy=true;
+  $('#dcgh').disabled=$('#dcup').disabled=act||!d.alive;
+}catch(e){}}
+$('#dcgh').onclick=async()=>{if(!confirm('Atualizar o DialCore com a versão mais recente?'))return;
+  try{await j('/api/dialcore/ota/url',{method:'POST',body:'{}'});dcBusy=true;dcRefresh()}catch(e){toast(esc(e.message))}};
+$('#dcup').onclick=()=>$('#dcfile').click();
+$('#dcfile').onchange=e=>{const f=e.target.files[0];if(!f)return;
+  const x=new XMLHttpRequest();x.open('POST','/api/dialcore/ota');
+  x.upload.onprogress=ev=>{if(ev.lengthComputable)$('#dcp').textContent='enviando ao Dial '+Math.round(ev.loaded*100/ev.total)+'%'};
+  x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch(_){}if(x.status===200&&d.ok){dcBusy=true}else toast('Recusado: '+esc(d.error||x.statusText))};
+  x.send(f);e.target.value=''};
+refresh();setInterval(refresh,2000);dcRefresh();setInterval(()=>dcRefresh(),1000);
 </script>
 </body>
 </html>

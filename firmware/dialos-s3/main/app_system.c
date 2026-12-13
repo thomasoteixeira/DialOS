@@ -16,9 +16,9 @@
 #include "net.h"
 #include "ui.h"
 
-enum { R_VER, R_PART, R_WIFI, R_IP, R_POWER, R_RAM, R_PSRAM, R_UI, R_SD, R_CORE, R_UP, R_N };
+enum { R_VER, R_PART, R_WIFI, R_IP, R_POWER, R_RAM, R_PSRAM, R_UI, R_LAT, R_SD, R_CORE, R_UP, R_N };
 static const char *const s_keys[R_N] = {"Versão", "Partição", "Wi-Fi", "Endereço", "Energia",
-                                        "RAM interna", "PSRAM", "Tela", "microSD", "DialCore",
+                                        "RAM interna", "PSRAM", "Tela", "Knob até a tela", "microSD", "DialCore",
                                         "Ligado há"};
 static lv_obj_t *s_list, *s_vals[R_N];
 
@@ -61,12 +61,18 @@ static void tick(void)
     if (dial_power_on_usb()) lv_label_set_text_fmt(s_vals[R_POWER], "USB, %d mV", mv);
     else lv_label_set_text_fmt(s_vals[R_POWER], "bateria %d%%, %d.%02d V", dial_power_battery_pct(),
                                mv / 1000, (mv % 1000) / 10);
-    lv_label_set_text_fmt(s_vals[R_RAM], "%u KB livres, bloco %u KB",
+    lv_label_set_text_fmt(s_vals[R_RAM], "%u KB · bloco %u KB",
                           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >> 10),
                           (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) >> 10));
     lv_label_set_text_fmt(s_vals[R_PSRAM], "%u KB livres",
                           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >> 10));
-    lv_label_set_text_fmt(s_vals[R_UI], "%u fps, %u ms/quadro", (unsigned)fps, (unsigned)fms);
+    lv_label_set_text_fmt(s_vals[R_UI], "%u fps · %u ms/quadro", (unsigned)fps, (unsigned)fms);
+    uint32_t p50, p95;
+    if (dial_ui_knob_latency(&p50, &p95)) {
+        lv_label_set_text_fmt(s_vals[R_LAT], "%u ms típico · %u ms p95", (unsigned)(p50 / 1000), (unsigned)(p95 / 1000));
+    } else {
+        lv_label_set_text(s_vals[R_LAT], "gire o knob no launcher");
+    }
     if (dial_sd_mounted()) lv_label_set_text_fmt(s_vals[R_SD], "%u MB", (unsigned)dial_sd_size_mb());
     else lv_label_set_text(s_vals[R_SD], "sem cartão");
     if (l.alive) lv_label_set_text_fmt(s_vals[R_CORE], "%s", l.peer);

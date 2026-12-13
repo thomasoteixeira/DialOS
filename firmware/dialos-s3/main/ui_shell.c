@@ -4,6 +4,7 @@
  */
 #include <stdio.h>
 
+#include "dcota.h"
 #include "dial_bsp.h"
 #include "net.h"
 #include "ui.h"
@@ -142,7 +143,7 @@ void ui_shell_back(void)
 
 /* ------------------------------------------------------------ OTA overlay */
 
-static lv_obj_t *s_ota, *s_ota_arc, *s_ota_pct, *s_ota_msg;
+static lv_obj_t *s_ota, *s_ota_arc, *s_ota_pct, *s_ota_msg, *s_ota_title;
 
 static void ota_overlay_build(void)
 {
@@ -168,7 +169,9 @@ static void ota_overlay_build(void)
     lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_ACCENT, LV_PART_INDICATOR);
 
     lv_obj_t *icon = ui_label(s_ota, &dial_icons_64, DIAL_COLOR_ACCENT, DIAL_ICON_DOWNLOAD);
-    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -78);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -84);
+    s_ota_title = ui_label(s_ota, &dial_font_16, DIAL_COLOR_MUTED, "");
+    lv_obj_align(s_ota_title, LV_ALIGN_CENTER, 0, -38);
     s_ota_pct = ui_label(s_ota, &dial_font_56, DIAL_COLOR_TEXT, "0%");
     lv_obj_align(s_ota_pct, LV_ALIGN_CENTER, 0, 6);
     s_ota_msg = ui_label(s_ota, &dial_font_20, DIAL_COLOR_MUTED, "");
@@ -177,50 +180,71 @@ static void ota_overlay_build(void)
     lv_obj_align(s_ota_msg, LV_ALIGN_CENTER, 0, 74);
 }
 
+static bool ota_active(ota_phase_t p)
+{
+    return p == OTA_RECEIVING || p == OTA_VERIFYING || p == OTA_REBOOTING;
+}
+
 static void ota_overlay_tick(lv_timer_t *t)
 {
-    static ota_phase_t last = OTA_IDLE;
+    static int src;             /* 0 none, 1 DialOS, 2 DialCore */
+    static bool failing;
     static uint32_t failed_at;
-    const char *msg, *ver;
-    ota_phase_t p = ota_phase(&msg, &ver);
-    if (p == OTA_IDLE || (p == OTA_FAILED && last == OTA_IDLE)) {
+    const char *m1, *v1, *m2, *v2;
+    int pct2;
+    ota_phase_t p1 = ota_phase(&m1, &v1);
+    ota_phase_t p2 = dcota_phase(&pct2, &m2, &v2);
+    /* DialOS's own update wins; otherwise DialCore's (relayed over DialLink). */
+    if (!failing) src = ota_active(p1) ? 1 : ota_active(p2) ? 2 : (src && (src == 1 ? p1 : p2) == OTA_FAILED) ? src : 0;
+    if (!src) {
         lv_obj_set_hidden(s_ota, true);
-        last = p == OTA_FAILED ? OTA_IDLE : p;
         return;
     }
+    bool dc = src == 2;
+    ota_phase_t p = dc ? p2 : p1;
+    const char *msg = dc ? m2 : m1, *ver = dc ? v2 : v1;
+    int pct = dc ? pct2 : ota_progress();
     if (p == OTA_FAILED) {
-        if (last != OTA_FAILED) {
+        if (!failing) {
+            failing = true;
             failed_at = lv_tick_get();
             dial_haptic_play(DIAL_HAPTIC_BUZZ);
             lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_BAD, LV_PART_INDICATOR);
             lv_label_set_text(s_ota_pct, "!");
             lv_label_set_text_fmt(s_ota_msg, "Falhou: %s", msg);
+            lv_obj_set_hidden(s_ota, false);
         }
-        last = p;
-        if (lv_tick_elaps(failed_at) > 5000) {
+        if (lv_tick_elaps(failed_at) > 6000) {
+            failing = false;
+            src = 0; /* the source stays FAILED until the next attempt */
             lv_obj_set_hidden(s_ota, true);
-            last = OTA_IDLE; /* stays FAILED in net.c until the next attempt */
         }
         return;
     }
-    if (last == OTA_IDLE || last == OTA_FAILED) {
+    if (p == OTA_IDLE) {
+        if (dc && failing == false) dial_haptic_play(DIAL_HAPTIC_SOFT); /* DialCore back with the new version */
+        src = 0;
+        lv_obj_set_hidden(s_ota, true);
+        return;
+    }
+    if (lv_obj_is_hidden(s_ota)) {
         lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_ACCENT, LV_PART_INDICATOR);
         lv_obj_set_hidden(s_ota, false);
         lv_obj_move_foreground(s_ota);
     }
-    last = p;
-    int pct = ota_progress();
+    lv_label_set_text(s_ota_title, dc ? "DialCore" : "DialOS");
     if (pct < 0) pct = 0;
     lv_arc_set_value(s_ota_arc, pct);
     lv_label_set_text_fmt(s_ota_pct, "%d%%", pct);
     switch (p) {
     case OTA_RECEIVING:
-        lv_label_set_text_fmt(s_ota_msg, "Atualizando%s%s", ver[0] ? " para " : "...", ver);
+        if (dc) lv_label_set_text(s_ota_msg, msg);
+        else lv_label_set_text_fmt(s_ota_msg, "Atualizando%s%s", ver[0] ? " para " : "...", ver);
         break;
-    case OTA_VERIFYING: lv_label_set_text(s_ota_msg, "Verificando imagem"); break;
+    case OTA_VERIFYING: lv_label_set_text(s_ota_msg, dc ? msg : "Verificando imagem"); break;
     case OTA_REBOOTING:
         lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_OK, LV_PART_INDICATOR);
-        lv_label_set_text(s_ota_msg, "Pronto! Reiniciando");
+        lv_label_set_text(s_ota_msg, dc ? "Pronto! DialCore reiniciando" : "Pronto! Reiniciando");
         break;
     default: break;
     }

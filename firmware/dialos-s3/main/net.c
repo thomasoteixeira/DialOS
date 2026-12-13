@@ -17,6 +17,9 @@
  *    POST /api/ota/rollback go back to the previous firmware
  *    GET  /api/wifi/scan    networks around (JSON)
  *    POST /api/wifi         {"ssid":"..","pass":".."} save and connect
+ *    GET  /api/dialcore     DialCore link state + its OTA progress
+ *    POST /api/dialcore/ota      raw DialCore .bin upload (relayed over DialLink)
+ *    POST /api/dialcore/ota/url  {"url": "..."} or {} for the latest release
  *    POST /api/reboot
  *
  *  Safety: an uploaded image must be an ESP32-S3 app whose project name starts
@@ -28,6 +31,8 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "dcota.h"
+#include "link.h"
 #include "dial_bsp.h"
 #include "dial_ui.h"
 #include "esp_netif_sntp.h"
@@ -424,6 +429,76 @@ static esp_err_t h_scan(httpd_req_t *req)
     return send_json(req, a);
 }
 
+/* ------------------------------------------------------------ DialCore */
+
+static esp_err_t h_dc_info(httpd_req_t *req)
+{
+    static const char *pn[] = {"idle", "receiving", "verifying", "rebooting", "failed"};
+    link_state_t l;
+    link_get_state(&l);
+    int pct;
+    const char *msg, *ver;
+    ota_phase_t p = dcota_phase(&pct, &msg, &ver);
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddBoolToObject(r, "alive", l.alive);
+    cJSON_AddStringToObject(r, "peer", l.peer);
+    cJSON_AddStringToObject(r, "version", link_peer_version());
+    cJSON_AddNumberToObject(r, "rtt_us", l.rtt_us);
+    cJSON_AddStringToObject(r, "phase", pn[p]);
+    cJSON_AddNumberToObject(r, "progress", pct);
+    cJSON_AddStringToObject(r, "message", msg);
+    cJSON_AddStringToObject(r, "target", ver);
+    cJSON_AddStringToObject(r, "default_url", DCOTA_DEFAULT_URL);
+    return send_json(req, r);
+}
+
+static esp_err_t h_dc_upload(httpd_req_t *req)
+{
+    int total = req->content_len;
+    if (total <= 0 || total > 0x1C0000) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"tamanho inválido\"}");
+    }
+    uint8_t *img = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!img) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"sem memória\"}");
+    }
+    int got = 0, timeouts = 0;
+    while (got < total) {
+        int n = httpd_req_recv(req, (char *)img + got, total - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 10) continue;
+        if (n <= 0) {
+            free(img);
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"conexão perdida\"}");
+        }
+        timeouts = 0;
+        got += n;
+    }
+    esp_err_t e = dcota_start_buffer(img, total);
+    if (e != ESP_OK) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"atualização em andamento\"}");
+    }
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_dc_url(httpd_req_t *req)
+{
+    cJSON *j = req->content_len > 0 ? read_json_body(req) : NULL;
+    const cJSON *u = j ? cJSON_GetObjectItem(j, "url") : NULL;
+    const char *url = cJSON_IsString(u) && strncmp(u->valuestring, "https://", 8) == 0 ? u->valuestring : NULL;
+    esp_err_t e = s_state.connected ? dcota_start_url(url) : ESP_ERR_WIFI_NOT_CONNECT;
+    cJSON_Delete(j);
+    if (e != ESP_OK) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, e == ESP_ERR_WIFI_NOT_CONNECT ? "{\"ok\":false,\"error\":\"sem internet\"}"
+                                                                    : "{\"ok\":false,\"error\":\"atualização em andamento\"}");
+    }
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
 static void connect_sta(const char *ssid, const char *pass)
 {
     wifi_config_t wc = {0};
@@ -482,6 +557,9 @@ static void http_start(void)
         {.uri = "/api/reboot", .method = HTTP_POST, .handler = h_reboot},
         {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = h_scan},
         {.uri = "/api/wifi", .method = HTTP_POST, .handler = h_wifi},
+        {.uri = "/api/dialcore", .method = HTTP_GET, .handler = h_dc_info},
+        {.uri = "/api/dialcore/ota", .method = HTTP_POST, .handler = h_dc_upload},
+        {.uri = "/api/dialcore/ota/url", .method = HTTP_POST, .handler = h_dc_url},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(s_http, &uris[i]);

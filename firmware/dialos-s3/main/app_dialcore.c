@@ -1,7 +1,9 @@
 /* DialCore: the classic ESP32 behind the screen, over DialLink (UART 921600). */
 #include <stdio.h>
 
+#include "dcota.h"
 #include "link.h"
+#include "net.h"
 #include "ui.h"
 
 static lv_obj_t *s_dot, *s_state, *s_rtt, *s_stats, *s_freq;
@@ -19,6 +21,17 @@ static void on_knob(int steps)
 static void tone_cb(lv_event_t *e)
 {
     link_tone((uint16_t)s_hz, 150);
+}
+
+static void update_cb(lv_event_t *e)
+{
+    net_state_t n;
+    net_get_state(&n);
+    link_state_t l;
+    link_get_state(&l);
+    if (!n.connected) ui_toast("Sem Wi-Fi");
+    else if (!l.alive) ui_toast("DialCore sem resposta");
+    else if (dcota_start_url(NULL) != ESP_OK) ui_toast("Atualização em andamento");
 }
 
 static void tick(void)
@@ -51,9 +64,16 @@ static void open(lv_obj_t *scr)
     lv_obj_align(s_rtt, LV_ALIGN_CENTER, 0, 6);
     s_stats = ui_label(scr, &dial_font_16, DIAL_COLOR_MUTED, "");
     lv_obj_align(s_stats, LV_ALIGN_CENTER, 0, 50);
-    lv_obj_t *b = ui_button(scr, "", lv_color_hex(0x22C55E), tone_cb);
+    lv_obj_t *row = lv_obj_create(scr);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, 280, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 10, 0);
+    lv_obj_align(row, LV_ALIGN_CENTER, 0, 104);
+    lv_obj_t *b = ui_button(row, "", lv_color_hex(0x22C55E), tone_cb);
     s_freq = lv_obj_get_child(b, 0);
-    lv_obj_align(b, LV_ALIGN_CENTER, 0, 104);
+    ui_button(row, LV_SYMBOL_DOWNLOAD, DIAL_COLOR_ACCENT, update_cb);
     on_knob(0);
 }
 

@@ -73,6 +73,9 @@ uint8_t dial_ui_brightness(void);
 bool dial_ui_frame_ok(void);
 /* Frames flushed and average render+flush time of the last second. */
 void dial_ui_perf(uint32_t *fps, uint32_t *frame_ms);
+/* Knob step -> end of the flush that shows it, over the last 32 turns.
+ * Returns false until the knob has been turned. */
+bool dial_ui_knob_latency(uint32_t *p50_us, uint32_t *p95_us);
 
 #ifdef __cplusplus
 }
