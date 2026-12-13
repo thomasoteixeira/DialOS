@@ -135,3 +135,19 @@ python -m esptool --chip esp32 -p /dev/ttyUSB0 -b 921600 read-flash 0 0x400000 d
 
 Guarde os dois arquivos **fora** do microSD e fora do repositório (eles contêm a calibração de RF e,
 possivelmente, dados da fábrica).
+
+## Resultados da bancada — Dial #1, diag v0.1.0 (13/12/2026)
+
+| # | Resultado | Leitura |
+|---|---|---|
+| — | Display: init OK, **21,6 ms/quadro a 40 MHz**; texto legível e na orientação certa | a tabela de init da Waveshare está certa; MADCTL 0x00 (sem rotação) |
+| — | Touch: CST816D, chip id 0xB6, fw 0x03 | confirmado |
+| H1 | Sonda com pull-down: **GPIO48 alto 20/20**, GPIO39 alto 0/20 | há uma linha UART ociosa (nível alto) em **GPIO48** → provável **S3 RX = 48, TX = 38**, como diz o esquemático (diverge do teetotum: pode ser revisão de placa). Confirmar com o HELLO do `dialcore-diag` |
+| H2 | Háptico funciona **sem** usar o GPIO38 (DRV2605L id 7, diag 0xE0, autocal OK, LRA ≈ 169 Hz) | HAPTIC_EN está mesmo ligado ao 3V3, como no esquemático. O GPIO38 fica livre para a UART |
+| — | Trilho 5V no USB: 4674 mV | bateria invisível no USB, como previsto |
+| H8 | microSD 480 MB, 4-bit a 40 MHz: escrita 1,9 MB/s, leitura 5,0 MB/s, 0 erros | o barramento funciona; o cartão de teste é lento |
+| — | Flash 16 MB, PSRAM 8 MB, S3 rev v0.2 | confirmado |
+| — | RAM interna livre: 90 KB, maior bloco 31 KB (com Wi-Fi, HTTP e USB Host) | apertado: na Fase 1, mover mais buffers para a PSRAM |
+| — | Wi-Fi: AP de setup OK; scan acha a rede da casa no canal 9 (−59 dBm) | ok |
+
+Pendentes: touch e knob (critérios da página INPUT), página LINK (bytes recebidos / `0xBD`), OTA, DialCore, C6.
