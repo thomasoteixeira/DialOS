@@ -105,6 +105,13 @@ esp_err_t dial_lcd_init(int pclk_mhz, bool rotate180, dial_lcd_done_cb_t done, v
     return ESP_OK;
 }
 
+void dial_lcd_set_rotate180(bool on)
+{
+    /* tx_param waits for queued pixel transfers, so this is safe between flushes. */
+    uint8_t madctl = on ? 0xC0 : 0x00;
+    wr_reg(0x36, &madctl, 1);
+}
+
 void dial_lcd_draw_rows(int y0, int y1, const void *px)
 {
     uint8_t ca[4] = {0, 0, (DIAL_LCD_W - 1) >> 8, (DIAL_LCD_W - 1) & 0xFF};

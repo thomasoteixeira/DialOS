@@ -9,6 +9,7 @@
 #include "dial_ui.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "dcota.h"
 #include "link.h"
 #include "net.h"
 #include "nvs_flash.h"
@@ -34,9 +35,12 @@ void app_main(void)
                         #ifdef CONFIG_DIALOS_ROTATE_180
                         .rotate180 = true,
 #endif
-                        .brightness = settings_get_u8("bright", 70)};
+                        .brightness = settings_get_u8("bright", 70),
+                        .knob_divisor = (uint8_t)ajustes_knob_divisor(ajustes_knob_level())};
+    if (settings_get_u8("rot", 0)) ui.rotate180 = true;
     ESP_ERROR_CHECK(dial_ui_start(&ui, ui_shell_build));
 
     link_start();
     net_start();
+    dcota_autosync_start(); /* DialCore follows the DialOS version by itself */
 }

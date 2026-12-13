@@ -38,6 +38,12 @@ relógio por SNTP. **v0.2.0 em bancada:** OTA pela diag e pelo próprio DialOS o
 
 **v0.3.0:** OTA do DialCore pelo DialLink (nível 3), progresso do DialCore no anel de OTA e na WebUI,
 medida knob → tela (p50/p95) em Sistema, tempo de quadro medido no fim real do DMA.
+**v0.4.0:** Sistema + Ajustes + DialCore num só app **Ajustes** (lista no knob; brilho e
+sensibilidade do knob em editor de anel; girar a tela 0°/180°, tela e toque juntos). Knob: debounce
+novo (só conta descida após ≥ 2 ms em alto e no máximo uma a cada 8 ms por linha) e sensibilidade
+1–5 = 5…1 pulsos por passo (padrão 4). DialCore acompanha a versão do DialOS sozinho (baixa o
+`dialcore-diag.bin` da release `v<versão do DialOS>`); "Atualizar do GitHub" avisa quando já está na
+última versão.
 **Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: decisão do dono),
 event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
 

@@ -14,15 +14,14 @@
 void ui_shell_open(const dial_app_t *app);
 
 static const dial_app_t *const s_apps[] = {
-    &app_casa_araruama, &app_casa_sp, &app_zprobe, &app_survey,
-    &app_thnow, &app_dialcore, &app_system, &app_settings,
+    &app_casa_araruama, &app_casa_sp, &app_zprobe, &app_survey, &app_thnow, &app_settings,
 };
 #define N_APPS (int)(sizeof(s_apps) / sizeof(s_apps[0]))
 
 #define DOT_RADIUS 164 /* px from the centre */
 #define DOT_STEP_DEG 11
 
-static int s_sel = 6; /* Sistema: the most useful app until Casa arrives */
+static int s_sel = N_APPS - 1; /* Ajustes: the most useful app until Casa arrives */
 static lv_obj_t *s_hero, *s_circle, *s_icon, *s_name, *s_sub;
 static lv_obj_t *s_dots[N_APPS];
 static lv_obj_t *s_clock, *s_status;

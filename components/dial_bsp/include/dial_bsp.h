@@ -52,6 +52,7 @@ typedef void (*dial_lcd_done_cb_t)(void *ctx);
 
 esp_err_t dial_lcd_init(int pclk_mhz, bool rotate180, dial_lcd_done_cb_t done, void *ctx);
 void dial_lcd_backlight(uint8_t pct);
+void dial_lcd_set_rotate180(bool on);
 /* Queues full-width rows [y0, y1) from `px` (RGB565, byte-swapped, internal DMA
  * memory). y0 must be even and y1 - y0 even. Returns immediately; `done` fires
  * when the transfer is finished and `px` may be reused. */
@@ -59,6 +60,7 @@ void dial_lcd_draw_rows(int y0, int y1, const void *px);
 
 /* ----------------------------------------------------------------- input */
 esp_err_t dial_input_init(bool rotate180);
+void dial_input_set_rotate180(bool on);
 i2c_master_bus_handle_t dial_i2c_bus(void);
 /* Latest touch sample (polled at 100 Hz). */
 bool dial_touch_read(uint16_t *x, uint16_t *y);

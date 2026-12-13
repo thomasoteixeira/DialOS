@@ -206,7 +206,7 @@ static esp_err_t h_info(httpd_req_t *req)
 
 static esp_err_t h_ota_status(httpd_req_t *req)
 {
-    static const char *pn[] = {"idle", "receiving", "verifying", "rebooting", "failed"};
+    static const char *pn[] = {"idle", "receiving", "verifying", "rebooting", "failed", "uptodate"};
     cJSON *r = cJSON_CreateObject();
     cJSON_AddStringToObject(r, "phase", pn[s_ota_phase]);
     cJSON_AddNumberToObject(r, "progress", s_ota_pct);
@@ -325,6 +325,11 @@ static void url_ota_task(void *arg)
         goto out;
     }
     snprintf(s_ota_version, sizeof(s_ota_version), "%.31s", d.version);
+    if (strcmp(d.version, esp_app_get_description()->version) == 0) {
+        esp_https_ota_abort(h);
+        ota_set(OTA_UPTODATE, -1, "já está na versão mais recente");
+        goto out;
+    }
     int total = esp_https_ota_get_image_size(h);
     esp_err_t e;
     while ((e = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
@@ -433,7 +438,7 @@ static esp_err_t h_scan(httpd_req_t *req)
 
 static esp_err_t h_dc_info(httpd_req_t *req)
 {
-    static const char *pn[] = {"idle", "receiving", "verifying", "rebooting", "failed"};
+    static const char *pn[] = {"idle", "receiving", "verifying", "rebooting", "failed", "uptodate"};
     link_state_t l;
     link_get_state(&l);
     int pct;

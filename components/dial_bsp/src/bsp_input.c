@@ -1,10 +1,16 @@
 /*
  * Touch (CST816D, I2C 0x15, polled at 100 Hz: its INT line only pulses) and
- * knob (one active-low pulse line per direction, ~40 steps per turn; there is
+ * knob (one active-low pulse line per direction, ~40 pulses per turn; there is
  * no push button under the knob).
+ *
+ * Knob debounce: a pulse counts only on a falling edge after the line has
+ * been high for at least 2 ms, and at most once per 8 ms per line. The
+ * release of a 15-30 ms pulse can chatter, and with a plain "5 ms since the
+ * last edge" filter that chatter was counted as a second step.
  */
 #include "dial_bsp.h"
 #include "driver/gpio.h"
+#include "hal/gpio_ll.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -14,18 +20,24 @@ static const char *TAG = "bsp_input";
 
 static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_tp;
-static bool s_rot180;
+static volatile bool s_rot180;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_down;
 static volatile uint16_t s_x, s_y;
 static volatile int s_knob_acc;
-static volatile int64_t s_knob_last, s_edge[2];
+static volatile int64_t s_knob_last, s_edge[2], s_rise[2];
 
 static void IRAM_ATTR knob_isr(void *arg)
 {
     int idx = (int)(intptr_t)arg;
+    int pin = idx == 0 ? DIAL_PIN_KNOB_CW : DIAL_PIN_KNOB_CCW;
     int64_t now = esp_timer_get_time();
-    if (now - s_edge[idx] < 5000) return; /* 5 ms debounce per line */
+    if (gpio_ll_get_level(&GPIO, pin)) { /* rising: pulse ended */
+        s_rise[idx] = now;
+        return;
+    }
+    if (now - s_rise[idx] < 2000) return; /* chatter right after a release */
+    if (now - s_edge[idx] < 8000) return; /* chatter right after a press */
     s_edge[idx] = now;
     portENTER_CRITICAL_ISR(&s_mux);
     s_knob_acc += idx == 0 ? 1 : -1;
@@ -55,6 +67,11 @@ bool dial_touch_read(uint16_t *x, uint16_t *y)
     *y = s_y;
     portEXIT_CRITICAL(&s_mux);
     return d;
+}
+
+void dial_input_set_rotate180(bool on)
+{
+    s_rot180 = on;
 }
 
 i2c_master_bus_handle_t dial_i2c_bus(void)
@@ -111,7 +128,7 @@ esp_err_t dial_input_init(bool rotate180)
         .pin_bit_mask = (1ULL << DIAL_PIN_KNOB_CW) | (1ULL << DIAL_PIN_KNOB_CCW),
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
-        .intr_type = GPIO_INTR_NEGEDGE,
+        .intr_type = GPIO_INTR_ANYEDGE,
     };
     gpio_config(&k);
     gpio_install_isr_service(0);

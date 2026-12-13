@@ -130,6 +130,10 @@ void ui_shell_open(const dial_app_t *app)
 void ui_shell_back(void)
 {
     if (!s_app) return;
+    if (s_app->back && s_app->back()) {
+        dial_haptic_play(DIAL_HAPTIC_TICK);
+        return;
+    }
     dial_haptic_play(DIAL_HAPTIC_TICK);
     if (s_app_timer) {
         lv_timer_delete(s_app_timer);
@@ -195,7 +199,11 @@ static void ota_overlay_tick(lv_timer_t *t)
     ota_phase_t p1 = ota_phase(&m1, &v1);
     ota_phase_t p2 = dcota_phase(&pct2, &m2, &v2);
     /* DialOS's own update wins; otherwise DialCore's (relayed over DialLink). */
-    if (!failing) src = ota_active(p1) ? 1 : ota_active(p2) ? 2 : (src && (src == 1 ? p1 : p2) == OTA_FAILED) ? src : 0;
+    if (!failing) {
+        ota_phase_t ps = src == 1 ? p1 : p2;
+        bool ended = ps == OTA_FAILED || ps == OTA_UPTODATE;
+        src = ota_active(p1) ? 1 : ota_active(p2) ? 2 : (src && ended) ? src : 0;
+    }
     if (!src) {
         lv_obj_set_hidden(s_ota, true);
         return;
@@ -204,17 +212,22 @@ static void ota_overlay_tick(lv_timer_t *t)
     ota_phase_t p = dc ? p2 : p1;
     const char *msg = dc ? m2 : m1, *ver = dc ? v2 : v1;
     int pct = dc ? pct2 : ota_progress();
-    if (p == OTA_FAILED) {
+    if (p == OTA_FAILED || p == OTA_UPTODATE) {
+        bool ok = p == OTA_UPTODATE;
         if (!failing) {
             failing = true;
             failed_at = lv_tick_get();
-            dial_haptic_play(DIAL_HAPTIC_BUZZ);
-            lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_BAD, LV_PART_INDICATOR);
-            lv_label_set_text(s_ota_pct, "!");
-            lv_label_set_text_fmt(s_ota_msg, "Falhou: %s", msg);
+            dial_haptic_play(ok ? DIAL_HAPTIC_SOFT : DIAL_HAPTIC_BUZZ);
+            lv_obj_set_style_arc_color(s_ota_arc, ok ? DIAL_COLOR_OK : DIAL_COLOR_BAD, LV_PART_INDICATOR);
+            lv_arc_set_value(s_ota_arc, 100);
+            lv_label_set_text(s_ota_title, dc ? "DialCore" : "DialOS");
+            lv_label_set_text(s_ota_pct, ok ? ver : "!");
+            if (ok) lv_label_set_text(s_ota_msg, "Já está na versão mais recente");
+            else lv_label_set_text_fmt(s_ota_msg, "Falhou: %s", msg);
             lv_obj_set_hidden(s_ota, false);
+            lv_obj_move_foreground(s_ota);
         }
-        if (lv_tick_elaps(failed_at) > 6000) {
+        if (lv_tick_elaps(failed_at) > (ok ? 2500u : 6000u)) {
             failing = false;
             src = 0; /* the source stays FAILED until the next attempt */
             lv_obj_set_hidden(s_ota, true);

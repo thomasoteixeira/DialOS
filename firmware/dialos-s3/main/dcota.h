@@ -15,3 +15,10 @@ esp_err_t dcota_start_url(const char *url); /* NULL = latest release */
 /* Takes ownership of `img` (heap_caps_malloc'd, PSRAM). */
 esp_err_t dcota_start_buffer(uint8_t *img, size_t len);
 ota_phase_t dcota_phase(int *pct, const char **msg, const char **version);
+
+/* Keeps DialCore on the same version as DialOS: once Wi-Fi and DialCore are
+ * up, if the versions differ, installs dialcore-diag.bin from the release
+ * tagged with DialOS's own version. Quiet when DialCore cannot take OTA. */
+void dcota_autosync_start(void);
+/* One line for Ajustes: "dialcore-diag 0.4.0", "atualizando 42%", ... */
+const char *dcota_status_line(void);

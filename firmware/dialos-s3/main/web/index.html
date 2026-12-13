@@ -137,6 +137,7 @@ async function followOta(){
   for(;;){await new Promise(r=>setTimeout(r,400));let s;try{s=await j('/api/ota/status')}catch(e){break}
     if(s.phase==='receiving'){ring(s.progress);$('#ver').textContent=s.progress+'%';$('#phase').textContent=s.version?('baixando '+s.version):'baixando'}
     if(s.phase==='verifying'){$('#phase').textContent='verificando'}
+    if(s.phase==='uptodate'){busy=false;$('#phase').innerHTML='<span class="okc">já atualizado ✓</span>';toast(`Já está na versão mais recente (<b>${esc(s.version)}</b>).`);render();return}
     if(s.phase==='failed'){busy=false;$('#phase').innerHTML='<span class="badc">falhou</span>';toast('Falhou: '+esc(s.message));render();return}
     if(s.phase==='rebooting'){expectVer=s.version||'?';break}}
   $('#phase').textContent='reiniciando…';$('#ver').textContent='↻';

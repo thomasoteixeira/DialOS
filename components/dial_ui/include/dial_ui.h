@@ -54,6 +54,7 @@ typedef struct {
     int lcd_pclk_mhz;   /* 40 measured on the bench */
     bool rotate180;
     uint8_t brightness; /* 0..100, faded in after the first frame */
+    uint8_t knob_divisor; /* knob pulses per UI step (sensitivity), 0 = 1 */
 } dial_ui_cfg_t;
 
 /* Starts display, touch, knob, haptics and the UI task. `build` runs once in
@@ -67,6 +68,11 @@ typedef void (*dial_knob_cb_t)(int steps);
 void dial_ui_set_knob_cb(dial_knob_cb_t cb);
 
 void dial_ui_set_brightness(uint8_t pct);
+/* Knob sensitivity: how many knob pulses make one UI step (1 = most sensitive). */
+void dial_ui_set_knob_divisor(int pulses_per_step);
+/* Turn display and touch upside down (applied before the next frame). */
+void dial_ui_set_rotate180(bool on);
+bool dial_ui_rotate180(void);
 uint8_t dial_ui_brightness(void);
 
 /* True once the first frame reached the panel (used by the OTA health check). */

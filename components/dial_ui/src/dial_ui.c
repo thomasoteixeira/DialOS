@@ -29,6 +29,8 @@ static const char *TAG = "dial_ui";
 static lv_display_t *s_disp;
 static SemaphoreHandle_t s_flush_sem;
 static volatile dial_knob_cb_t s_knob_cb;
+static volatile int s_knob_div = 1; /* knob pulses per UI step */
+static volatile bool s_rot180, s_rot_pending;
 static void (*s_build)(void);
 static uint8_t s_bright = 70;
 static volatile bool s_fading;
@@ -60,6 +62,22 @@ void dial_ui_unlock(void)
 void dial_ui_set_knob_cb(dial_knob_cb_t cb)
 {
     s_knob_cb = cb;
+}
+
+void dial_ui_set_knob_divisor(int pulses_per_step)
+{
+    s_knob_div = pulses_per_step < 1 ? 1 : pulses_per_step;
+}
+
+void dial_ui_set_rotate180(bool on)
+{
+    s_rot180 = on;
+    s_rot_pending = true; /* applied by the UI task between frames */
+}
+
+bool dial_ui_rotate180(void)
+{
+    return s_rot180;
 }
 
 void dial_ui_set_brightness(uint8_t pct)
@@ -196,9 +214,28 @@ static void ui_task(void *arg)
     if (s_build) s_build();
     lv_unlock();
     uint8_t shown = 0;
+    int acc = 0;
+    int64_t acc_t = 0;
     for (;;) {
-        int steps = dial_knob_take();
+        /* Pulses -> steps. A half-made step is dropped after 600 ms of rest, so
+         * the knob never "remembers" a nudge from long ago. */
+        int pulses = dial_knob_take();
+        int64_t now_us = esp_timer_get_time();
+        if (pulses) {
+            if ((acc > 0) != (pulses > 0) || now_us - acc_t > 600000) acc = 0;
+            acc += pulses;
+            acc_t = now_us;
+        }
+        int steps = acc / s_knob_div;
+        acc -= steps * s_knob_div;
         lv_lock();
+        if (s_rot_pending) {
+            s_rot_pending = false;
+            dial_lcd_set_rotate180(s_rot180);
+            dial_input_set_rotate180(s_rot180);
+            lv_obj_invalidate(lv_screen_active());
+            lv_obj_invalidate(lv_layer_top());
+        }
         if (steps && s_knob_cb) {
             if (!s_knob_t) s_knob_t = dial_knob_last_us();
             s_knob_cb(steps);
@@ -226,6 +263,8 @@ esp_err_t dial_ui_start(const dial_ui_cfg_t *cfg, void (*build)(void))
 {
     s_build = build;
     s_bright = cfg->brightness ? cfg->brightness : 70;
+    s_rot180 = cfg->rotate180;
+    s_knob_div = cfg->knob_divisor ? cfg->knob_divisor : 1;
     s_flush_sem = xSemaphoreCreateBinary();
     ESP_RETURN_ON_FALSE(s_flush_sem, ESP_ERR_NO_MEM, TAG, "sem");
     ESP_RETURN_ON_ERROR(dial_lcd_init(cfg->lcd_pclk_mhz ? cfg->lcd_pclk_mhz : 40, cfg->rotate180,

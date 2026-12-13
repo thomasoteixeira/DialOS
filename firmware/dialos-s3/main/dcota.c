@@ -42,7 +42,10 @@ typedef struct {
     char *url;
     uint8_t *img;
     size_t len;
+    bool quiet; /* autosync: "DialCore cannot take OTA" is not shown as a failure */
 } job_t;
+
+static volatile bool s_needs_usb; /* DialCore answered "unsupported" (pre-OTA firmware) */
 
 ota_phase_t dcota_phase(int *pct, const char **msg, const char **version)
 {
@@ -58,6 +61,20 @@ static void set(ota_phase_t p, int pct, const char *msg)
     s_pct = pct;
     if (msg) snprintf(s_msg, sizeof(s_msg), "%s", msg);
     if (p == OTA_FAILED) ESP_LOGE(TAG, "%s", s_msg);
+}
+
+static bool busy(void);
+
+const char *dcota_status_line(void)
+{
+    static char line[64];
+    link_state_t l;
+    link_get_state(&l);
+    if (busy()) snprintf(line, sizeof(line), "atualizando %d%%", s_pct < 0 ? 0 : s_pct);
+    else if (!l.alive) snprintf(line, sizeof(line), "sem resposta");
+    else if (s_needs_usb) snprintf(line, sizeof(line), "%s · gravar 1x por USB", l.peer);
+    else snprintf(line, sizeof(line), "%s · ok", l.peer);
+    return line;
 }
 
 static bool busy(void)
@@ -157,6 +174,10 @@ static void job_task(void *arg)
         set(OTA_FAILED, -1, bad);
         goto out;
     }
+    if (strcmp(s_ver, link_peer_version()) == 0) {
+        set(OTA_UPTODATE, -1, "já está na versão mais recente");
+        goto out;
+    }
     dl_ota_begin_t b = {.image_size = (uint32_t)j->len};
     size_t sl;
     psa_crypto_init(); /* idempotent */
@@ -167,7 +188,8 @@ static void job_task(void *arg)
     set(OTA_RECEIVING, 40, "enviando ao DialCore");
     r = link_request(DL_OTA_BEGIN, &b, sizeof(b), 5000, rmsg, sizeof(rmsg));
     if (r == -38) {
-        set(OTA_FAILED, -1, "este DialCore não aceita OTA: grave uma vez por USB");
+        s_needs_usb = true;
+        set(j->quiet ? OTA_IDLE : OTA_FAILED, -1, "este DialCore não aceita OTA: grave uma vez por USB");
         goto out;
     }
     if (r) {
@@ -246,6 +268,45 @@ esp_err_t dcota_start_url(const char *url)
     if (!j) return ESP_ERR_NO_MEM;
     j->url = strdup(url ? url : DCOTA_DEFAULT_URL);
     return start(j);
+}
+
+static void autosync_task(void *arg)
+{
+    const char *mine = esp_app_get_description()->version;
+    int tries = 0;
+    /* Local builds ("-dev") have no release to follow. */
+    while (!strchr(mine, '-') && tries < 2 && !s_needs_usb) {
+        vTaskDelay(pdMS_TO_TICKS(tries ? 60000 : 8000));
+        net_state_t n;
+        net_get_state(&n);
+        link_state_t l;
+        link_get_state(&l);
+        const char *peer = link_peer_version();
+        if (!n.connected || !l.alive || !peer[0] || busy()) continue;
+        if (strcmp(peer, mine) == 0) {
+            tries = 0;
+            vTaskDelay(pdMS_TO_TICKS(60000)); /* keep watching: DialCore may be reflashed */
+            continue;
+        }
+        ESP_LOGI(TAG, "DialCore %s, DialOS %s: syncing", peer, mine);
+        job_t *j = calloc(1, sizeof(*j));
+        if (!j) continue;
+        char url[160];
+        snprintf(url, sizeof(url),
+                 "https://github.com/thomasoteixeira/dialos/releases/download/v%s/dialcore-diag.bin", mine);
+        j->url = strdup(url);
+        j->quiet = true;
+        tries++;
+        if (start(j) == ESP_OK) {
+            while (busy()) vTaskDelay(pdMS_TO_TICKS(500));
+        }
+    }
+    vTaskDelete(NULL);
+}
+
+void dcota_autosync_start(void)
+{
+    xTaskCreate(autosync_task, "dcsync", 3072, NULL, 3, NULL);
 }
 
 esp_err_t dcota_start_buffer(uint8_t *img, size_t len)

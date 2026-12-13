@@ -15,7 +15,8 @@ typedef struct {
     int rssi;
 } net_state_t;
 
-typedef enum { OTA_IDLE = 0, OTA_RECEIVING, OTA_VERIFYING, OTA_REBOOTING, OTA_FAILED } ota_phase_t;
+/* OTA_UPTODATE: the source already has the version that is running (nothing done). */
+typedef enum { OTA_IDLE = 0, OTA_RECEIVING, OTA_VERIFYING, OTA_REBOOTING, OTA_FAILED, OTA_UPTODATE } ota_phase_t;
 
 void net_start(void);
 void net_get_state(net_state_t *out);

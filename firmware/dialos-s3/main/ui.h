@@ -16,10 +16,15 @@ typedef struct {
     void (*on_knob)(int steps); /* optional */
     void (*tick)(void);         /* optional, every 500 ms while open */
     void (*close)(void);        /* optional, before the screen is deleted */
+    bool (*back)(void);         /* optional: true = handled inside the app (e.g. close an editor) */
 } dial_app_t;
 
 extern const dial_app_t app_casa_araruama, app_casa_sp, app_zprobe, app_survey, app_thnow;
-extern const dial_app_t app_dialcore, app_system, app_settings;
+extern const dial_app_t app_settings;
+
+/* Knob sensitivity setting (Ajustes): level 1..5 and the matching divisor. */
+uint8_t ajustes_knob_level(void);
+int ajustes_knob_divisor(uint8_t level);
 
 void ui_shell_build(void);  /* creates the launcher (dial_ui_start build hook) */
 void ui_shell_back(void);   /* close the open app, back to the launcher */

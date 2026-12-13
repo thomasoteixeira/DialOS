@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS "main.c" "net.c" "link.c" "dcota.c" "settings.c"
-         "ui_shell.c" "ui_launcher.c" "app_settings.c" "app_system.c" "app_dialcore.c" "app_soon.c"
+         "ui_shell.c" "ui_launcher.c" "app_settings.c" "app_soon.c"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "web/index.html"
     PRIV_REQUIRES dial_bsp dial_ui dialink dialink_node lvgl
