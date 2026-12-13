@@ -43,7 +43,7 @@ A/B com rollback e da confirmação pelo S3. O último recurso é o cabo inverti
 | `sysfs` | apps instalados, cues, cache CBOR | assinatura verificada na instalação |
 | microSD | relatórios, logs, origem de pacotes, `wifi.txt` de bootstrap | **nada secreto permanece no SD** |
 
-**Bootstrap pelo SD:** `/sdcard/dialos/wifi.txt` (`ssid=…` / `pass=…`) é lido uma vez, copiado para o
+**Bootstrap pelo SD:** `/sdcard/dialos/wifi.txt` (linha 1 = SSID, linha 2 = senha) é lido uma vez, copiado para o
 NVS e **apagado do cartão** (Fase 1; a diag da Fase 0 só lê o arquivo). Tokens HA entram pela WebUI
 (HTTPS local na Fase 2) ou pelo mesmo mecanismo de arquivo de uso único.
 

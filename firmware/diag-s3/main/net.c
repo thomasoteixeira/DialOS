@@ -498,6 +498,8 @@ static void start_ap(void)
     esp_wifi_set_mode(WIFI_MODE_APSTA);
     esp_wifi_set_config(WIFI_IF_AP, &ap);
     snprintf(s_state.ap_ssid, sizeof(s_state.ap_ssid), "%s", (char *)ap.ap.ssid);
+    /* Also on the USB console, in case the display is not working yet. */
+    ESP_LOGW(TAG, "setup AP %s password %s -> http://192.168.4.1", s_state.ap_ssid, s_state.ap_pass);
     snprintf(s_state.ip, sizeof(s_state.ip), "192.168.4.1");
     s_state.ap_mode = true;
     report_line("wifi: setup access point %s up", s_state.ap_ssid);
