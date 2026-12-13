@@ -93,12 +93,16 @@ static void ota_set(ota_phase_t p, int pct, const char *msg)
     if (p == OTA_FAILED) report_line("ota: FAILED %s", s_ota_msg);
 }
 
+#define OTA_HEAD_LEN \
+    (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
+
 /* Checks the first bytes of an image before anything is erased. */
 static esp_err_t check_image_head(const uint8_t *buf, size_t len, char *ver, size_t vlen)
 {
-    size_t need = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) +
-                  sizeof(esp_app_desc_t);
-    if (len < need) return ESP_ERR_INVALID_SIZE;
+    if (len < OTA_HEAD_LEN) {
+        snprintf(s_ota_msg, sizeof(s_ota_msg), "file too small");
+        return ESP_ERR_INVALID_SIZE;
+    }
     const esp_image_header_t *h = (const esp_image_header_t *)buf;
     if (h->magic != ESP_IMAGE_HEADER_MAGIC) {
         snprintf(s_ota_msg, sizeof(s_ota_msg), "not an ESP image");
@@ -222,13 +226,24 @@ static esp_err_t h_ota_upload(httpd_req_t *req)
     bool begun = false;
     int got = 0;
     int64_t t0 = esp_timer_get_time();
+    int timeouts = 0;
     while (got < total) {
-        int r = httpd_req_recv(req, (char *)buf, sizeof(buf) < (size_t)(total - got) ? sizeof(buf) : total - got);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
-        if (r <= 0) {
-            ota_set(OTA_FAILED, -1, "connection lost");
-            goto fail;
+        /* The first chunk must hold the image header and app descriptor, so
+         * keep reading until it does: TCP may deliver less in one recv. */
+        size_t want = sizeof(buf) < (size_t)(total - got) ? sizeof(buf) : (size_t)(total - got);
+        size_t need = begun ? 1 : (want < OTA_HEAD_LEN ? want : OTA_HEAD_LEN);
+        size_t have = 0;
+        while (have < need) {
+            int n = httpd_req_recv(req, (char *)buf + have, want - have);
+            if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 10) continue;
+            if (n <= 0) {
+                ota_set(OTA_FAILED, -1, "connection lost");
+                goto fail;
+            }
+            timeouts = 0;
+            have += (size_t)n;
         }
+        int r = (int)have;
         if (!begun) {
             if (check_image_head(buf, r, s_ota_version, sizeof(s_ota_version)) != ESP_OK) {
                 ota_set(OTA_FAILED, -1, NULL);
@@ -330,8 +345,12 @@ static esp_err_t h_ota_url(httpd_req_t *req)
 {
     cJSON *j = read_json_body(req);
     const cJSON *u = j ? cJSON_GetObjectItem(j, "url") : NULL;
-    if (!cJSON_IsString(u) || strncmp(u->valuestring, "https://", 8) != 0 ||
-        s_ota_phase == OTA_RECEIVING || s_ota_phase == OTA_VERIFYING) {
+    if (s_ota_phase == OTA_RECEIVING || s_ota_phase == OTA_VERIFYING) {
+        cJSON_Delete(j);
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"update already running\"}");
+    }
+    if (!cJSON_IsString(u) || strncmp(u->valuestring, "https://", 8) != 0) {
         cJSON_Delete(j);
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"need an https:// url\"}");
@@ -339,7 +358,15 @@ static esp_err_t h_ota_url(httpd_req_t *req)
     char *url = strdup(u->valuestring);
     cJSON_Delete(j);
     s_ota_version[0] = 0;
-    xTaskCreate(url_ota_task, "ota_url", 8192, url, 5, NULL);
+    /* Claim the OTA state here (httpd handlers run one at a time), so a
+     * second tap cannot start a parallel download. */
+    ota_set(OTA_RECEIVING, 0, "connecting");
+    if (!url || xTaskCreate(url_ota_task, "ota_url", 8192, url, 5, NULL) != pdPASS) {
+        free(url);
+        ota_set(OTA_FAILED, -1, "no memory");
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"no memory\"}");
+    }
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
