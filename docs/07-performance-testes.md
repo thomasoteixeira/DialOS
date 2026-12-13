@@ -44,7 +44,7 @@ Firmware `firmware/diag-s3`. As páginas mudam com o **knob** (ou com um deslize
 | POWER | trilho "5V"/VBAT | na bateria: 3,3–4,25 V; no USB: WARN (bateria invisível) |
 | SD | montagem 4-bit 40 MHz, 4 MB de escrita/leitura | monta e mede (MB/s) |
 | LINK | pinos detectados, bytes, `0xBD` da fábrica, HELLO/versão do DialCore, knob2, ping, tom | HELLO recebido + knob2 conta + tom audível |
-| USB | USB Host + C6 | HELLO + stream sem lacunas |
+| USB | USB Host + C6 (`c6-probe` do Cardputer ou o firmware de teste) | linhas `H` com 0 checksums ruins, ou HELLO + stream sem lacunas |
 | NET | Wi-Fi/AP, IP, RSSI, URL da WebUI | conectado ou AP de pé |
 | SYSTEM | flash, PSRAM, heap, partição atual, uptime | 16 MB + 8 MB |
 

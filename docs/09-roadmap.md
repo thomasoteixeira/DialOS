@@ -22,7 +22,7 @@ Entregue neste repositório:
 2. Fazer **um OTA pelo iPad** (upload) e **um OTA pelo GitHub** (tag `v0.1.1`); testar o "voltar".
 3. Responder H1–H9 (`01-hardware.md`) e salvar o relatório.
 4. Gravar o `dialcore-diag` e confirmar HELLO, knob2 e o tom.
-5. Testar o C6 pelo USB (opção A de ligação).
+5. Ligar o C6 do Cardputer (com o `c6-probe` como está) pelo USB e ver `ZigProbe <versão> ch25` na página USB.
 
 **Critério de saída:** pinos da UART confirmados, 40 ou 80 MHz decidido, OTA testado 3× sem cabo,
 relatório anexado ao repositório.
@@ -46,12 +46,16 @@ relatório anexado ao repositório.
 - Ações seguras com PIN no knob.
 - **Saída:** duas instâncias simultâneas, evento → pixel < 100 ms, 24 h sem vazamento de heap.
 
-## Fase 3: ZProbe
+## Fase 3: ZProbe (o ZigProbe do Cardputer, versão Dial)
 
-- Firmware `zprobe-radio` no C6: sniff por canal, ED contínuo, resumos.
-- App nativo ZProbe: espectro 11–26, top dispositivos (PAN/endereço), LQI/RSSI, captura pcap no SD.
-- OTA do C6 pelo Dial (nível 4).
-- **Saída:** sniff sustentado sem perdas no USB, pcap aberto no Wireshark.
+- No repositório zigbee-probe: extrair o núcleo portátil `core/` (parser `*XX`, `ZF2`, modelo, notas, CSV)
+  do app do Cardputer, sem mudar o comportamento dele. Opcional: o `c6-probe` também aceita comandos pelo USB.
+- DialCore: relay ESP-NOW genérico + monitor Wi-Fi do canal sobreposto (serviço `ESPNOW`).
+- App ZProbe no DialOS: Ao vivo, Medir ponto, Interferência (espectro ao redor do círculo), Router,
+  Fase; notas pela WebUI. Transportes ESP-NOW (DialCore → S3 como fallback) e USB.
+- Gravação/atualização do C6 pelo Dial via USB (nível 4).
+- **Saída:** o mesmo ponto medido no Cardputer e no Dial dá a mesma nota (±5), teste A/B do ESP-NOW com
+  perda total < 5%, e os CSVs abrem nas mesmas ferramentas.
 
 ## Fase 4: Rádios do DialCore e experiências
 
@@ -71,7 +75,7 @@ relatório anexado ao repositório.
 
 ```
 Fase 0 ──► Fase 1 ──► Fase 2
-              │  └──► Fase 3 (precisa do USB Host validado na Fase 0)
+              │  └──► Fase 3 (precisa da UART S3↔DialCore e/ou do USB Host validados na Fase 0)
               └─────► Fase 4 (precisa da UART e do áudio validados na Fase 0)
 Fase 1 ──────────────► Fase 5 (precisa de recovery + imagens assinadas)
 ```

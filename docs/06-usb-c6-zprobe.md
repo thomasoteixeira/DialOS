@@ -1,73 +1,114 @@
-# 06 — USB Host com o XIAO ESP32-C6 (ZProbe)
+# 06 — ZProbe no DialOS (o ZigProbe do Cardputer, versão Dial)
 
-## Por que USB, e não um rádio compartilhado ou o CN1
+## Decisão
 
-- O CN1 está ocupado pela sub-placa (ver `01`), e não queremos solda interna.
-- O C6 faz sniffing 802.15.4. Se ele também usasse Wi-Fi/ESP-NOW para falar com o Dial, o rádio teria que
-  sair do canal Zigbee, e o sniffer perderia quadros. **Um fio libera o rádio só para o 802.15.4.**
-- O S3 tem USB OTG. Com o C6 como dispositivo USB-Serial-JTAG (CDC-ACM), o S3 é o host, e o DialLink roda
-  por cima, sem driver especial.
+O ZProbe do DialOS **é o mesmo app do Cardputer** (`thomasoteixeira/zigbee-probe`, "TH Zigbee Field
+Analyzer"), portado para o Dial. Isso significa:
 
-## Ligação física
+- **Mesmo firmware no C6:** o `c6-probe` (ZigProbe). Um mesmo XIAO C6 serve ao Cardputer e ao Dial, sem
+  regravar nada.
+- **Mesmo protocolo:** linhas de texto com checksum `*XX` (`H`, `D`, `C`, `B`, `R`, `O`, `E`, `I`, `P`, `S`, `N`)
+  e pacotes ESP-NOW `ZF2` (`L` linhas, `C` comando, `A` confirmação), com o mesmo encontro no canal Wi-Fi 1
+  e a ida para o canal monitorado (13 para o Zigbee 25).
+- **Mesmos arquivos no SD** (`/zigbee/points.txt`, `devices.csv`, `config.txt`, `walk_summary.csv`,
+  `walk_detail.csv`, `survey.csv`, …): medições feitas no Cardputer e no Dial são comparáveis e se somam
+  (baseline num, "depois" no outro).
+- **Mesmas regras de análise:** nota do ponto (60 + 40), interferência 0–100, airtime por origem e
+  destaque dos mmWave.
+- **Funciona com ESP-NOW** (sem fio, como o Cardputer) e com **cabo USB**.
+
+O protocolo DialLink **não** é usado entre o Dial e o C6 do ZProbe. O DialLink continua sendo o protocolo
+S3↔DialCore. O `zprobe-c6-usb-test` deste repositório fica só como teste de bancada do USB Host.
+
+## Transportes no Dial
+
+| Transporte | Como | Estado |
+|---|---|---|
+| **ESP-NOW pelo DialCore** (preferido) | o rádio do ESP32 clássico fala `ZF2` com o C6 e repassa os pacotes ao S3 por DialLink; pode ir ao canal 13 como o Cardputer, e **o monitor de Wi-Fi do canal sobreposto também roda no DialCore** | a fazer; depende da UART S3↔DialCore validada (H1) |
+| **ESP-NOW no S3** (fallback) | o S3 fala `ZF2` direto. Conectado a um AP, ele fica preso ao canal do AP: manda `WCH <canal do AP>` ao C6, e o monitor do canal 13 não fica disponível. Em AP próprio/desconectado, ele pode usar o 13 | a fazer |
+| **USB** (S3 USB Host) | o `c6-probe` já espelha todas as linhas do cabo (inclusive `D`/`C`/`B` por quadro) no USB-Serial-JTAG quando há um host. **Hoje só recebe:** comandos (`CH`, `SURVEY`, `BEACON`, `ED`…) chegam ao C6 só pela UART D6/D7 ou por ESP-NOW | escuta pronta na diag; comandos dependem de um patch pequeno no `c6-probe` (abaixo) |
+| UART D6/D7 | o Dial não tem pinos livres sem solda | — |
+
+Por que o DialCore é o lugar certo para o ESP-NOW: o S3 fica no Wi-Fi da casa (HA, OTA), e o canal
+dele é o do AP. O Cardputer usa um rádio inteiro para ESP-NOW + monitor no canal 13. No Dial, quem tem um
+rádio inteiro livre é o DialCore. Com ele, o comportamento é idêntico ao do Cardputer, e o S3 nunca muda
+de canal.
+
+### Relay ESP-NOW no DialCore (serviço DialLink `ESPNOW`, genérico)
+
+O DialCore é um rádio "burro": a lógica `ZF2` (sequência, reenvio de comandos a cada 70 ms, `KA` a cada
+3 s, busca alternando 1↔13) roda no S3, no app ZProbe. O mesmo relay serve depois ao TH-NOW.
+
+| Mensagem | Payload |
+|---|---|
+| `ESPNOW_START` | canal, filtro de magic (ex.: `ZF2`) |
+| `ESPNOW_SET_CHANNEL` | canal Wi-Fi |
+| `ESPNOW_TX` | MAC destino (ou broadcast) + bytes |
+| `ESPNOW_RX` (evento) | MAC origem, RSSI, bytes |
+| `WIFI_MON_START` | canal, MAC a ignorar (o do C6) |
+| `WIFI_MON_SUMMARY` (evento, 1 s) | pacotes/s, RSSI máximo, APs vistos no canal |
+
+Banda: os resumos `R`/`O` saem 1×/s por dispositivo (~73 dispositivos × ~60 B ≈ 4–5 KB/s). Isso cabe com
+folga na UART de 921600 (~90 KB/s).
+
+### Patch proposto no `c6-probe` (repositório zigbee-probe)
+
+Para o USB virar um transporte completo, o `cmd_task` do `c6-probe` também lê linhas do
+USB-Serial-JTAG (além da UART e da fila ESP-NOW), com o mesmo tratamento do cabo (o primeiro comando
+desliga o ESP-NOW). São ~15 linhas, e o Cardputer não é afetado. Com isso, o Dial controla o C6 pelo cabo
+USB e também grava o C6 por ele (ROM pelo USB-Serial-JTAG, via esp-serial-flasher no USB Host).
+
+## Código compartilhado
+
+Hoje a lógica está no `cardputer/src/main.cpp` (Arduino). A proposta é extrair no próprio repositório
+zigbee-probe um núcleo portátil, sem Arduino, usado pelos dois apps:
+
+```
+zigbee-probe/core/   (C/C++ puro, sem Arduino nem ESP-IDF)
+  zp_line     parser de linhas + checksum *XX, comandos com *XX
+  zp_zf2      pacotes ZF2 (L/C/A), reenvio de comandos, KA, busca de canal
+  zp_model    tabela de dispositivos (RSSI mediana/máx, LQI, quadros, bytes, origem NWK), mmWave
+  zp_score    nota do ponto, interferência, airtime
+  zp_csv      escrita dos CSVs (mesmos cabeçalhos)
+```
+
+O Cardputer continua com a UI de teclado. O DialOS usa o núcleo como componente ESP-IDF (submódulo git
+ou `idf_component.yml` com URL git) e faz a UI própria. Fonte única: corrigir a nota ou o parser corrige os
+dois aparelhos.
+
+## A UI no Dial (sem teclado)
+
+| Tela | Knob | Toque |
+|---|---|---|
+| Ao vivo | rola a lista por RSSI (R/E/C, mmWave em laranja) | detalhes do dispositivo |
+| Medir ponto | escolhe o ponto do `points.txt` | mede (30 s, 4 BEACON + 4 ED, anel de progresso) |
+| Interferência | gira o espectro 11–26 desenhado **ao redor do círculo** | survey |
+| Router | rola os vizinhos do ZigRouter | pede vizinhos |
+| Fase | BASELINE ↔ DEPOIS | confirma (toque duplo) |
+
+Texto (nota de um ponto, ponto novo): o Dial não tem teclado. Isso vai pela **WebUI no iPad**, ou por
+etiquetas prontas escolhidas no knob ("porta aberta", "router novo", …).
+
+## Ligação por cabo USB
 
 ```
 Dial USB-C (orientação do S3)  ──D+/D−/GND──  XIAO ESP32-C6 USB-C
                                                └── alimentação própria (bateria do XIAO ou 5V externo)
 ```
 
-| Opção | Como | Observação |
-|---|---|---|
-| A (recomendada) | Cabo USB-C ↔ USB-C **com VBUS cortado** (ou adaptador "data-only"), e o XIAO na sua bateria LiPo (pads BAT) | Sem *backfeed*, sem risco à placa do Dial |
-| B | Adaptador OTG com entrada de energia (pass-through) alimentando os **dois** | O Dial carrega enquanto o C6 funciona; confira se o adaptador não liga VBUS de volta no Dial sem controle |
-| C | Hub USB alimentado | Mais volume, mas resolve vários dispositivos |
+1. **Não há 5V no Dial na bateria** (sem boost). O C6 precisa de alimentação própria.
+2. **Orientação do USB-C:** só um lado enumera o S3. Marque o cabo.
+3. **Backfeed:** prefira um cabo/adaptador sem VBUS (só dados) até medir.
+4. **Com o USB Host ligado, o console USB do S3 deixa de existir.** Os logs vão para a WebUI e o SD.
 
-Cuidados:
+## Fase 0: o que a diag já testa
 
-1. **Não há 5V no Dial na bateria** (sem boost). O Dial não pode alimentar o C6.
-2. **Orientação do USB-C:** só um lado enumera o S3. Do outro lado está o CH340 (DialCore). Marque o cabo.
-3. **Backfeed:** se o C6 for alimentado por 5V e o cabo levar VBUS, o carregador do Dial recebe 5V do
-   C6. Isso funciona, mas não foi caracterizado. Prefira a opção A até medir.
-4. **Ao ligar o USB Host, o console USB-Serial-JTAG do S3 deixa de existir** (o mesmo PHY). Os logs passam
-   para a WebUI (`/api/report`) e o SD. Por isso, na diag o host é **opcional e ligado por toque** na página USB.
+A página USB da diag reconhece **dois** firmwares no C6:
 
-## Software
+- **`c6-probe` (ZigProbe real):** lê as linhas espelhadas, valida o `*XX`, mostra
+  `ZigProbe <versão> ch<canal>` e conta linhas boas/ruins e quadros Zigbee (`D`/`C`/`B`). **Não precisa
+  regravar o C6 do Cardputer.**
+- `zprobe-c6-usb-test` (DialLink): HELLO, stream com detecção de lacunas e ED scan.
 
-- **S3:** `espressif/usb` (USB Host lib) + `espressif/usb_host_cdc_acm`, que vêm do Component Registry no
-  ESP-IDF v6. `usbc6.c` instala o host, abre primeiro `303A:1001` (USB-Serial-JTAG) e, se não achar, qualquer
-  CDC-ACM. Ele liga DTR=1 / RTS=0 (**RTS=1 reseta o C6**). O DialLink roda sobre um stream buffer.
-- **C6 (Fase 0):** `firmware/zprobe-c6-usb-test` atende DialLink no USB-Serial-JTAG, responde
-  HELLO/PING/ECHO/STREAM e faz **ED scan** dos canais 11–26 (`ZB_ED_SCAN`).
-- **Detecção de desconexão:** o evento `CDC_ACM_HOST_DEVICE_DISCONNECTED` fecha o handle; a tarefa de
-  conexão tenta de novo a cada 200 ms. Hot-plug funciona sem reboot.
-
-## Capacidade
-
-| Item | Valor |
-|---|---|
-| 802.15.4 no ar | 250 kbit/s = ~31 KB/s no máximo teórico por canal |
-| USB FS CDC (bulk 64 B) | centenas de KB/s, muito acima do necessário |
-| Por quadro capturado | 9 B de cabeçalho `dl_zb_frame_hdr_t` + PSDU (≤ 127 B) + ~13 B de DialLink |
-
-Conclusão: o USB nunca é gargalo do sniffer. O gargalo é o processamento/armazenamento no S3. Por isso, há
-`ZB_SUMMARY` (agregado por janela) para a UI, e quadros brutos só quando gravando em pcap no SD.
-
-## Atualizar o C6 a partir do Dial (nível 4 de OTA)
-
-Duas vias, em ordem de preferência:
-
-1. **DialLink OTA** (`OTA_BEGIN/DATA/END/CONFIRM`) para o firmware ZProbe em execução, com A/B no C6.
-2. **esp-serial-flasher via USB Host**: o S3 controla DTR/RTS do USB-Serial-JTAG do C6 para entrar no
-   bootloader ROM e grava a flash. Isso serve de recuperação, mesmo com o firmware do C6 quebrado.
-
-## Testes da Fase 0 (página USB da diag)
-
-1. Ligar o host (toque) → `host up, no device`.
-2. Conectar o C6 → `CDC open` → HELLO recebido → PASS com VID:PID e o firmware do C6.
-3. Toque de novo → stream de teste (2000 quadros de 256 B, sem ACK) com verificação de padrão: o USB não perde dados, então lacunas = 0 e corrupção = 0 são exigidos.
-4. Desconectar e reconectar o cabo: precisa reconectar sozinho.
-
-Na bancada (PC), o mesmo C6 pode ser testado com:
-
-```bash
-python tools/dialink_cli.py -p /dev/ttyACM0 edscan --dwell 50 --passes 2
-```
+Critério: enumeração, linhas `H` recebidas com 0 checksums ruins, e reconexão sozinha depois de tirar e
+pôr o cabo. O ESP-NOW entra na Fase 3, junto com o relay no DialCore.

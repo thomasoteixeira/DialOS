@@ -5,7 +5,7 @@ Um único protocolo para todos os enlaces entre processadores:
 | Enlace | Transporte | Taxa |
 |---|---|---|
 | DialOS ↔ DialCore | UART 921600 8N1 | ~90 KB/s úteis |
-| DialOS ↔ C6 (ZProbe) | USB CDC-ACM (S3 host, C6 USB-Serial-JTAG) | USB FS, ~400 KB/s+ |
+| DialOS ↔ C6 (teste de bancada `zprobe-c6-usb-test`) | USB CDC-ACM (S3 host, C6 USB-Serial-JTAG) | USB FS, ~400 KB/s+ |
 | PC ↔ qualquer nó | serial (`tools/dialink_cli.py`) | conforme o transporte |
 | Futuro: Cardputer / Universal Dial | ESP-NOW ou TCP | o mesmo framing |
 
@@ -120,6 +120,10 @@ STREAM_STOP, GET_COUNTERS.
 o boot) → o par reinicia → o novo firmware manda HELLO com a nova versão → o S3 roda os testes de
 saúde → **`CONFIRM`** → o par marca a imagem como válida. Sem CONFIRM, o próximo reset volta à
 imagem anterior.
+
+> **ZProbe:** o app ZProbe fala o protocolo do `c6-probe` (linhas `*XX` / ESP-NOW `ZF2`), o mesmo do
+> Cardputer (ver `06`). O DialLink entra só como transporte S3↔DialCore do relay ESP-NOW (`ESPNOW_*`).
+> O serviço `ZB` abaixo fica reservado para o firmware de teste e para um futuro protocolo binário.
 
 ### INPUT / AUDIO / ZB
 

@@ -111,7 +111,7 @@ e não uma expansão livre. Abra a carcaça e confirme antes de qualquer plano q
 | H6 | Encoder 2 no mesmo eixo | contador `knob2` via DialLink ao girar | página LINK |
 | H7 | Áudio pelo DialCore | toque o tom (I²S + XSMT) | página LINK → "tom" |
 | H8 | Velocidade do microSD | 4 MB de escrita/leitura | página SD |
-| H9 | USB Host com o C6 | enumeração CDC, HELLO, teste de stream com verificação de padrão | página USB |
+| H9 | USB Host com o C6 | enumeração CDC + linhas do `c6-probe` (ZigProbe do Cardputer) com checksum, ou HELLO + stream do firmware de teste | página USB |
 
 Cada execução grava `/sdcard/dialos-diag/report-NNN.txt` e oferece o relatório no iPad (`/api/report`).
 **Esses relatórios são a fonte para promover linhas desta página de "?" para "medido".**

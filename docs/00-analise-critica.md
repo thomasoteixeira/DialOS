@@ -23,7 +23,7 @@
 
 | Premissa implícita | Realidade encontrada | Consequência no projeto |
 |---|---|---|
-| CN1 pode ser uma porta de expansão (UART/I²C livre) | CN1 (PM127-2-05, 2×5 de 1,27 mm) **parece ser o conector placa-a-placa** da sub-placa de USB-C/carregador/jack/BOOT: leva 5V, USB D+/D− dos dois chips, GPIO0 e OUTL/OUTR | Não há porta livre sem solda. O C6 do ZProbe entra pelo **USB-C**, como USB Host (ver `06`) |
+| CN1 pode ser uma porta de expansão (UART/I²C livre) | CN1 (PM127-2-05, 2×5 de 1,27 mm) **parece ser o conector placa-a-placa** da sub-placa de USB-C/carregador/jack/BOOT: leva 5V, USB D+/D− dos dois chips, GPIO0 e OUTL/OUTR | Não há porta livre sem solda. O C6 do ZProbe fala por **ESP-NOW** (como no Cardputer) ou pelo **USB-C**, com o S3 como USB Host (ver `06`) |
 | O knob tem botão (clique) | **Não há chave sob o knob.** Na prática, são dois pulsos ativos-baixos, um por sentido (GPIO8 = horário, GPIO7 = anti-horário), não um encoder em quadratura | Confirmar = **toque** na tela. "Voltar" = gesto/toque longo. Toda a UI foi desenhada sem clique |
 | UART interna S3↔ESP32 bem definida | O esquemático diz S3 TX=38/RX=48; medições de terceiros (captura com fio + duas imagens de fábrica) dizem **TX=40/RX=39** a 921600. O lado do ESP32 concorda: TX=IO23, RX=IO18 | O firmware **detecta o par de pinos em tempo de execução** (`DIAG_LINK_PINS=AUTO`). GPIO38 só é usado como enable do háptico se não for a UART |
 | O S3 controla o ESP32 secundário (reset/boot) | ESP32_EN e IO0 do secundário vão **apenas ao CH340** (RTS/DTR) | O S3 **não consegue** resetar nem colocar o DialCore em bootloader. A atualização do DialCore é OTA de aplicação com rollback. A recuperação é pelo USB-C invertido + computador |
@@ -43,7 +43,7 @@
 2. **Throughput do display.** As medições de terceiros mostram 80 MHz funcionando (14,4 ms/quadro
    cheio), mas a PSRAM não alimenta o DMA diretamente nessa frequência. *Mitigação:* faixas de DMA na
    RAM interna (implementado). O padrão é 40 MHz, e 80 MHz fica atrás de uma opção Kconfig até ser medido.
-3. **USB Host com o C6.** Funciona com D+/D−/GND; os riscos são *backfeed* de VBUS e a orientação do
+3. **USB Host com o C6** (a alternativa por cabo ao ESP-NOW). Funciona com D+/D−/GND; os riscos são *backfeed* de VBUS e a orientação do
    cabo. *Mitigação:* o C6 se alimenta sozinho, e há um cabo/adaptador dedicado e documentado. É opcional,
    ligado por toque na Fase 0.
 4. **Multiboot × Secure Boot.** Rodar firmwares de terceiros arbitrários é incompatível com Secure Boot

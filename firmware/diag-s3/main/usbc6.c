@@ -1,9 +1,13 @@
 /*
- * USB host -> ESP32-C6 (USB-Serial-JTAG, CDC-ACM) running ZProbe-C6-USB-Test.
- * Covers T1 (host up), T3 (enumeration), T4 (CDC both ways), T5 (stream with
- * gap detection) and reconnection. Opt-in: starting the host takes the S3's
+ * USB host -> ESP32-C6 (USB-Serial-JTAG, CDC-ACM). Two firmwares are recognised:
+ *  - zprobe-c6-usb-test: DialLink (HELLO, stream test with gap detection);
+ *  - c6-probe from the zigbee-probe project (the Cardputer's ZigProbe): text
+ *    lines ending in "*XX" (XOR checksum), mirrored on its USB-Serial-JTAG.
+ *    The diag only listens: c6-probe takes commands on its UART/ESP-NOW only.
+ * Covers T1 (host up), T3 (enumeration), T4 (CDC), T5 (stream) and reconnection. Opt-in: starting the host takes the S3's
  * USB PHY away from USB-Serial-JTAG, so the USB console disappears until reboot.
  */
+#include <stdio.h>
 #include <string.h>
 
 #include "diag.h"
@@ -29,9 +33,63 @@ static uint32_t s_stream_next;
 static int64_t s_stream_t0;
 static char s_peer[40];
 
+/* ---- ZigProbe (c6-probe) text lines: "H,ver,ch,frames,..."*XX\n */
+static char s_zl[200];
+static size_t s_zl_len;
+static volatile uint32_t s_zp_lines, s_zp_bad, s_zp_frames;
+static char s_zp_ver[12];
+static int s_zp_ch;
+
+static int hexval(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+static void zp_line(const char *l, size_t n)
+{
+    /* Only lines shaped like "X,...*HH"; DialLink/COBS bytes are ignored. */
+    if (n < 5 || l[0] < 'A' || l[0] > 'Z' || l[1] != ',' || l[n - 3] != '*') return;
+    int hi = hexval(l[n - 2]), lo = hexval(l[n - 1]);
+    uint8_t ck = 0;
+    for (size_t i = 0; i < n - 3; i++) ck ^= (uint8_t)l[i];
+    if (hi < 0 || lo < 0 || ck != (uint8_t)(hi << 4 | lo)) {
+        s_zp_bad++;
+        return;
+    }
+    s_zp_lines++;
+    if (l[0] == 'D' || l[0] == 'C' || l[0] == 'B') s_zp_frames++;
+    if (l[0] == 'H') {
+        char ver[12] = {0};
+        int ch = 0;
+        if (sscanf(l, "H,%11[^,],%d", ver, &ch) == 2) {
+            bool first = !s_zp_ver[0];
+            memcpy(s_zp_ver, ver, sizeof(s_zp_ver));
+            s_zp_ch = ch;
+            if (first) report_line("usb: ZigProbe c6-probe %s on Zigbee channel %d", ver, ch);
+            results_set(TEST_USB, T_PASS, "ZigProbe %s ch%d", s_zp_ver, s_zp_ch);
+        }
+    }
+}
+
+static void zp_feed(const uint8_t *d, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        char c = (char)d[i];
+        if (c == '\n' || c == '\r') {
+            if (s_zl_len) zp_line(s_zl, s_zl_len);
+            s_zl_len = 0;
+        } else if (s_zl_len < sizeof(s_zl)) {
+            s_zl[s_zl_len++] = c;
+        } else {
+            s_zl_len = 0; /* overlong: not a ZigProbe line */
+        }
+    }
+}
+
 static bool data_cb(const uint8_t *data, size_t len, void *arg)
 {
     s_rx_bytes += len;
+    zp_feed(data, len);
     xStreamBufferSend(s_rx, data, len, 0);
     return true;
 }
@@ -175,13 +233,20 @@ void usbc6_status_lines(char l[][40], int max)
     if (s_node) dl_node_get_stats(s_node, &st);
     snprintf(l[i++], 40, "HOST: %s", s_started ? "READY" : "tap to start");
     snprintf(l[i++], 40, "DEVICE: %s", s_connected ? "CONNECTED" : "-");
-    snprintf(l[i++], 40, "%s", s_node && dl_node_peer_alive(s_node) ? s_peer : "no DialLink");
+    if (s_zp_ver[0])
+        snprintf(l[i++], 40, "ZigProbe %s ch%d", s_zp_ver, s_zp_ch);
+    else
+        snprintf(l[i++], 40, "%s", s_node && dl_node_peer_alive(s_node) ? s_peer : "no DialLink");
     snprintf(l[i++], 40, "RX %lu TX %lu B", (unsigned long)s_rx_bytes, (unsigned long)s_tx_bytes);
     snprintf(l[i++], 40, "ERR crc%lu cobs%lu tx%lu", (unsigned long)st.rx.err_crc,
              (unsigned long)st.rx.err_cobs, (unsigned long)s_tx_err);
     float secs = s_stream_rx ? (esp_timer_get_time() - s_stream_t0) / 1e6f : 0;
-    snprintf(l[i++], 40, "stream %lu gap%lu bad%lu", (unsigned long)s_stream_rx,
-             (unsigned long)s_stream_gaps, (unsigned long)s_stream_bad);
+    if (s_zp_ver[0])
+        snprintf(l[i++], 40, "lin %lu bad %lu zb %lu", (unsigned long)s_zp_lines,
+                 (unsigned long)s_zp_bad, (unsigned long)s_zp_frames);
+    else
+        snprintf(l[i++], 40, "stream %lu gap%lu bad%lu", (unsigned long)s_stream_rx,
+                 (unsigned long)s_stream_gaps, (unsigned long)s_stream_bad);
     if (i < max)
         snprintf(l[i++], 40, "%.0f kB/s", secs > 0 ? s_stream_rx * 0.27f / secs : 0.0f);
     while (i < max) l[i++][0] = 0;

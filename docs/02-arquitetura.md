@@ -25,7 +25,8 @@
 | Encoder 2 | | ✔ | |
 | BLE scan / GATT, Bluetooth Classic (A2DP) | | ✔ | |
 | ESP-NOW / TH-NOW (canal independente do Wi-Fi do S3) | | ✔ | |
-| IEEE 802.15.4: sniff, ED scan (ZProbe) | | | ✔ |
+| ESP-NOW `ZF2` com o C6 do ZProbe + monitor Wi-Fi do canal sobreposto | | ✔ (relay) | |
+| IEEE 802.15.4: sniff, ED scan (ZProbe) | | | ✔ (`c6-probe`, o mesmo do Cardputer) |
 
 Por que o rádio Bluetooth/ESP-NOW fica no DialCore: o S3 precisa do Wi-Fi o tempo todo (HA + OTA), e
 dividir o mesmo rádio entre Wi-Fi e BLE/ESP-NOW custa latência e troca de canal. O DialCore tem um
@@ -134,5 +135,7 @@ Sem confirmação, o bootloader volta à imagem anterior no próximo reset.
 
 ## C6 (ZProbe radio)
 
-O XIAO ESP32-C6 roda `zprobe-c6-usb-test` (Fase 0) e depois `zprobe-radio`. Ele fala DialLink sobre o
-USB-Serial-JTAG dele mesmo, e o S3 é o USB Host CDC-ACM. Detalhes em `06-usb-c6-zprobe.md`.
+O XIAO ESP32-C6 roda o **`c6-probe` do projeto zigbee-probe**, o mesmo firmware do Cardputer. O app ZProbe
+do DialOS é a versão Dial do app do Cardputer: o mesmo protocolo de linhas `*XX` e `ZF2`, os mesmos
+arquivos no SD e as mesmas notas. Ele fala com o C6 por **ESP-NOW** (pelo rádio do DialCore, ou do S3
+como fallback) ou por **cabo USB** (S3 como USB Host). Detalhes em `06-usb-c6-zprobe.md`.
