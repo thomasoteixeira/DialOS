@@ -1,0 +1,38 @@
+menu "DialOS Diagnostics"
+
+config DIAG_LCD_PCLK_MHZ
+    int "LCD QSPI clock (MHz)"
+    default 40
+    range 10 80
+    help
+        40 MHz is the Waveshare demo value. 80 MHz has been reported to work on this
+        panel (about twice the frame rate); Phase 0 measures both.
+
+config DIAG_ROTATE_180
+    bool "Rotate display and touch by 180 degrees"
+    default n
+
+choice DIAG_LINK_PINS
+    prompt "UART pins to the classic ESP32"
+    default DIAG_LINK_PINS_AUTO
+config DIAG_LINK_PINS_AUTO
+    bool "Probe at boot (recommended)"
+config DIAG_LINK_PINS_40_39
+    bool "TX GPIO40 / RX GPIO39 (factory firmware, measured)"
+config DIAG_LINK_PINS_38_48
+    bool "TX GPIO38 / RX GPIO48 (schematic)"
+endchoice
+
+config DIAG_WIFI_SSID
+    string "Default Wi-Fi SSID (empty = set up from the iPad)"
+    default ""
+
+config DIAG_WIFI_PASSWORD
+    string "Default Wi-Fi password"
+    default ""
+
+config DIAG_OTA_DEFAULT_URL
+    string "URL for 'Update from GitHub'"
+    default "https://github.com/thomasoteixeira/dialos/releases/latest/download/dialos-diag-s3.bin"
+
+endmenu

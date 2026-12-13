@@ -1,0 +1,629 @@
+/*
+ * Network, web UI and OTA — present from the very first firmware.
+ *
+ *  Wi-Fi credentials, in order: NVS (set from the web UI) -> menuconfig default
+ *  -> /sdcard/dialos/wifi.txt (line 1 SSID, line 2 password).
+ *  No credentials or no connection after 20 s -> access point "DialOS-XXXX"
+ *  (WPA2, password shown on the round screen) with the same web UI, so the
+ *  first setup needs nothing but an iPad.
+ *
+ *  Web UI on http://dialos.local (mDNS) or the IP shown on screen:
+ *    GET  /                 single-page app (embedded, works offline)
+ *    GET  /api/info         device, firmware, partitions, test results (JSON)
+ *    POST /api/ota          raw .bin upload, streamed into the inactive slot
+ *    POST /api/ota/url      {"url": "..."} download over HTTPS (GitHub release)
+ *    GET  /api/ota/status   progress for the UI
+ *    POST /api/ota/rollback go back to the previous firmware
+ *    GET  /api/report       diagnostics report (text)
+ *    GET  /api/wifi/scan    networks around (JSON)
+ *    POST /api/wifi         {"ssid":"..","pass":".."} save and connect
+ *    POST /api/reboot
+ *
+ *  Safety: an uploaded image must be an ESP32-S3 app whose project name starts
+ *  with "dialos"; the new slot boots in PENDING_VERIFY and is confirmed only
+ *  after the self-test in ota_confirm_if_healthy(), otherwise the bootloader
+ *  rolls back on the next reset.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "diag.h"
+#include "esp_app_desc.h"
+#include "esp_app_format.h"
+#include "esp_crt_bundle.h"
+#include "esp_event.h"
+#include "esp_http_server.h"
+#include "esp_https_ota.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_ota_ops.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/task.h"
+#include "mdns.h"
+#include "net.h"
+#include "nvs.h"
+
+static const char *TAG = "net";
+
+extern const char index_html_start[] asm("_binary_index_html_start");
+extern const char index_html_end[] asm("_binary_index_html_end");
+const char *diag_report_text(size_t *len);
+
+static EventGroupHandle_t s_ev;
+#define EV_GOT_IP BIT0
+static net_state_t s_state = {0};
+static httpd_handle_t s_http;
+static wifi_ap_record_t s_scan[12];
+static uint16_t s_scan_n;
+
+/* ------------------------------------------------------------ OTA state */
+static volatile int s_ota_pct = -1; /* -1 idle, 0..100 running */
+static volatile ota_phase_t s_ota_phase = OTA_IDLE;
+static char s_ota_msg[64];
+static char s_ota_version[32];
+
+void net_get_state(net_state_t *out)
+{
+    *out = s_state;
+}
+
+int ota_progress(void)
+{
+    return s_ota_pct;
+}
+
+ota_phase_t ota_phase(const char **msg, const char **version)
+{
+    if (msg) *msg = s_ota_msg;
+    if (version) *version = s_ota_version;
+    return s_ota_phase;
+}
+
+static void ota_set(ota_phase_t p, int pct, const char *msg)
+{
+    s_ota_phase = p;
+    s_ota_pct = pct;
+    if (msg) snprintf(s_ota_msg, sizeof(s_ota_msg), "%s", msg);
+    if (p == OTA_FAILED) report_line("ota: FAILED %s", s_ota_msg);
+}
+
+/* Checks the first bytes of an image before anything is erased. */
+static esp_err_t check_image_head(const uint8_t *buf, size_t len, char *ver, size_t vlen)
+{
+    size_t need = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) +
+                  sizeof(esp_app_desc_t);
+    if (len < need) return ESP_ERR_INVALID_SIZE;
+    const esp_image_header_t *h = (const esp_image_header_t *)buf;
+    if (h->magic != ESP_IMAGE_HEADER_MAGIC) {
+        snprintf(s_ota_msg, sizeof(s_ota_msg), "not an ESP image");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (h->chip_id != ESP_CHIP_ID_ESP32S3) {
+        snprintf(s_ota_msg, sizeof(s_ota_msg), "image is for another chip (%d)", h->chip_id);
+        return ESP_ERR_INVALID_ARG;
+    }
+    const esp_app_desc_t *d = (const esp_app_desc_t *)(buf + sizeof(esp_image_header_t) +
+                                                       sizeof(esp_image_segment_header_t));
+    if (d->magic_word != ESP_APP_DESC_MAGIC_WORD || strncmp(d->project_name, "dialos", 6) != 0) {
+        snprintf(s_ota_msg, sizeof(s_ota_msg), "not a DialOS image");
+        return ESP_ERR_INVALID_ARG;
+    }
+    snprintf(ver, vlen, "%.31s", d->version);
+    return ESP_OK;
+}
+
+static void reboot_later_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(1200));
+    esp_restart();
+}
+
+/* ------------------------------------------------------------ HTTP helpers */
+
+static esp_err_t send_json(httpd_req_t *req, cJSON *root)
+{
+    char *s = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t e = httpd_resp_sendstr(req, s ? s : "{}");
+    cJSON_free(s);
+    return e;
+}
+
+static cJSON *read_json_body(httpd_req_t *req)
+{
+    if (req->content_len <= 0 || req->content_len > 1024) return NULL;
+    char buf[1025];
+    int got = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, buf + got, req->content_len - got);
+        if (r <= 0) return NULL;
+        got += r;
+    }
+    buf[got] = 0;
+    return cJSON_Parse(buf);
+}
+
+static esp_err_t h_index(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, index_html_start, index_html_end - index_html_start);
+}
+
+static esp_err_t h_info(httpd_req_t *req)
+{
+    const esp_app_desc_t *app = esp_app_get_description();
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    esp_ota_get_state_partition(run, &st);
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddStringToObject(r, "project", app->project_name);
+    cJSON_AddStringToObject(r, "version", app->version);
+    cJSON_AddStringToObject(r, "idf", app->idf_ver);
+    cJSON_AddStringToObject(r, "built", app->date);
+    cJSON_AddStringToObject(r, "running", run->label);
+    cJSON_AddStringToObject(r, "next", next ? next->label : "");
+    cJSON_AddNumberToObject(r, "next_size", next ? next->size : 0);
+    cJSON_AddBoolToObject(r, "pending_verify", st == ESP_OTA_IMG_PENDING_VERIFY);
+    cJSON_AddBoolToObject(r, "can_rollback", esp_ota_check_rollback_is_possible());
+    cJSON_AddNumberToObject(r, "uptime_s", (double)(esp_timer_get_time() / 1000000));
+    cJSON_AddStringToObject(r, "ip", s_state.ip);
+    cJSON_AddStringToObject(r, "ssid", s_state.ssid);
+    cJSON_AddBoolToObject(r, "ap_mode", s_state.ap_mode);
+    cJSON_AddNumberToObject(r, "battery_mv", battery_rail_mv());
+    cJSON_AddStringToObject(r, "ota_default_url", CONFIG_DIAG_OTA_DEFAULT_URL);
+    cJSON *tests = cJSON_AddArrayToObject(r, "tests");
+    static const char *sn[] = {"pending", "running", "pass", "warn", "fail", "skip"};
+    for (int i = 0; i < TEST_COUNT; i++) {
+        cJSON *t = cJSON_CreateObject();
+        cJSON_AddStringToObject(t, "name", results_name(i));
+        cJSON_AddStringToObject(t, "state", sn[results_state(i)]);
+        cJSON_AddStringToObject(t, "text", results_text(i));
+        cJSON_AddItemToArray(tests, t);
+    }
+    return send_json(req, r);
+}
+
+static esp_err_t h_ota_status(httpd_req_t *req)
+{
+    static const char *pn[] = {"idle", "receiving", "verifying", "rebooting", "failed"};
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddStringToObject(r, "phase", pn[s_ota_phase]);
+    cJSON_AddNumberToObject(r, "progress", s_ota_pct);
+    cJSON_AddStringToObject(r, "message", s_ota_msg);
+    cJSON_AddStringToObject(r, "version", s_ota_version);
+    return send_json(req, r);
+}
+
+static esp_err_t h_ota_upload(httpd_req_t *req)
+{
+    if (s_ota_phase == OTA_RECEIVING || s_ota_phase == OTA_VERIFYING) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"update already running\"}");
+    }
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    int total = req->content_len;
+    if (!part || total <= 0 || (size_t)total > part->size) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"bad size or no OTA slot\"}");
+    }
+    ota_set(OTA_RECEIVING, 0, "receiving");
+    report_line("ota: upload %d bytes -> %s", total, part->label);
+    static uint8_t buf[4096];
+    esp_ota_handle_t h = 0;
+    bool begun = false;
+    int got = 0;
+    int64_t t0 = esp_timer_get_time();
+    while (got < total) {
+        int r = httpd_req_recv(req, (char *)buf, sizeof(buf) < (size_t)(total - got) ? sizeof(buf) : total - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) {
+            ota_set(OTA_FAILED, -1, "connection lost");
+            goto fail;
+        }
+        if (!begun) {
+            if (check_image_head(buf, r, s_ota_version, sizeof(s_ota_version)) != ESP_OK) {
+                ota_set(OTA_FAILED, -1, NULL);
+                goto fail;
+            }
+            /* Sequential erase while writing keeps the UI responsive. */
+            if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h) != ESP_OK) {
+                ota_set(OTA_FAILED, -1, "cannot open slot");
+                goto fail;
+            }
+            begun = true;
+        }
+        if (esp_ota_write(h, buf, r) != ESP_OK) {
+            ota_set(OTA_FAILED, -1, "flash write failed");
+            goto fail;
+        }
+        got += r;
+        s_ota_pct = (int)((int64_t)got * 100 / total);
+    }
+    ota_set(OTA_VERIFYING, 100, "verifying");
+    if (esp_ota_end(h) != ESP_OK) {
+        begun = false;
+        ota_set(OTA_FAILED, -1, "image verification failed");
+        goto fail;
+    }
+    if (esp_ota_set_boot_partition(part) != ESP_OK) {
+        ota_set(OTA_FAILED, -1, "cannot select slot");
+        goto fail_nobegin;
+    }
+    report_line("ota: %s written in %.1f s, rebooting", s_ota_version,
+                (esp_timer_get_time() - t0) / 1e6);
+    ota_set(OTA_REBOOTING, 100, "rebooting");
+    httpd_resp_set_type(req, "application/json");
+    char ok[96];
+    snprintf(ok, sizeof(ok), "{\"ok\":true,\"version\":\"%s\"}", s_ota_version);
+    httpd_resp_sendstr(req, ok);
+    xTaskCreate(reboot_later_task, "reboot", 2048, NULL, 5, NULL);
+    return ESP_OK;
+fail:
+    if (begun) esp_ota_abort(h);
+fail_nobegin:
+    httpd_resp_set_status(req, "400 Bad Request");
+    char err[128];
+    snprintf(err, sizeof(err), "{\"ok\":false,\"error\":\"%s\"}", s_ota_msg);
+    return httpd_resp_sendstr(req, err);
+}
+
+static void url_ota_task(void *arg)
+{
+    char *url = arg;
+    esp_http_client_config_t http = {
+        .url = url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 15000,
+        .keep_alive_enable = true,
+        .buffer_size = 4096,
+        .buffer_size_tx = 2048,
+    };
+    esp_https_ota_config_t cfg = {.http_config = &http};
+    esp_https_ota_handle_t h = NULL;
+    ota_set(OTA_RECEIVING, 0, "connecting");
+    report_line("ota: downloading %s", url);
+    if (esp_https_ota_begin(&cfg, &h) != ESP_OK) {
+        ota_set(OTA_FAILED, -1, "download failed to start");
+        goto out;
+    }
+    esp_app_desc_t d;
+    if (esp_https_ota_get_img_desc(h, &d) != ESP_OK || strncmp(d.project_name, "dialos", 6) != 0) {
+        ota_set(OTA_FAILED, -1, "not a DialOS image");
+        esp_https_ota_abort(h);
+        goto out;
+    }
+    snprintf(s_ota_version, sizeof(s_ota_version), "%.31s", d.version);
+    int total = esp_https_ota_get_image_size(h);
+    esp_err_t e;
+    while ((e = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
+        if (total > 0) s_ota_pct = (int)((int64_t)esp_https_ota_get_image_len_read(h) * 100 / total);
+    }
+    if (e != ESP_OK || !esp_https_ota_is_complete_data_received(h)) {
+        ota_set(OTA_FAILED, -1, "download interrupted");
+        esp_https_ota_abort(h);
+        goto out;
+    }
+    ota_set(OTA_VERIFYING, 100, "verifying");
+    if (esp_https_ota_finish(h) != ESP_OK) {
+        ota_set(OTA_FAILED, -1, "image verification failed");
+        goto out;
+    }
+    ota_set(OTA_REBOOTING, 100, "rebooting");
+    report_line("ota: %s downloaded, rebooting", s_ota_version);
+    vTaskDelay(pdMS_TO_TICKS(1200));
+    esp_restart();
+out:
+    free(url);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t h_ota_url(httpd_req_t *req)
+{
+    cJSON *j = read_json_body(req);
+    const cJSON *u = j ? cJSON_GetObjectItem(j, "url") : NULL;
+    if (!cJSON_IsString(u) || strncmp(u->valuestring, "https://", 8) != 0 ||
+        s_ota_phase == OTA_RECEIVING || s_ota_phase == OTA_VERIFYING) {
+        cJSON_Delete(j);
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"need an https:// url\"}");
+    }
+    char *url = strdup(u->valuestring);
+    cJSON_Delete(j);
+    s_ota_version[0] = 0;
+    xTaskCreate(url_ota_task, "ota_url", 8192, url, 5, NULL);
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_rollback(httpd_req_t *req)
+{
+    if (!esp_ota_check_rollback_is_possible()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"no previous firmware\"}");
+    }
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_ota_mark_app_invalid_rollback_and_reboot();
+    return ESP_OK;
+}
+
+static esp_err_t h_reboot(httpd_req_t *req)
+{
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    xTaskCreate(reboot_later_task, "reboot", 2048, NULL, 5, NULL);
+    return ESP_OK;
+}
+
+static esp_err_t h_report(httpd_req_t *req)
+{
+    size_t len;
+    const char *t = diag_report_text(&len);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    return httpd_resp_send(req, t ? t : "", t ? len : 0);
+}
+
+static esp_err_t h_scan(httpd_req_t *req)
+{
+    wifi_scan_run();
+    cJSON *a = cJSON_CreateArray();
+    for (int i = 0; i < s_scan_n; i++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "ssid", (const char *)s_scan[i].ssid);
+        cJSON_AddNumberToObject(o, "rssi", s_scan[i].rssi);
+        cJSON_AddNumberToObject(o, "ch", s_scan[i].primary);
+        cJSON_AddBoolToObject(o, "open", s_scan[i].authmode == WIFI_AUTH_OPEN);
+        cJSON_AddItemToArray(a, o);
+    }
+    return send_json(req, a);
+}
+
+static void connect_sta(const char *ssid, const char *pass)
+{
+    wifi_config_t wc = {0};
+    snprintf((char *)wc.sta.ssid, sizeof(wc.sta.ssid), "%s", ssid);
+    snprintf((char *)wc.sta.password, sizeof(wc.sta.password), "%s", pass);
+    wc.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    wc.sta.pmf_cfg.capable = true;
+    snprintf(s_state.ssid, sizeof(s_state.ssid), "%s", ssid);
+    esp_wifi_disconnect();
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    esp_wifi_connect();
+}
+
+static esp_err_t h_wifi(httpd_req_t *req)
+{
+    cJSON *j = read_json_body(req);
+    const cJSON *s = j ? cJSON_GetObjectItem(j, "ssid") : NULL;
+    const cJSON *p = j ? cJSON_GetObjectItem(j, "pass") : NULL;
+    if (!cJSON_IsString(s) || !s->valuestring[0]) {
+        cJSON_Delete(j);
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"ssid required\"}");
+    }
+    const char *pass = cJSON_IsString(p) ? p->valuestring : "";
+    nvs_handle_t n;
+    if (nvs_open("net", NVS_READWRITE, &n) == ESP_OK) {
+        nvs_set_str(n, "ssid", s->valuestring);
+        nvs_set_str(n, "pass", pass);
+        nvs_commit(n);
+        nvs_close(n);
+    }
+    report_line("wifi: credentials saved for \"%s\"", s->valuestring);
+    connect_sta(s->valuestring, pass);
+    cJSON_Delete(j);
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+static void http_start(void)
+{
+    httpd_config_t c = HTTPD_DEFAULT_CONFIG();
+    c.max_uri_handlers = 16;
+    c.stack_size = 8192;
+    c.recv_wait_timeout = 10;
+    c.lru_purge_enable = true;
+    if (httpd_start(&s_http, &c) != ESP_OK) {
+        ESP_LOGE(TAG, "http server failed");
+        return;
+    }
+    const httpd_uri_t uris[] = {
+        {.uri = "/", .method = HTTP_GET, .handler = h_index},
+        {.uri = "/api/info", .method = HTTP_GET, .handler = h_info},
+        {.uri = "/api/ota", .method = HTTP_POST, .handler = h_ota_upload},
+        {.uri = "/api/ota/url", .method = HTTP_POST, .handler = h_ota_url},
+        {.uri = "/api/ota/status", .method = HTTP_GET, .handler = h_ota_status},
+        {.uri = "/api/ota/rollback", .method = HTTP_POST, .handler = h_rollback},
+        {.uri = "/api/reboot", .method = HTTP_POST, .handler = h_reboot},
+        {.uri = "/api/report", .method = HTTP_GET, .handler = h_report},
+        {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = h_scan},
+        {.uri = "/api/wifi", .method = HTTP_POST, .handler = h_wifi},
+    };
+    for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
+        httpd_register_uri_handler(s_http, &uris[i]);
+    }
+    s_state.http_up = true;
+}
+
+/* ------------------------------------------------------------ Wi-Fi */
+
+static void start_ap(void)
+{
+    if (s_state.ap_mode) return;
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+    wifi_config_t ap = {0};
+    snprintf((char *)ap.ap.ssid, sizeof(ap.ap.ssid), "DialOS-%02X%02X", mac[4], mac[5]);
+    ap.ap.ssid_len = strlen((char *)ap.ap.ssid);
+    /* 8 random digits shown on the round screen: no default password in the air. */
+    snprintf(s_state.ap_pass, sizeof(s_state.ap_pass), "%08lu",
+             (unsigned long)(esp_random() % 100000000UL));
+    snprintf((char *)ap.ap.password, sizeof(ap.ap.password), "%s", s_state.ap_pass);
+    ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    ap.ap.max_connection = 2;
+    ap.ap.channel = 6;
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    esp_wifi_set_config(WIFI_IF_AP, &ap);
+    snprintf(s_state.ap_ssid, sizeof(s_state.ap_ssid), "%s", (char *)ap.ap.ssid);
+    snprintf(s_state.ip, sizeof(s_state.ip), "192.168.4.1");
+    s_state.ap_mode = true;
+    report_line("wifi: setup access point %s up", s_state.ap_ssid);
+}
+
+static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        s_state.connected = false;
+        xEventGroupClearBits(s_ev, EV_GOT_IP);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        esp_wifi_connect();
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *e = data;
+        snprintf(s_state.ip, sizeof(s_state.ip), IPSTR, IP2STR(&e->ip_info.ip));
+        s_state.connected = true;
+        xEventGroupSetBits(s_ev, EV_GOT_IP);
+        report_line("wifi: connected to \"%s\", ip %s", s_state.ssid, s_state.ip);
+        if (s_state.ap_mode) {
+            /* Setup finished: the access point is no longer needed. */
+            esp_wifi_set_mode(WIFI_MODE_STA);
+            s_state.ap_mode = false;
+        }
+    }
+}
+
+static bool load_creds(char *ssid, size_t sl, char *pass, size_t pl)
+{
+    nvs_handle_t n;
+    if (nvs_open("net", NVS_READONLY, &n) == ESP_OK) {
+        bool ok = nvs_get_str(n, "ssid", ssid, &sl) == ESP_OK && nvs_get_str(n, "pass", pass, &pl) == ESP_OK;
+        nvs_close(n);
+        if (ok && ssid[0]) return true;
+    }
+    if (CONFIG_DIAG_WIFI_SSID[0]) {
+        snprintf(ssid, sl, "%s", CONFIG_DIAG_WIFI_SSID);
+        snprintf(pass, pl, "%s", CONFIG_DIAG_WIFI_PASSWORD);
+        return true;
+    }
+    if (sd_mounted()) {
+        FILE *f = fopen("/sdcard/dialos/wifi.txt", "r");
+        if (f) {
+            bool ok = fgets(ssid, sl, f) != NULL;
+            if (!fgets(pass, pl, f)) pass[0] = 0;
+            fclose(f);
+            ssid[strcspn(ssid, "\r\n")] = 0;
+            pass[strcspn(pass, "\r\n")] = 0;
+            if (ok && ssid[0]) return true;
+        }
+    }
+    return false;
+}
+
+static void net_task(void *arg)
+{
+    char ssid[33] = {0}, pass[65] = {0};
+    if (load_creds(ssid, sizeof(ssid), pass, sizeof(pass))) {
+        connect_sta(ssid, pass);
+        if (!(xEventGroupWaitBits(s_ev, EV_GOT_IP, false, true, pdMS_TO_TICKS(20000)) & EV_GOT_IP)) {
+            report_line("wifi: could not join \"%s\" in 20 s", ssid);
+            start_ap();
+        }
+    } else {
+        start_ap();
+    }
+    ota_confirm_if_healthy();
+    vTaskDelete(NULL);
+}
+
+void net_start(void)
+{
+    s_ev = xEventGroupCreate();
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+    esp_netif_create_default_wifi_ap();
+    wifi_init_config_t wc = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&wc));
+    esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL);
+    esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL, NULL);
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    if (mdns_init() == ESP_OK) {
+        mdns_hostname_set("dialos");
+        mdns_instance_name_set("DialOS");
+        mdns_service_add("DialOS", "_http", "_tcp", 80, NULL, 0);
+    }
+    http_start();
+    xTaskCreate(net_task, "net", 4096, NULL, 5, NULL);
+}
+
+/* ------------------------------------------------------------ Wi-Fi scan */
+
+void wifi_scan_run(void)
+{
+    results_set(TEST_WIFI, T_RUNNING, "scanning");
+    wifi_scan_config_t sc = {.show_hidden = false, .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+                             .scan_time.active = {.min = 80, .max = 150}};
+    if (esp_wifi_scan_start(&sc, true) != ESP_OK) {
+        results_set(TEST_WIFI, T_FAIL, "scan failed");
+        return;
+    }
+    s_scan_n = sizeof(s_scan) / sizeof(s_scan[0]);
+    esp_wifi_scan_get_ap_records(&s_scan_n, s_scan);
+    report_line("wifi scan: %u networks", s_scan_n);
+    for (int i = 0; i < s_scan_n; i++) {
+        report_line("  %-32s ch%2u %4d dBm", (char *)s_scan[i].ssid, s_scan[i].primary, s_scan[i].rssi);
+    }
+    results_set(TEST_WIFI, s_scan_n ? T_PASS : T_WARN, "%u nets, best %d dBm", s_scan_n,
+                s_scan_n ? s_scan[0].rssi : 0);
+}
+
+void wifi_status_lines(char l[][40], int max)
+{
+    int i = 0;
+    if (s_state.ap_mode) {
+        snprintf(l[i++], 40, "SETUP: join Wi-Fi");
+        snprintf(l[i++], 40, "%s", s_state.ap_ssid);
+        snprintf(l[i++], 40, "pass %s", s_state.ap_pass);
+        snprintf(l[i++], 40, "open 192.168.4.1");
+    } else {
+        snprintf(l[i++], 40, "%s", s_state.connected ? s_state.ssid : "connecting...");
+        snprintf(l[i++], 40, "%s", s_state.connected ? s_state.ip : "");
+        snprintf(l[i++], 40, "dialos.local");
+    }
+    for (int k = 0; k < s_scan_n && i < max; k++) {
+        snprintf(l[i++], 40, "%4d %.20s", s_scan[k].rssi, (char *)s_scan[k].ssid);
+    }
+    while (i < max) l[i++][0] = 0;
+}
+
+/* ------------------------------------------------------------ rollback guard */
+
+void ota_confirm_if_healthy(void)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    esp_ota_img_states_t st;
+    if (esp_ota_get_state_partition(run, &st) != ESP_OK || st != ESP_OTA_IMG_PENDING_VERIFY) {
+        return;
+    }
+    /* Self-test of a freshly installed image: the screen came up, input works and
+     * the device is reachable for the next update. Only then keep it. */
+    bool ok = results_state(TEST_DISPLAY) == T_PASS && s_state.http_up &&
+              (s_state.connected || s_state.ap_mode);
+    if (ok) {
+        esp_ota_mark_app_valid_cancel_rollback();
+        s_state.just_updated = true;
+        report_line("ota: new firmware confirmed after self-test");
+    } else {
+        report_line("ota: self-test failed, rolling back");
+        esp_ota_mark_app_invalid_rollback_and_reboot();
+    }
+}

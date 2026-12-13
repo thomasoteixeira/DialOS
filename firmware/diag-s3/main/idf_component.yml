@@ -1,0 +1,7 @@
+## Components from the ESP Component Registry (fetched by CI / idf.py automatically).
+dependencies:
+  idf: ">=6.1.0"
+  espressif/usb: "^1.6.1"              # USB Host library (left ESP-IDF core in v6)
+  espressif/usb_host_cdc_acm: "^2.4.1" # CDC-ACM host driver for the ESP32-C6
+  espressif/mdns: "^1.15.1"            # dialos.local
+  espressif/cjson: "^1.7.19"            # cJSON left ESP-IDF core in v6

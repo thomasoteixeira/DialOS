@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b0d12">
+<title>DialOS</title>
+<style>
+:root{--bg:#0b0d12;--card:#141821;--line:#232937;--fg:#e8eaee;--dim:#8a93a3;--acc:#4aa3ff;--ok:#3cc86e;--warn:#f0b428;--bad:#f0463c;--r:22px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif}
+main{max-width:980px;margin:0 auto;padding:calc(18px + env(safe-area-inset-top)) 18px 40px}
+header{display:flex;align-items:center;gap:18px;margin:6px 0 22px}
+.logo{width:56px;height:56px;border-radius:50%;background:conic-gradient(var(--acc) 0 72%,#1e2430 72% 100%);display:grid;place-items:center}
+.logo::after{content:"";width:40px;height:40px;border-radius:50%;background:var(--bg)}
+h1{font-size:26px;margin:0;letter-spacing:.2px}h2{font-size:17px;margin:0 0 14px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:.8px}
+.sub{color:var(--dim);font-size:14px}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px}
+.wide{grid-column:1/-1}
+.update{display:grid;grid-template-columns:200px 1fr;gap:26px;align-items:center}
+@media(max-width:640px){.update{grid-template-columns:1fr;justify-items:center;text-align:center}}
+.ring{position:relative;width:200px;height:200px}
+.ring svg{transform:rotate(-90deg)}
+.ring .c{position:absolute;inset:0;display:grid;place-items:center;text-align:center}
+.big{font-size:40px;font-weight:700;font-variant-numeric:tabular-nums}
+.drop{border:2px dashed var(--line);border-radius:18px;padding:22px;text-align:center;color:var(--dim);transition:.2s;cursor:pointer}
+.drop.over{border-color:var(--acc);color:var(--fg);background:#16202f}
+button,.btn{appearance:none;border:0;border-radius:14px;padding:13px 18px;font:600 16px inherit;font-family:inherit;color:#fff;background:var(--acc);cursor:pointer;transition:transform .08s,opacity .2s}
+button:active{transform:scale(.97)}button:disabled{opacity:.4}
+button.ghost{background:#1d2330;color:var(--fg)}button.danger{background:#3a1d1d;color:#ffb4ae}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+input{width:100%;padding:13px 14px;border-radius:12px;border:1px solid var(--line);background:#0f131a;color:var(--fg);font:16px inherit;font-family:inherit}
+.tests{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
+.t{display:flex;gap:10px;align-items:flex-start;padding:12px;border-radius:14px;background:#0f131a}
+.dot{width:12px;height:12px;border-radius:50%;margin-top:5px;flex:none;background:var(--dim)}
+.pass .dot{background:var(--ok)}.warn .dot{background:var(--warn)}.fail .dot{background:var(--bad)}.running .dot{background:var(--acc);animation:p 1s infinite}
+@keyframes p{50%{opacity:.3}}
+.t b{display:block;font-size:15px}.t span{font-size:13px;color:var(--dim);word-break:break-word}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:14px}.kv span:nth-child(odd){color:var(--dim)}
+.nets{display:flex;flex-direction:column;gap:6px;margin:12px 0;max-height:260px;overflow:auto}
+.net{display:flex;justify-content:space-between;padding:11px 14px;border-radius:12px;background:#0f131a;cursor:pointer}
+.net.sel{outline:2px solid var(--acc)}
+.toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(120px);background:#1d2330;border:1px solid var(--line);padding:14px 20px;border-radius:16px;transition:.3s;max-width:90vw}
+.toast.show{transform:translateX(-50%)}
+.okc{color:var(--ok)}.badc{color:var(--bad)}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="logo"></div>
+    <div><h1>DialOS</h1><div class="sub" id="hdr">conectando…</div></div>
+  </header>
+
+  <div class="grid">
+    <section class="card wide">
+      <h2>Atualização</h2>
+      <div class="update">
+        <div class="ring">
+          <svg width="200" height="200"><circle cx="100" cy="100" r="88" stroke="#1e2430" stroke-width="14" fill="none"/>
+          <circle id="arc" cx="100" cy="100" r="88" stroke="url(#g)" stroke-width="14" fill="none" stroke-linecap="round" stroke-dasharray="553" stroke-dashoffset="553" style="transition:stroke-dashoffset .3s"/>
+          <defs><linearGradient id="g"><stop offset="0" stop-color="#4aa3ff"/><stop offset="1" stop-color="#7c5cff"/></linearGradient></defs></svg>
+          <div class="c"><div><div class="big" id="ver">—</div><div class="sub" id="phase">versão instalada</div></div></div>
+        </div>
+        <div>
+          <div class="drop" id="drop">
+            <div style="font-size:30px">⬆︎</div>
+            <div><b>Toque para escolher</b> ou arraste o arquivo <code>.bin</code></div>
+            <div class="sub" id="slot"></div>
+          </div>
+          <input type="file" id="file" accept=".bin,application/octet-stream" hidden>
+          <div class="row">
+            <button id="gh">Atualizar do GitHub</button>
+            <button class="ghost" id="rb">Voltar à versão anterior</button>
+          </div>
+          <div class="sub" style="margin-top:10px" id="ghurl"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card wide">
+      <h2>Diagnóstico de hardware</h2>
+      <div class="tests" id="tests"></div>
+      <div class="row"><a class="btn ghost" href="/api/report" download="dialos-report.txt" style="text-decoration:none">Baixar relatório</a></div>
+    </section>
+
+    <section class="card">
+      <h2>Wi-Fi</h2>
+      <div class="kv" id="net"></div>
+      <div class="nets" id="nets"></div>
+      <input id="pass" type="password" placeholder="Senha da rede selecionada" autocomplete="off">
+      <div class="row"><button class="ghost" id="scan">Procurar redes</button><button id="join" disabled>Conectar</button></div>
+    </section>
+
+    <section class="card">
+      <h2>Sistema</h2>
+      <div class="kv" id="sys"></div>
+      <div class="row"><button class="danger" id="reboot">Reiniciar</button></div>
+    </section>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const $=s=>document.querySelector(s);
+let info=null,busy=false,selSsid=null,expectVer=null;
+const toast=(m,ms=3500)=>{const t=$('#toast');t.innerHTML=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),ms)};
+const ring=p=>{$('#arc').style.strokeDashoffset=553*(1-Math.max(0,Math.min(100,p))/100)};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function j(url,opt){const r=await fetch(url,opt);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d}
+function render(){
+  if(!info)return;
+  $('#hdr').textContent=`${info.project} · ${info.running}${info.pending_verify?' · em verificação':''}`;
+  if(!busy){$('#ver').textContent=info.version;$('#phase').textContent='versão instalada';ring(100)}
+  $('#slot').textContent=`será gravado em ${info.next} (${(info.next_size/1048576).toFixed(1)} MB) · rollback automático se falhar`;
+  $('#ghurl').textContent=info.ota_default_url?('Fonte: '+info.ota_default_url):'';
+  $('#gh').disabled=!info.ota_default_url||busy;$('#rb').disabled=!info.can_rollback||busy;
+  $('#tests').innerHTML=info.tests.map(t=>`<div class="t ${t.state}"><div class="dot"></div><div><b>${esc(t.name)}</b><span>${esc(t.text||t.state)}</span></div></div>`).join('');
+  $('#net').innerHTML=info.ap_mode?`<span>Modo</span><span>configuração (ponto de acesso)</span>`:`<span>Rede</span><span>${esc(info.ssid||'—')}</span><span>IP</span><span>${esc(info.ip||'—')}</span><span>Endereço</span><span>dialos.local</span>`;
+  const b=info.battery_mv;$('#sys').innerHTML=`<span>Firmware</span><span>${esc(info.version)}</span><span>ESP-IDF</span><span>${esc(info.idf)}</span><span>Compilado</span><span>${esc(info.built)}</span><span>Partição</span><span>${esc(info.running)}</span><span>Ligado há</span><span>${Math.floor(info.uptime_s/60)} min</span><span>Alimentação</span><span>${b>4600?'USB ('+b+' mV)':(b/1000).toFixed(2)+' V bateria'}</span>`;
+}
+async function refresh(){try{info=await j('/api/info');render();
+  if(expectVer){ if(info.version===expectVer||!info.pending_verify){busy=false;ring(100);$('#phase').innerHTML='<span class="okc">atualizado ✓</span>';$('#ver').textContent=info.version;toast(`Versão <b>${esc(info.version)}</b> instalada e confirmada.`);expectVer=null} }
+}catch(e){ if(expectVer){$('#phase').textContent='reiniciando…'} }}
+async function followOta(){
+  for(;;){await new Promise(r=>setTimeout(r,400));let s;try{s=await j('/api/ota/status')}catch(e){break}
+    if(s.phase==='receiving'){ring(s.progress);$('#ver').textContent=s.progress+'%';$('#phase').textContent=s.version?('baixando '+s.version):'baixando'}
+    if(s.phase==='verifying'){$('#phase').textContent='verificando'}
+    if(s.phase==='failed'){busy=false;$('#phase').innerHTML='<span class="badc">falhou</span>';toast('Falhou: '+esc(s.message));render();return}
+    if(s.phase==='rebooting'){expectVer=s.version||'?';break}}
+  $('#phase').textContent='reiniciando…';$('#ver').textContent='↻';
+}
+function upload(f){
+  if(!f||busy)return;if(!/\.bin$/i.test(f.name)){toast('Escolha um arquivo .bin');return}
+  busy=true;render();ring(0);$('#phase').textContent='enviando '+f.name;
+  const x=new XMLHttpRequest();x.open('POST','/api/ota');
+  x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded*100/e.total);ring(p);$('#ver').textContent=p+'%'}};
+  x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch(e){}
+    if(x.status===200&&d.ok){expectVer=d.version;$('#phase').textContent='reiniciando…';$('#ver').textContent='↻';toast(`Gravado <b>${esc(d.version)}</b>. Reiniciando…`)}
+    else{busy=false;$('#phase').innerHTML='<span class="badc">recusado</span>';toast('Recusado: '+esc(d.error||x.statusText));render()}};
+  x.onerror=()=>{if(!expectVer){busy=false;toast('Conexão perdida durante o envio');render()}};
+  x.send(f);
+}
+const drop=$('#drop');drop.onclick=()=>$('#file').click();$('#file').onchange=e=>upload(e.target.files[0]);
+['dragenter','dragover'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('over')}));
+['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.remove('over')}));
+drop.addEventListener('drop',e=>upload(e.dataTransfer.files[0]));
+$('#gh').onclick=async()=>{if(!confirm('Baixar e instalar a versão mais recente?'))return;busy=true;render();ring(0);
+  try{await j('/api/ota/url',{method:'POST',body:JSON.stringify({url:info.ota_default_url})});followOta()}catch(e){busy=false;toast(esc(e.message));render()}};
+$('#rb').onclick=async()=>{if(!confirm('Voltar para a versão anterior?'))return;try{await j('/api/ota/rollback',{method:'POST'});expectVer='';toast('Voltando… a página reconecta sozinha.')}catch(e){toast(esc(e.message))}};
+$('#reboot').onclick=async()=>{if(confirm('Reiniciar o Dial?')){await j('/api/reboot',{method:'POST'}).catch(()=>{});toast('Reiniciando…')}};
+$('#scan').onclick=async()=>{$('#scan').disabled=true;$('#nets').innerHTML='<div class="sub">procurando…</div>';
+  try{const n=await j('/api/wifi/scan');$('#nets').innerHTML=n.map(x=>`<div class="net" data-s="${esc(x.ssid)}"><span>${esc(x.ssid)}${x.open?'':' 🔒'}</span><span class="sub">${x.rssi} dBm · ch ${x.ch}</span></div>`).join('')||'<div class="sub">nenhuma rede</div>';
+   document.querySelectorAll('.net').forEach(el=>el.onclick=()=>{document.querySelectorAll('.net').forEach(e=>e.classList.remove('sel'));el.classList.add('sel');selSsid=el.dataset.s;$('#join').disabled=false;$('#pass').focus()})}
+  catch(e){toast(esc(e.message))}$('#scan').disabled=false};
+$('#join').onclick=async()=>{try{await j('/api/wifi',{method:'POST',body:JSON.stringify({ssid:selSsid,pass:$('#pass').value})});
+  toast(info&&info.ap_mode?`Conectando a <b>${esc(selSsid)}</b>. Volte o iPad para essa rede e abra <b>dialos.local</b>.`:'Conectando…',9000)}catch(e){toast(esc(e.message))}};
+refresh();setInterval(refresh,2000);
+</script>
+</body>
+</html>

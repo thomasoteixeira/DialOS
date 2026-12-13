@@ -1,0 +1,12 @@
+# DialOS partition table, ESP32-S3 with 16 MB flash. See docs/05-armazenamento-ota-multiboot.md
+# Name,    Type, SubType,  Offset,    Size
+nvs,       data, nvs,      0x9000,    0x6000
+otadata,   data, ota,      0xF000,    0x2000
+phy_init,  data, phy,      0x11000,   0x1000
+nvs_sec,   data, nvs,      0x12000,   0xE000
+factory,   app,  factory,  0x20000,   0x180000
+ota_0,     app,  ota_0,    0x1A0000,  0x500000
+ota_1,     app,  ota_1,    0x6A0000,  0x500000
+guest,     app,  test,     0xBA0000,  0x300000
+coredump,  data, coredump, 0xEA0000,  0x10000
+sysfs,     data, littlefs, 0xEB0000,  0x150000
