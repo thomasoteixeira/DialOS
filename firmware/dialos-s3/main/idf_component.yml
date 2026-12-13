@@ -1,0 +1,6 @@
+## Components from the ESP Component Registry (fetched by CI / idf.py automatically).
+dependencies:
+  idf: ">=6.1.0"
+  lvgl/lvgl: "9.6.0"
+  espressif/mdns: "^1.15.1"   # dialos.local
+  espressif/cjson: "^1.7.19"  # cJSON left ESP-IDF core in v6

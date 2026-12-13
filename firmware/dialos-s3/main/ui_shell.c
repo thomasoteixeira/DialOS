@@ -1,0 +1,240 @@
+/*
+ * Shell: owns the launcher screen, opens and closes apps, and draws the OTA
+ * overlay on the top layer so an update is visible whatever app is open.
+ */
+#include <stdio.h>
+
+#include "dial_bsp.h"
+#include "net.h"
+#include "ui.h"
+
+static lv_obj_t *s_launcher;
+static const dial_app_t *s_app;
+static lv_obj_t *s_app_scr;
+static lv_timer_t *s_app_timer;
+
+void ui_launcher_build(lv_obj_t *scr);
+void ui_launcher_on_knob(int steps);
+
+/* ------------------------------------------------------------ helpers */
+
+lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, color, 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(l, text ? text : "");
+    return l;
+}
+
+lv_obj_t *ui_button(lv_obj_t *parent, const char *text, lv_color_t bg, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_style_bg_color(b, bg, 0);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_pad_hor(b, 22, 0);
+    lv_obj_set_style_pad_ver(b, 12, 0);
+    lv_obj_t *l = ui_label(b, &dial_font_20, DIAL_COLOR_TEXT, text);
+    lv_obj_center(l);
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    return b;
+}
+
+static lv_obj_t *s_toast;
+
+static void toast_hide(lv_timer_t *t)
+{
+    if (s_toast) lv_obj_set_hidden(s_toast, true);
+}
+
+void ui_toast(const char *text)
+{
+    if (!s_toast) {
+        s_toast = lv_label_create(lv_layer_top());
+        lv_obj_set_style_text_font(s_toast, &dial_font_16, 0);
+        lv_obj_set_style_text_color(s_toast, DIAL_COLOR_TEXT, 0);
+        lv_obj_set_style_bg_color(s_toast, DIAL_COLOR_SURFACE, 0);
+        lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(s_toast, 16, 0);
+        lv_obj_set_style_pad_hor(s_toast, 14, 0);
+        lv_obj_set_style_pad_ver(s_toast, 8, 0);
+        lv_obj_align(s_toast, LV_ALIGN_BOTTOM_MID, 0, -40);
+    }
+    lv_label_set_text(s_toast, text);
+    lv_obj_set_hidden(s_toast, false);
+    lv_timer_t *t = lv_timer_create(toast_hide, 2200, NULL);
+    lv_timer_set_repeat_count(t, 1);
+    dial_haptic_play(DIAL_HAPTIC_SOFT);
+}
+
+/* ------------------------------------------------------------ app lifecycle */
+
+static void app_tick(lv_timer_t *t)
+{
+    if (s_app && s_app->tick) s_app->tick();
+}
+
+static void knob_router(int steps)
+{
+    if (s_app) {
+        if (s_app->on_knob) s_app->on_knob(steps);
+    } else {
+        ui_launcher_on_knob(steps);
+    }
+}
+
+static void back_cb(lv_event_t *e)
+{
+    ui_shell_back();
+}
+
+static void gesture_cb(lv_event_t *e)
+{
+    lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
+    if (d == LV_DIR_RIGHT || d == LV_DIR_BOTTOM) ui_shell_back();
+}
+
+void ui_shell_open(const dial_app_t *app)
+{
+    if (s_app) return;
+    dial_haptic_play(DIAL_HAPTIC_CLICK);
+    s_app = app;
+    s_app_scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_app_scr, DIAL_COLOR_BG, 0);
+    lv_obj_set_scrollable(s_app_scr, false);
+    lv_obj_add_event_cb(s_app_scr, gesture_cb, LV_EVENT_GESTURE, NULL);
+    app->open(s_app_scr);
+
+    /* Back pill at the top: always in the same place, big enough for a thumb. */
+    lv_obj_t *back = lv_button_create(s_app_scr);
+    lv_obj_set_size(back, 76, 40);
+    lv_obj_align(back, LV_ALIGN_TOP_MID, 0, 14);
+    lv_obj_set_style_bg_color(back, DIAL_COLOR_SURFACE, 0);
+    lv_obj_set_style_radius(back, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(back, 0, 0);
+    lv_obj_set_ext_click_area(back, 12);
+    lv_obj_add_event_cb(back, back_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *bl = ui_label(back, &dial_font_20, DIAL_COLOR_MUTED, LV_SYMBOL_LEFT);
+    lv_obj_center(bl);
+
+    if (app->tick) {
+        app->tick();
+        s_app_timer = lv_timer_create(app_tick, 500, NULL);
+    }
+    lv_screen_load_anim(s_app_scr, LV_SCREEN_LOAD_ANIM_FADE_IN, 160, 0, false);
+}
+
+void ui_shell_back(void)
+{
+    if (!s_app) return;
+    dial_haptic_play(DIAL_HAPTIC_TICK);
+    if (s_app_timer) {
+        lv_timer_delete(s_app_timer);
+        s_app_timer = NULL;
+    }
+    if (s_app->close) s_app->close();
+    s_app = NULL;
+    lv_screen_load_anim(s_launcher, LV_SCREEN_LOAD_ANIM_FADE_IN, 160, 0, true); /* deletes the app screen */
+    s_app_scr = NULL;
+}
+
+/* ------------------------------------------------------------ OTA overlay */
+
+static lv_obj_t *s_ota, *s_ota_arc, *s_ota_pct, *s_ota_msg;
+
+static void ota_overlay_build(void)
+{
+    s_ota = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_ota);
+    lv_obj_set_size(s_ota, DIAL_LCD_W, DIAL_LCD_H);
+    lv_obj_set_style_bg_color(s_ota, DIAL_COLOR_BG, 0);
+    lv_obj_set_style_bg_opa(s_ota, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(s_ota, true); /* swallow touches during an update */
+    lv_obj_set_hidden(s_ota, true);
+
+    s_ota_arc = lv_arc_create(s_ota);
+    lv_obj_set_size(s_ota_arc, 340, 340);
+    lv_obj_center(s_ota_arc);
+    lv_arc_set_bg_angles(s_ota_arc, 0, 360);
+    lv_arc_set_rotation(s_ota_arc, 270);
+    lv_arc_set_range(s_ota_arc, 0, 100);
+    lv_obj_remove_style(s_ota_arc, NULL, LV_PART_KNOB);
+    lv_obj_set_clickable(s_ota_arc, false);
+    lv_obj_set_style_arc_width(s_ota_arc, 14, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_ota_arc, 14, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_SURFACE, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_ACCENT, LV_PART_INDICATOR);
+
+    lv_obj_t *icon = ui_label(s_ota, &dial_icons_64, DIAL_COLOR_ACCENT, DIAL_ICON_DOWNLOAD);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -78);
+    s_ota_pct = ui_label(s_ota, &dial_font_56, DIAL_COLOR_TEXT, "0%");
+    lv_obj_align(s_ota_pct, LV_ALIGN_CENTER, 0, 6);
+    s_ota_msg = ui_label(s_ota, &dial_font_20, DIAL_COLOR_MUTED, "");
+    lv_obj_set_width(s_ota_msg, 240);
+    lv_label_set_long_mode(s_ota_msg, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_align(s_ota_msg, LV_ALIGN_CENTER, 0, 74);
+}
+
+static void ota_overlay_tick(lv_timer_t *t)
+{
+    static ota_phase_t last = OTA_IDLE;
+    static uint32_t failed_at;
+    const char *msg, *ver;
+    ota_phase_t p = ota_phase(&msg, &ver);
+    if (p == OTA_IDLE || (p == OTA_FAILED && last == OTA_IDLE)) {
+        lv_obj_set_hidden(s_ota, true);
+        last = p == OTA_FAILED ? OTA_IDLE : p;
+        return;
+    }
+    if (p == OTA_FAILED) {
+        if (last != OTA_FAILED) {
+            failed_at = lv_tick_get();
+            dial_haptic_play(DIAL_HAPTIC_BUZZ);
+            lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_BAD, LV_PART_INDICATOR);
+            lv_label_set_text(s_ota_pct, "!");
+            lv_label_set_text_fmt(s_ota_msg, "Falhou: %s", msg);
+        }
+        last = p;
+        if (lv_tick_elaps(failed_at) > 5000) {
+            lv_obj_set_hidden(s_ota, true);
+            last = OTA_IDLE; /* stays FAILED in net.c until the next attempt */
+        }
+        return;
+    }
+    if (last == OTA_IDLE || last == OTA_FAILED) {
+        lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_ACCENT, LV_PART_INDICATOR);
+        lv_obj_set_hidden(s_ota, false);
+        lv_obj_move_foreground(s_ota);
+    }
+    last = p;
+    int pct = ota_progress();
+    if (pct < 0) pct = 0;
+    lv_arc_set_value(s_ota_arc, pct);
+    lv_label_set_text_fmt(s_ota_pct, "%d%%", pct);
+    switch (p) {
+    case OTA_RECEIVING:
+        lv_label_set_text_fmt(s_ota_msg, "Atualizando%s%s", ver[0] ? " para " : "...", ver);
+        break;
+    case OTA_VERIFYING: lv_label_set_text(s_ota_msg, "Verificando imagem"); break;
+    case OTA_REBOOTING:
+        lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_OK, LV_PART_INDICATOR);
+        lv_label_set_text(s_ota_msg, "Pronto! Reiniciando");
+        break;
+    default: break;
+    }
+}
+
+/* ------------------------------------------------------------ boot */
+
+void ui_shell_build(void)
+{
+    s_launcher = lv_screen_active();
+    lv_obj_set_style_bg_color(s_launcher, DIAL_COLOR_BG, 0);
+    lv_obj_set_scrollable(s_launcher, false);
+    ui_launcher_build(s_launcher);
+    ota_overlay_build();
+    lv_timer_create(ota_overlay_tick, 150, NULL);
+    dial_ui_set_knob_cb(knob_router);
+}

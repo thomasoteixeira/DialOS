@@ -1,0 +1,42 @@
+/*
+ * DialOS for the ESP32-S3 side of the Dial (Phase 1).
+ *
+ * Boot order is chosen so the screen shows something as early as possible:
+ * NVS -> power/SD -> UI (first frame) -> DialCore link -> Wi-Fi/web/OTA.
+ * The diagnostics firmware stays in the factory partition as recovery.
+ */
+#include "dial_bsp.h"
+#include "dial_ui.h"
+#include "esp_app_desc.h"
+#include "esp_log.h"
+#include "link.h"
+#include "net.h"
+#include "nvs_flash.h"
+#include "settings.h"
+#include "ui.h"
+
+static const char *TAG = "dialos";
+
+void app_main(void)
+{
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        e = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(e);
+    ESP_LOGI(TAG, "DialOS %s", esp_app_get_description()->version);
+
+    dial_power_init();
+    dial_sd_mount();
+
+    dial_ui_cfg_t ui = {.lcd_pclk_mhz = CONFIG_DIALOS_LCD_PCLK_MHZ,
+                        #ifdef CONFIG_DIALOS_ROTATE_180
+                        .rotate180 = true,
+#endif
+                        .brightness = settings_get_u8("bright", 70)};
+    ESP_ERROR_CHECK(dial_ui_start(&ui, ui_shell_build));
+
+    link_start();
+    net_start();
+}

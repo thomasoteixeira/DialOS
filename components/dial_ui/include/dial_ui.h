@@ -1,0 +1,79 @@
+/*
+ * dial_ui — LVGL 9 on the Dial: display driver, touch, knob, theme and fonts.
+ *
+ * One task (core 1) owns LVGL. Code running elsewhere must wrap LVGL calls in
+ * dial_ui_lock()/dial_ui_unlock(). The knob is not an LVGL input device: its
+ * steps go to the callback set with dial_ui_set_knob_cb(), called in the UI
+ * task with the lock held, so screens decide what a turn means.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "lvgl.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Fonts: Montserrat Medium (Latin-1 + LVGL symbols) and FontAwesome icons. */
+LV_FONT_DECLARE(dial_font_16);
+LV_FONT_DECLARE(dial_font_20);
+LV_FONT_DECLARE(dial_font_28);
+LV_FONT_DECLARE(dial_font_56); /* digits only */
+LV_FONT_DECLARE(dial_icons_64);
+
+#define DIAL_ICON_HOME "\xEF\x80\x95"      /* F015 */
+#define DIAL_ICON_PROBE "\xEF\x9F\x80"     /* F7C0 satellite dish */
+#define DIAL_ICON_SETTINGS "\xEF\x80\x93"  /* F013 */
+#define DIAL_ICON_CHIP "\xEF\x8B\x9B"      /* F2DB */
+#define DIAL_ICON_LINK "\xEF\x83\x81"      /* F0C1 */
+#define DIAL_ICON_CHART "\xEF\x82\x80"     /* F080 */
+#define DIAL_ICON_DOWNLOAD "\xEF\x80\x99"  /* F019 */
+#define DIAL_ICON_SYNC "\xEF\x80\xA1"      /* F021 */
+#define DIAL_ICON_WIFI "\xEF\x87\xAB"      /* F1EB */
+#define DIAL_ICON_POWER "\xEF\x80\x91"     /* F011 */
+#define DIAL_ICON_INFO "\xEF\x81\x9A"      /* F05A */
+#define DIAL_ICON_THERMO "\xEF\x8B\x89"    /* F2C9 */
+#define DIAL_ICON_OK "\xEF\x80\x8C"        /* F00C */
+#define DIAL_ICON_WARN "\xEF\x81\xB1"      /* F071 */
+
+/* Palette (dark, high contrast for a small round screen). */
+#define DIAL_COLOR_BG lv_color_hex(0x07090D)
+#define DIAL_COLOR_SURFACE lv_color_hex(0x161B24)
+#define DIAL_COLOR_TEXT lv_color_hex(0xF2F5FA)
+#define DIAL_COLOR_MUTED lv_color_hex(0x8A94A6)
+#define DIAL_COLOR_ACCENT lv_color_hex(0x4AA3FF)
+#define DIAL_COLOR_OK lv_color_hex(0x3DDC97)
+#define DIAL_COLOR_WARN lv_color_hex(0xFFB547)
+#define DIAL_COLOR_BAD lv_color_hex(0xFF5D6C)
+
+typedef struct {
+    int lcd_pclk_mhz;   /* 40 measured on the bench */
+    bool rotate180;
+    uint8_t brightness; /* 0..100, faded in after the first frame */
+} dial_ui_cfg_t;
+
+/* Starts display, touch, knob, haptics and the UI task. `build` runs once in
+ * the UI task (lock held) to create the first screen. */
+esp_err_t dial_ui_start(const dial_ui_cfg_t *cfg, void (*build)(void));
+
+void dial_ui_lock(void);
+void dial_ui_unlock(void);
+
+typedef void (*dial_knob_cb_t)(int steps);
+void dial_ui_set_knob_cb(dial_knob_cb_t cb);
+
+void dial_ui_set_brightness(uint8_t pct);
+uint8_t dial_ui_brightness(void);
+
+/* True once the first frame reached the panel (used by the OTA health check). */
+bool dial_ui_frame_ok(void);
+/* Frames flushed and average render+flush time of the last second. */
+void dial_ui_perf(uint32_t *fps, uint32_t *frame_ms);
+
+#ifdef __cplusplus
+}
+#endif

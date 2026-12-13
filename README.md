@@ -9,15 +9,19 @@ engines compartilhadas, apps declarativos, OTA em quatro níveis e multiboot.
 | ESP32-U4WDH (4 MB) | **DialCore** | áudio, encoder 2, BLE/BT, ESP-NOW |
 | XIAO ESP32-C6 (externo, ESP-NOW ou USB) | `c6-probe` do [zigbee-probe](https://github.com/thomasoteixeira/zigbee-probe) | 802.15.4 / Zigbee: o mesmo C6 do Cardputer |
 
-> **Estado:** Fase 0. O firmware de diagnóstico de hardware, com OTA, compila no ESP-IDF v6.1.1;
-> os testes de host passam. **Nada foi validado em bancada ainda.**
+> **Estado:** Fase 0 concluída em bancada (Dial #1: tela, toque, knob, háptico, microSD, Wi-Fi,
+> UART S3↔DialCore em TX38/RX48 e OTA pelo GitHub). **Fase 1 (v0.2.0):** primeiro DialOS de verdade,
+> com LVGL 9, launcher no knob, apps Sistema/Ajustes/DialCore e OTA na tela.
 
 ## Estrutura
 
 ```
+components/dial_bsp       BSP do Dial (tela, toque, knob, háptico, energia, microSD)
+components/dial_ui        LVGL 9: driver da tela, toque, knob, tema, fontes
 components/dialink        protocolo DialLink (C portátil, sem malloc)
 components/dialink_node   endpoint FreeRTOS (HELLO, heartbeat, ping, stream)
-firmware/diag-s3          DialOS Hardware Diagnostics + OTA web (S3)
+firmware/dialos-s3        DialOS (S3): launcher, apps, Wi-Fi, OTA web e na tela
+firmware/diag-s3          DialOS Hardware Diagnostics + OTA web (S3), também o recovery
 firmware/dialcore-diag    diagnóstico do DialCore (ESP32)
 firmware/zprobe-c6-usb-test  C6: DialLink por USB + ED scan
 partitions/               tabela de partições do S3 (16 MB)
@@ -47,4 +51,12 @@ docs/                     documentação (PT-BR)
 2. No iPad, abra `http://dialos.local`. A partir daí, cada atualização é um toque em **"Atualizar do GitHub"**
    ou o upload de um `.bin`, com rollback automático.
 3. Para publicar uma versão, suba o arquivo `VERSION`. O CI compila e publica o release `vX.Y.Z` com
-   `dialos-diag-s3.bin` e `dialos-diag-s3-full.bin`.
+   `dialos-s3.bin`, `dialos-diag-s3.bin` e os `-full.bin`.
+
+### Instalar o DialOS a partir da diag (uma vez)
+
+1. No iPad, baixe `dialos-s3.bin` do release mais recente (Arquivos).
+2. Abra `http://dialos.local` (a diag), toque na área de upload e escolha `dialos-s3.bin`.
+3. O Dial reinicia no DialOS. Ele só se confirma depois de desenhar a tela e ficar acessível na rede;
+   se não, volta sozinho para a versão anterior.
+4. Daí em diante: **Sistema → Atualizar do GitHub** no próprio Dial, ou o mesmo botão na WebUI.

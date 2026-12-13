@@ -1,0 +1,26 @@
+menu "DialOS"
+
+config DIALOS_LCD_PCLK_MHZ
+    int "LCD QSPI clock (MHz)"
+    default 40
+    range 10 80
+    help
+        40 MHz is what Phase 0 measured on the bench (21.6 ms per full frame).
+
+config DIALOS_ROTATE_180
+    bool "Rotate display and touch by 180 degrees"
+    default n
+
+config DIALOS_WIFI_SSID
+    string "Default Wi-Fi SSID (empty = set up from the iPad)"
+    default ""
+
+config DIALOS_WIFI_PASSWORD
+    string "Default Wi-Fi password"
+    default ""
+
+config DIALOS_OTA_DEFAULT_URL
+    string "URL for 'Atualizar do GitHub'"
+    default "https://github.com/thomasoteixeira/dialos/releases/latest/download/dialos-s3.bin"
+
+endmenu

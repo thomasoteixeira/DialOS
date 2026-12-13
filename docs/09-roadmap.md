@@ -29,6 +29,14 @@ relatório anexado ao repositório.
 
 ## Fase 1: DialOS base
 
+**v0.2.0 (feito):** `dial_bsp`, `dial_ui` (LVGL 9.6, 2 buffers de 24 linhas em DMA interna,
+RGB565 já trocado, flush sem busy-wait, heap do LVGL na PSRAM), `firmware/dialos-s3` com launcher em
+carrossel (knob + háptico, toque abre, deslizar volta), apps Sistema (estado + "Atualizar do GitHub"),
+Ajustes (brilho no knob, salvo no NVS), DialCore (RTT, knob 2, tom) e "em breve" para Casa/ZProbe/
+Survey/TH-NOW; overlay de OTA em qualquer tela; `wifi.txt` do SD importado para o NVS e apagado;
+relógio por SNTP. **Falta nesta fase:** credenciais em `nvs_sec` cifrado, event bus, OTA do DialCore,
+imagens assinadas e as medidas de saída abaixo.
+
 - BSP `dial_bsp` com os resultados da Fase 0 (sem detecção quando já se sabe a resposta).
 - LVGL 9.x fixado, com flush pelas faixas de DMA, tema redondo e fontes pré-renderizadas.
 - Launcher (knob = carrossel circular, toque = abrir), modelo de app/instância, event bus e

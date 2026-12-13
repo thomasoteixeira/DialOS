@@ -37,6 +37,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - project: dialos-s3
+            target: esp32s3
+            artifact: dialos-s3
           - project: diag-s3
             target: esp32s3
             artifact: dialos-diag-s3
