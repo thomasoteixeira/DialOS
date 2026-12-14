@@ -151,4 +151,11 @@ possivelmente, dados da fábrica).
 | — | Wi-Fi: AP de setup OK; scan acha a rede da casa no canal 9 (−59 dBm) | ok |
 
 **H1 fechado:** com o `dialcore-diag` gravado, a página LINK mostra `pins tx38 rx48 921600` e `dialcore-diag 0.1.0`
-(HELLO do DialLink recebido). Touch e knob: OK (relato do usuário). Pendentes: knob2/tom documentados, OTA medido, C6.
+(HELLO do DialLink recebido). Touch e knob: OK (relato do usuário).
+
+**Estado (dez/2026):** H1–H8 fechados. H3 orientação certa; H4 80 MHz estável e escolhido (Auto,
+v0.4.1); H5 latência medida no próprio DialOS (61 ms típico / 77 ms p95 a 80 MHz); H6 knob 2 e H7 tom
+pelo `dialcore-diag`: OK (relato do usuário); OTA do S3 e do DialCore pelo iPad e pelo GitHub em uso
+desde a v0.2.0. **Pendente só o H9 (C6 pelo USB):** ver `06` §"Ligação por cabo USB". Sem bateria, o
+Dial só liga pelo mesmo USB-C onde o C6 entraria; o teste precisa de um adaptador USB-C OTG com entrada
+de carga (alimenta o Dial e o C6, dados entre os dois) ou espera a bateria.

@@ -18,11 +18,12 @@ Entregue neste repositório:
 
 **Para fechar a Fase 0 (bancada):**
 
-1. Fazer o backup dos dois chips e gravar a diag no S3 pelo computador (uma vez).
-2. Fazer **um OTA pelo iPad** (upload) e **um OTA pelo GitHub** (tag `v0.1.1`); testar o "voltar".
-3. Responder H1–H9 (`01-hardware.md`) e salvar o relatório.
-4. Gravar o `dialcore-diag` e confirmar HELLO, knob2 e o tom.
-5. Ligar o C6 do Cardputer (com o `c6-probe` como está) pelo USB e ver `ZigProbe <versão> ch25` na página USB.
+1. [x] Fazer o backup dos dois chips e gravar a diag no S3 pelo computador (uma vez).
+2. [x] Fazer **um OTA pelo iPad** (upload) e **um OTA pelo GitHub**; testar o "voltar".
+3. [x] Responder H1–H8 (`01-hardware.md`, resultados da bancada) — só falta o H9.
+4. [x] Gravar o `dialcore-diag` e confirmar HELLO, knob2 e o tom.
+5. [ ] Ligar o C6 do Cardputer (com o `c6-probe` como está) pelo USB e ver `ZigProbe <versão> ch25` na
+   página USB da diag. Sem bateria no Dial, precisa de um adaptador USB-C OTG com carga (ou da bateria).
 
 **Critério de saída:** pinos da UART confirmados, 40 ou 80 MHz decidido, OTA testado 3× sem cabo,
 relatório anexado ao repositório.
