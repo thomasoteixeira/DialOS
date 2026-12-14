@@ -163,7 +163,11 @@ Router, SCAN automático do canal, BLE no survey e o barramento de eventos.
 caso), knob escolhe o canal, toque mede de novo, mostra o canal mais limpo. Grava `survey.csv` igual ao
 Cardputer. **Rede Zigbee**: sem `channel=` no `config.txt`, o Dial faz o SCAN (beacon request em 11–26)
 na primeira conexão e segue o canal da rede com o PAN do arquivo; o ESP-NOW migra junto. Tocar em
-Rede Zigbee procura de novo. Próximos: Router, BLE no survey, barramento de eventos.
+Rede Zigbee procura de novo. Próximos: BLE no survey, barramento de eventos.
+**Router: adiado (dez/2026).** O ZigRouter só conversa por cabo (UART/USB), e ESP-NOW nele seria ruim: o
+rádio do C6 é um só, e um router que sai para o Wi-Fi deixa de ouvir a malha. Fica para depois da
+bateria, junto com o H9 (C6 no USB do Dial), e só se o cabo funcionar no Dial (no Cardputer não foi).
+v0.13.2 testada no aparelho pelo dono: OTA em um processo só, Interferência e SCAN funcionando.
 
 - No repositório zigbee-probe: extrair o núcleo portátil `core/` (parser `*XX`, `ZF2`, modelo, notas, CSV)
   do app do Cardputer, sem mudar o comportamento dele. Opcional: o `c6-probe` também aceita comandos pelo USB.
