@@ -58,6 +58,8 @@ int ha_entities(int house, ha_entity_t *out, int max);
 int ha_entity_get(int house, const char *id, ha_entity_t *out);
 /* Entities the installed packages need, subscribed besides the panel's own. */
 void ha_set_extra(int house, const char *const *ids, int n);
+/* When the last entity change of this house arrived (esp_timer µs): event -> pixel. */
+int64_t ha_event_us(int house);
 /* Bumped whenever the cache or the status changes: cheap polling for the UI. */
 uint32_t ha_generation(int house);
 

@@ -45,6 +45,7 @@ static rt_row_t s_rows[RT_MAX_ITEMS];
 static int s_n_rows, s_focus;
 static uint32_t s_gen;
 static lv_timer_t *s_timer;
+static int64_t s_ev_seen;
 
 /* ring editor */
 static lv_obj_t *s_ed_box, *s_ed_arc, *s_ed_val;
@@ -581,6 +582,9 @@ static void refresh(bool force)
                                      : c == HA_UNCONFIGURED ? DIAL_COLOR_MUTED : DIAL_COLOR_BAD, 0);
     lv_label_set_text_fmt(s_status, "%s", c == HA_ONLINE ? ha_house_name(s_p->house) : msg);
     for (int i = 0; i < s_n_rows; i++) update_row(i);
+    int64_t ev = ha_event_us(s_p->house);
+    if (!force && ev != s_ev_seen) dial_ui_mark_event(ev); /* a new entity change, now on screen */
+    s_ev_seen = ev;
     char err[64];
     if (ha_take_error(s_p->house, err, sizeof(err))) {
         dial_haptic_play(DIAL_HAPTIC_BUZZ);

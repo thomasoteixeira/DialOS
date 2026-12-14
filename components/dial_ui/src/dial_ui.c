@@ -56,6 +56,12 @@ static int64_t s_knob_render_t; /* knob event seen by the frame being rendered *
 #define LAT_N 32
 static uint32_t s_lat[LAT_N];
 static uint32_t s_lat_n;
+/* event -> pixel (e.g. a Home Assistant change): marked by the app that drew it */
+static int64_t s_ev_t, s_ev_render_t;
+#define ELAT_N 64
+static uint32_t s_elat[ELAT_N];
+static uint32_t s_elat_n;
+static int64_t s_first_frame_us;
 
 /* LVGL runs without an OS layer (LV_OS_NONE): this recursive mutex is the
  * only LVGL lock. The UI task holds it while it runs LVGL. */
@@ -187,6 +193,11 @@ static void frame_done(int64_t now)
         s_lat[s_lat_n++ % LAT_N] = (uint32_t)(now - s_knob_render_t);
         s_knob_render_t = 0;
     }
+    if (s_ev_render_t) {
+        if (now > s_ev_render_t && now - s_ev_render_t < 10000000) s_elat[s_elat_n++ % ELAT_N] = (uint32_t)(now - s_ev_render_t);
+        s_ev_render_t = 0;
+    }
+    if (!s_first_frame_us) s_first_frame_us = now;
     if (now - s_perf_t0 >= 1000000) {
         s_fps = s_frames_acc;
         s_frame_ms = s_frames_acc ? s_ms_acc / s_frames_acc : 0;
@@ -213,16 +224,37 @@ static int cmp_u32(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-bool dial_ui_knob_latency(uint32_t *p50_us, uint32_t *p95_us)
+static bool percentiles(const uint32_t *ring, uint32_t total, uint32_t cap, uint32_t *p50_us, uint32_t *p95_us)
 {
-    uint32_t n = s_lat_n < LAT_N ? s_lat_n : LAT_N;
+    uint32_t n = total < cap ? total : cap;
     if (!n) return false;
-    uint32_t v[LAT_N];
-    memcpy(v, s_lat, n * sizeof(v[0]));
+    uint32_t v[ELAT_N];
+    memcpy(v, ring, n * sizeof(v[0]));
     qsort(v, n, sizeof(v[0]), cmp_u32);
     if (p50_us) *p50_us = v[n / 2];
     if (p95_us) *p95_us = v[(n * 95 + 99) / 100 - 1];
     return true;
+}
+
+bool dial_ui_knob_latency(uint32_t *p50_us, uint32_t *p95_us)
+{
+    return percentiles(s_lat, s_lat_n, LAT_N, p50_us, p95_us);
+}
+
+void dial_ui_mark_event(int64_t t_us)
+{
+    if (t_us > 0 && (!s_ev_t || t_us < s_ev_t)) s_ev_t = t_us;
+}
+
+bool dial_ui_event_latency(uint32_t *p50_us, uint32_t *p95_us, uint32_t *count)
+{
+    if (count) *count = s_elat_n;
+    return percentiles(s_elat, s_elat_n, ELAT_N, p50_us, p95_us);
+}
+
+int64_t dial_ui_first_frame_us(void)
+{
+    return s_first_frame_us;
 }
 
 static void rounder_cb(lv_event_t *e)
@@ -240,6 +272,10 @@ static void render_start_cb(lv_event_t *e)
     if (s_knob_t) {
         s_knob_render_t = s_knob_t;
         s_knob_t = 0;
+    }
+    if (s_ev_t) {
+        s_ev_render_t = s_ev_t;
+        s_ev_t = 0;
     }
 }
 

@@ -124,6 +124,12 @@ rede (portal cativo: DNS e redirecionamento para `/wifi`). Escolheu a rede → �
 configuração fecha. Também em Ajustes → Outra rede Wi-Fi. Dica na página: salvar o Acesso Pessoal do
 iPhone (com Maximizar Compatibilidade, o Dial é só 2,4 GHz) para ter rede em qualquer lugar.
 
+**v0.10.0:** medidas de saída no próprio Dial (`metrics.c`), em Ajustes e no cartão **Medidas** de
+dialos.local: boot até a primeira tela (desde ligar na tomada; depois de OTA/reinício, desde o app),
+knob → tela p50/p95, **HA → tela** p50/p95 (da chegada do evento no WebSocket ao fim do flush que o
+mostra, com Casa ou um pacote aberto) e a RAM livre a cada 5 min por 24 h, com a inclinação em KB/h
+(mínimos quadrados, depois de 30 min de aquecimento). Verde/vermelho contra as metas.
+
 - Engine HA: WebSocket por servidor, `subscribe_entities` filtrado, reconexão com backoff, cache de estado.
 - Runtime declarativo v0 (`04`) + JSON Schema + validação/assinatura no CI.
 - Ações seguras com PIN no knob.

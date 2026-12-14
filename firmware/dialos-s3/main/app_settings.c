@@ -28,6 +28,7 @@
 #include "net.h"
 #include "screen.h"
 #include "settings.h"
+#include "metrics.h"
 #include "ui.h"
 
 /* ------------------------------------------------------------ sensitivity */
@@ -47,9 +48,10 @@ int ajustes_knob_divisor(uint8_t level)
 
 /* ------------------------------------------------------------ status rows */
 
-enum { R_VER, R_WIFI, R_IP, R_POWER, R_CORE, R_UI, R_LAT, R_RAM, R_PSRAM, R_SD, R_PART, R_UP, R_N };
+enum { R_VER, R_WIFI, R_IP, R_POWER, R_CORE, R_UI, R_LAT, R_HALAT, R_BOOT, R_RAM, R_TREND, R_PSRAM, R_SD, R_PART, R_UP, R_N };
 static const char *const s_keys[R_N] = {"Versão", "Wi-Fi", "Endereço", "Energia", "DialCore", "Tela",
-                                        "Knob até a tela", "RAM interna", "PSRAM", "microSD",
+                                        "Knob até a tela", "HA até a tela", "Boot até a tela", "RAM interna",
+                                        "RAM em 24 h", "PSRAM", "microSD",
                                         "Partição", "Ligado há"};
 static lv_obj_t *s_list, *s_vals[R_N];
 static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd, *s_v_dim, *s_v_off, *s_v_clock, *s_v_clockb, *s_v_unlock;
@@ -345,6 +347,23 @@ static void tick(void)
                               (unsigned)(p95 / 1000));
     } else {
         lv_label_set_text(s_vals[R_LAT], "gire o knob no launcher");
+    }
+    uint32_t cnt;
+    if (dial_ui_event_latency(&p50, &p95, &cnt)) {
+        lv_label_set_text_fmt(s_vals[R_HALAT], "%u ms típico · %u ms p95", (unsigned)(p50 / 1000), (unsigned)(p95 / 1000));
+    } else {
+        lv_label_set_text(s_vals[R_HALAT], "abra Casa e mude algo no HA");
+    }
+    metrics_t mt;
+    metrics_get(&mt);
+    if (mt.boot_ms) lv_label_set_text_fmt(s_vals[R_BOOT], "%u.%02u s%s", (unsigned)(mt.boot_ms / 1000),
+                                          (unsigned)(mt.boot_ms % 1000 / 10), mt.boot_from_power ? "" : " (desde o app)");
+    if (mt.hours >= 1) {
+        lv_label_set_text_fmt(s_vals[R_TREND], "%+.1f KB/h em %.0f h · mín %u KB", mt.internal_slope / 1024,
+                              mt.hours, (unsigned)(mt.internal_min >> 10));
+    } else {
+        lv_label_set_text_fmt(s_vals[R_TREND], "medindo… · mín %u KB",
+                              (unsigned)(mt.internal_min >> 10));
     }
     lv_label_set_text_fmt(s_vals[R_RAM], "%u KB · bloco %u KB",
                           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >> 10),

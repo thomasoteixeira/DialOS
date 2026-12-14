@@ -22,6 +22,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -79,6 +80,9 @@ typedef struct {
     /* entities the installed app packages use (mtx) */
     char extra[HA_MAX_EXTRA][64];
     int n_extra;
+
+    int64_t rx_us; /* when the message being handled arrived */
+    int64_t ev_us; /* when the last entity change arrived (event -> pixel) */
 } house_t;
 
 static house_t s_h[HA_HOUSES];
@@ -354,6 +358,7 @@ static void on_entities_event(house_t *h, const cJSON *ev)
         int i = cJSON_IsString(it) ? find_ent(h, it->valuestring) : -1;
         if (i >= 0) snprintf(h->ent[i].state, sizeof(h->ent[i].state), "unavailable");
     }
+    h->ev_us = h->rx_us;
     h->gen++;
     unlock(h);
 }
@@ -576,6 +581,7 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         memcpy(h->rx + d->payload_offset, d->data_ptr, d->data_len);
         if (d->payload_offset + d->data_len == d->payload_len) {
             xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
+            h->rx_us = esp_timer_get_time();
             on_message(h, h->rx, d->payload_len);
             xSemaphoreGiveRecursive(h->proto);
         }
@@ -832,4 +838,9 @@ int ha_entity_get(int house, const char *id, ha_entity_t *out)
     if (i >= 0) *out = h->ent[i];
     unlock(h);
     return i;
+}
+
+int64_t ha_event_us(int house)
+{
+    return house >= 0 && house < HA_HOUSES ? s_h[house].ev_us : 0;
 }

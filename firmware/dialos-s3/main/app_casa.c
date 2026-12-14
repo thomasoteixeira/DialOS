@@ -685,9 +685,14 @@ static void refresh(bool force)
     bool same = pn == s_n_ent && s_n_rows == s_n_ent;
     for (int i = 0; same && i < s_n_ent; i++) same = !strcmp(prev[i].id, s_ent[i].id);
     if (!same) rebuild_rows();
+    bool changed = false;
     for (int i = 0; i < s_n_rows; i++) {
-        if (!same || force || memcmp(&prev[i], &s_ent[i], sizeof(s_ent[i]))) update_row(i);
+        if (!same || force || memcmp(&prev[i], &s_ent[i], sizeof(s_ent[i]))) {
+            update_row(i);
+            changed |= same && !force; /* a state change shown, not a rebuild */
+        }
     }
+    if (changed) dial_ui_mark_event(ha_event_us(s_house));
 
     char err[64];
     if (ha_take_error(s_house, err, sizeof(err))) {

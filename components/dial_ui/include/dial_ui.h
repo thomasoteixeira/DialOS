@@ -110,6 +110,13 @@ void dial_ui_perf(uint32_t *fps, uint32_t *frame_ms);
 /* Knob step -> end of the flush that shows it, over the last 32 turns.
  * Returns false until the knob has been turned. */
 bool dial_ui_knob_latency(uint32_t *p50_us, uint32_t *p95_us);
+/* Event -> pixel: an app that just drew an outside event (a Home Assistant
+ * change) passes the time the event arrived (esp_timer µs, UI lock held);
+ * the end of the next flush closes the sample. Last 64 samples. */
+void dial_ui_mark_event(int64_t t_us);
+bool dial_ui_event_latency(uint32_t *p50_us, uint32_t *p95_us, uint32_t *count);
+/* esp_timer time (µs since the app started) when the first frame reached the panel; 0 before. */
+int64_t dial_ui_first_frame_us(void);
 
 #ifdef __cplusplus
 }

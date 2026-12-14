@@ -29,6 +29,7 @@
  *    POST /api/ha/clear     {"house":0} forget that house
  *    GET  /api/pin          {"set":bool,"length":n,"locked_s":n}
  *    POST /api/pin          {"old":"1234","pin":"5678"} (old required once set)
+ *    GET  /api/metrics      exit measurements: boot, knob/HA -> pixel, heap trend (24 h)
  *    POST /api/reboot
  *
  *  Safety: an uploaded image must be an ESP32-S3 app whose project name starts
@@ -43,6 +44,7 @@
 #include "cJSON.h"
 #include "dcota.h"
 #include "apps.h"
+#include "metrics.h"
 #include "ha.h"
 #include "pin.h"
 #include "link.h"
@@ -758,6 +760,38 @@ static esp_err_t h_pin_set(httpd_req_t *req)
                                                    : "{\"ok\":false,\"error\":\"PIN atual errado ou PIN novo inválido (4 a 6 dígitos)\"}");
 }
 
+static esp_err_t h_metrics(httpd_req_t *req)
+{
+    metrics_t m;
+    metrics_get(&m);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "uptime_s", (double)(esp_timer_get_time() / 1000000));
+    cJSON_AddNumberToObject(o, "boot_ms", m.boot_ms);
+    cJSON_AddBoolToObject(o, "boot_from_power", m.boot_from_power);
+    uint32_t p50, p95, n;
+    if (dial_ui_knob_latency(&p50, &p95)) {
+        cJSON_AddNumberToObject(o, "knob_p50_ms", p50 / 1000.0);
+        cJSON_AddNumberToObject(o, "knob_p95_ms", p95 / 1000.0);
+    }
+    if (dial_ui_event_latency(&p50, &p95, &n)) {
+        cJSON_AddNumberToObject(o, "ha_p50_ms", p50 / 1000.0);
+        cJSON_AddNumberToObject(o, "ha_p95_ms", p95 / 1000.0);
+    }
+    cJSON_AddNumberToObject(o, "ha_samples", n);
+    cJSON_AddNumberToObject(o, "trend_hours", m.hours);
+    cJSON_AddNumberToObject(o, "internal_slope_bph", m.internal_slope);
+    cJSON_AddNumberToObject(o, "psram_slope_bph", m.psram_slope);
+    cJSON_AddNumberToObject(o, "internal_min", m.internal_min);
+    static metrics_sample_t v[METRICS_SAMPLES];
+    int k = metrics_samples(v, METRICS_SAMPLES);
+    cJSON *a = cJSON_AddArrayToObject(o, "samples"); /* [min, internal, psram, largest] */
+    for (int i = 0; i < k; i++) {
+        const double row[4] = {v[i].t_min, v[i].internal, v[i].psram, v[i].largest};
+        cJSON_AddItemToArray(a, cJSON_CreateDoubleArray(row, 4));
+    }
+    return send_json(req, o);
+}
+
 static esp_err_t h_apps_get(httpd_req_t *req)
 {
     cJSON *o = cJSON_CreateObject();
@@ -858,6 +892,7 @@ static void http_start(void)
         {.uri = "/api/pin", .method = HTTP_GET, .handler = h_pin_get},
         {.uri = "/api/pin", .method = HTTP_POST, .handler = h_pin_set},
         {.uri = "/api/apps", .method = HTTP_GET, .handler = h_apps_get},
+        {.uri = "/api/metrics", .method = HTTP_GET, .handler = h_metrics},
         {.uri = "/api/apps", .method = HTTP_POST, .handler = h_apps_install},
         {.uri = "/api/apps/remove", .method = HTTP_POST, .handler = h_apps_remove},
         {.uri = "/api/apps/sync", .method = HTTP_POST, .handler = h_apps_sync},

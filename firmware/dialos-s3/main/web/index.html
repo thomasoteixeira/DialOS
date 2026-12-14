@@ -103,6 +103,13 @@ label{font-size:13px;color:var(--dim)}
     </section>
 
     <section class="card">
+      <h2>Medidas</h2>
+      <div class="kv" id="mt"></div>
+      <svg id="mtc" viewBox="0 0 300 70" style="width:100%;height:70px;margin-top:10px"></svg>
+      <div class="sub" id="mts" style="margin-top:6px"></div>
+    </section>
+
+    <section class="card">
       <h2>Apps</h2>
       <div class="sub" id="appsst">—</div>
       <div id="appsl" style="margin-top:10px"></div>
@@ -258,6 +265,20 @@ $('#appfile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(
   try{await j('/api/apps',{method:'POST',body:await f.text()});toast('App instalado.');appsRefresh()}catch(err){toast('Recusado: '+esc(err.message))}};
 $('#appsync').onclick=async()=>{try{await j('/api/apps/sync',{method:'POST'});toast('Procurando apps…')}catch(e){toast(esc(e.message))}};
 appsRefresh();setInterval(appsRefresh,3000);
+const ok=(v,lim)=>v==null?'<span class="sub">—</span>':`<span class="${v<lim?'okc':'badc'}">${v.toFixed(v<10?1:0)}</span>`;
+async function mtRefresh(){try{const m=await j('/api/metrics');
+  const sl=m.internal_slope_bph/1024, leak=m.trend_hours>=24?(Math.abs(sl)<0.5?'<span class="okc">sem vazamento</span>':`<span class="badc">${sl.toFixed(1)} KB/h</span>`):`${m.trend_hours.toFixed(1)} h de 24`;
+  $('#mt').innerHTML=`<span>Boot até a tela</span><span>${m.boot_ms?ok(m.boot_ms,1500)+' ms'+(m.boot_from_power?'':' <span class="sub">(desde o app)</span>'):'—'} <span class="sub">meta 1500</span></span>
+   <span>Knob até a tela (p95)</span><span>${ok(m.knob_p95_ms,25)} ms <span class="sub">típico ${m.knob_p50_ms!=null?m.knob_p50_ms.toFixed(0):'—'} · meta 25</span></span>
+   <span>HA até a tela (p95)</span><span>${ok(m.ha_p95_ms,100)} ms <span class="sub">típico ${m.ha_p50_ms!=null?m.ha_p50_ms.toFixed(0):'—'} · ${m.ha_samples} eventos · meta 100</span></span>
+   <span>RAM interna em 24 h</span><span>${leak} <span class="sub">· mín ${(m.internal_min/1024).toFixed(0)} KB</span></span>`;
+  const s=m.samples;if(s.length>1){const xs=s.map(r=>r[0]),ys=s.map(r=>r[1]/1024),x0=xs[0],x1=xs[xs.length-1]||1,lo=Math.min(...ys)-2,hi=Math.max(...ys)+2;
+    const pts=s.map((r,i)=>`${(300*(xs[i]-x0)/Math.max(1,x1-x0)).toFixed(1)},${(66-62*(ys[i]-lo)/Math.max(1,hi-lo)).toFixed(1)}`).join(' ');
+    $('#mtc').innerHTML=`<polyline points="${pts}" fill="none" stroke="var(--acc)" stroke-width="2"/>`;
+    $('#mts').textContent=`RAM interna livre, ${lo.toFixed(0)}–${hi.toFixed(0)} KB, a cada 5 min (deixe ligado 24 h; o HA conectado e a tela no relógio também contam)`}
+  else $('#mts').textContent='Primeira leitura de RAM 1 min depois do boot, depois a cada 5 min.';
+}catch(e){}}
+mtRefresh();setInterval(mtRefresh,10000);
 refresh();setInterval(refresh,2000);dcRefresh();setInterval(()=>dcRefresh(),1000);
 </script>
 </body>
