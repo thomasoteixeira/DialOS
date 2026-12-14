@@ -231,10 +231,11 @@ static void ota_overlay_tick(lv_timer_t *t)
             dial_haptic_play(ok ? DIAL_HAPTIC_SOFT : DIAL_HAPTIC_BUZZ);
             lv_obj_set_style_arc_color(s_ota_arc, ok ? DIAL_COLOR_OK : DIAL_COLOR_BAD, LV_PART_INDICATOR);
             lv_arc_set_value(s_ota_arc, 100);
-            lv_label_set_text(s_ota_title, dc ? "DialCore" : "DialOS");
+            bool ch = dc && dcota_chained();
+            lv_label_set_text(s_ota_title, ch ? "Dial · 2 de 2" : dc ? "DialCore" : "DialOS");
             lv_label_set_text(s_ota_pct, ok ? ver : "!");
-            if (ok) lv_label_set_text(s_ota_msg, "Já está na versão mais recente");
-            else lv_label_set_text_fmt(s_ota_msg, "Falhou: %s", msg);
+            if (ok) lv_label_set_text(s_ota_msg, ch ? "Tudo atualizado: DialOS e DialCore" : "Já está na versão mais recente");
+            else lv_label_set_text_fmt(s_ota_msg, ch ? "DialOS ok. DialCore falhou: %s" : "Falhou: %s", msg);
             lv_obj_set_hidden(s_ota, false);
             lv_obj_move_foreground(s_ota);
         }
@@ -245,6 +246,7 @@ static void ota_overlay_tick(lv_timer_t *t)
         }
         return;
     }
+    if (p == OTA_IDLE && dc && dcota_chained()) return; /* between DialCore's reboot and "tudo atualizado" */
     if (p == OTA_IDLE) {
         if (dc && failing == false) dial_haptic_play(DIAL_HAPTIC_SOFT); /* DialCore back with the new version */
         src = 0;
@@ -256,8 +258,12 @@ static void ota_overlay_tick(lv_timer_t *t)
         lv_obj_set_hidden(s_ota, false);
         lv_obj_move_foreground(s_ota);
     }
-    lv_label_set_text(s_ota_title, dc ? "DialCore" : "DialOS");
+    /* One update in two steps: DialOS is the first half of the ring, DialCore
+       (right after the reboot) the second. */
+    bool two = !dc || dcota_chained();
+    lv_label_set_text(s_ota_title, !two ? "DialCore" : dc ? "Dial · 2 de 2: DialCore" : "Dial · 1 de 2: DialOS");
     if (pct < 0) pct = 0;
+    if (two) pct = dc ? 50 + pct / 2 : pct / 2;
     lv_arc_set_value(s_ota_arc, pct);
     lv_label_set_text_fmt(s_ota_pct, "%d%%", pct);
     switch (p) {
@@ -267,8 +273,7 @@ static void ota_overlay_tick(lv_timer_t *t)
         break;
     case OTA_VERIFYING: lv_label_set_text(s_ota_msg, dc ? msg : "Verificando imagem"); break;
     case OTA_REBOOTING:
-        lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_OK, LV_PART_INDICATOR);
-        lv_label_set_text(s_ota_msg, dc ? "Pronto! DialCore reiniciando" : "Pronto! Reiniciando");
+        lv_label_set_text(s_ota_msg, dc ? "DialCore reiniciando" : "Reiniciando; depois vem o DialCore");
         break;
     default: break;
     }

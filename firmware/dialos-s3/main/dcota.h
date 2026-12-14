@@ -22,3 +22,8 @@ ota_phase_t dcota_phase(int *pct, const char **msg, const char **version);
 void dcota_autosync_start(void);
 /* One line for Ajustes: "dialcore-diag 0.4.0", "atualizando 42%", ... */
 const char *dcota_status_line(void);
+
+/* True while DialCore is updated as step 2 of a DialOS update (overlay "2 de 2"). */
+bool dcota_chained(void);
+/* DialOS is already current: bring DialCore to the same version now (same overlay). */
+void dcota_sync_now(void);

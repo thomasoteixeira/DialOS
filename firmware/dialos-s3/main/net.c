@@ -73,6 +73,7 @@
 #include "mdns.h"
 #include "freertos/semphr.h"
 #include "net.h"
+#include "settings.h"
 #include "nvs.h"
 
 static const char *TAG = "net";
@@ -153,6 +154,9 @@ static void ota_set(ota_phase_t p, int pct, const char *msg)
     s_ota_pct = pct;
     if (msg) snprintf(s_ota_msg, sizeof(s_ota_msg), "%s", msg);
     if (p == OTA_FAILED) ESP_LOGE(TAG, "ota: FAILED %s", s_ota_msg);
+    /* DialOS installed: after the reboot DialCore follows at once, as step 2
+       of the same update (dcota.c), not minutes later on its own. */
+    if (p == OTA_REBOOTING) settings_set_u8("upd2", 1);
 }
 
 #define OTA_HEAD_LEN \
@@ -392,6 +396,7 @@ static void url_ota_task(void *arg)
     if (strcmp(d.version, esp_app_get_description()->version) == 0) {
         esp_https_ota_abort(h);
         ota_set(OTA_UPTODATE, -1, "já está na versão mais recente");
+        dcota_sync_now(); /* "Atualizar" also brings a stale DialCore along */
         goto out;
     }
     int total = esp_https_ota_get_image_size(h);

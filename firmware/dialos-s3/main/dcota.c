@@ -27,6 +27,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "settings.h"
 #include "psa/crypto.h"
 
 static const char *TAG = "dcota";
@@ -46,6 +47,12 @@ typedef struct {
 } job_t;
 
 static volatile bool s_needs_usb; /* DialCore answered "unsupported" (pre-OTA firmware) */
+static volatile bool s_chained;   /* step 2 of an update that started with DialOS */
+
+bool dcota_chained(void)
+{
+    return s_chained;
+}
 
 ota_phase_t dcota_phase(int *pct, const char **msg, const char **version)
 {
@@ -280,31 +287,93 @@ esp_err_t dcota_start_url(const char *url)
     return start(j);
 }
 
+static job_t *sync_job(const char *mine)
+{
+    job_t *j = calloc(1, sizeof(*j));
+    if (!j) return NULL;
+    char url[160];
+    snprintf(url, sizeof(url),
+             "https://github.com/thomasoteixeira/dialos/releases/download/v%s/dialcore-diag.bin", mine);
+    j->url = strdup(url);
+    return j;
+}
+
+/* Step 2 of an update: DialOS just rebooted into the new version. The
+ * overlay stays up from the first frame ("concluindo") until DialCore is on
+ * the same version, so the two updates read as one. */
+static void chained(const char *mine)
+{
+    s_chained = true;
+    set(OTA_RECEIVING, 0, "concluindo: esperando o Wi-Fi");
+    for (int i = 0; i < 180; i++) { /* up to 90 s for Wi-Fi and DialCore */
+        net_state_t n;
+        net_get_state(&n);
+        if (n.connected && link_alive() && link_peer_version()[0]) break;
+        if (i == 20 && n.connected) set(OTA_RECEIVING, 0, "concluindo: esperando o DialCore");
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    net_state_t n;
+    net_get_state(&n);
+    if (!n.connected || !link_alive()) {
+        set(OTA_FAILED, -1, !n.connected ? "sem Wi-Fi para atualizar o DialCore" : "DialCore não respondeu");
+    } else if (strcmp(link_peer_version(), mine) == 0) {
+        snprintf(s_ver, sizeof(s_ver), "%.31s", mine);
+        set(OTA_UPTODATE, -1, "Dial atualizado");
+    } else {
+        job_t *j = sync_job(mine); /* the download itself retries the connection */
+        if (j && start(j) == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            while (busy()) vTaskDelay(pdMS_TO_TICKS(300));
+        }
+        if (s_phase == OTA_IDLE) {
+            snprintf(s_ver, sizeof(s_ver), "%.31s", mine);
+            set(OTA_UPTODATE, -1, "Dial atualizado");
+        }
+    }
+    settings_set_u8("upd2", 0);
+    vTaskDelay(pdMS_TO_TICKS(7000)); /* the overlay shows the end, then goes */
+    s_chained = false;
+}
+
+static void now_task(void *arg)
+{
+    chained(esp_app_get_description()->version);
+    vTaskDelete(NULL);
+}
+
+void dcota_sync_now(void)
+{
+    const char *mine = esp_app_get_description()->version;
+    if (busy() || s_chained || s_needs_usb || strchr(mine, '-')) return;
+    if (!link_alive() || strcmp(link_peer_version(), mine) == 0) return;
+    s_chained = true; /* before the task runs: the overlay must not see a gap */
+    xTaskCreate(now_task, "dcnow", 4096, NULL, 4, NULL);
+}
+
 static void autosync_task(void *arg)
 {
     const char *mine = esp_app_get_description()->version;
     int tries = 0;
-    /* Local builds ("-dev") have no release to follow. */
+    if (settings_get_u8("upd2", 0)) {
+        if (!strchr(mine, '-')) chained(mine);
+        else settings_set_u8("upd2", 0);
+    }
+    /* Afterwards keep watching (DialCore may be reflashed by USB). Local
+       builds ("-dev") have no release to follow. */
     while (!strchr(mine, '-') && tries < 5 && !s_needs_usb) {
         vTaskDelay(pdMS_TO_TICKS(tries ? 60000 * tries : 20000));
         net_state_t n;
         net_get_state(&n);
-        link_state_t l;
-        link_get_state(&l);
         const char *peer = link_peer_version();
-        if (!n.connected || !l.alive || !peer[0] || busy()) continue;
+        if (!n.connected || !link_alive() || !peer[0] || busy() || s_chained) continue;
         if (strcmp(peer, mine) == 0) {
             tries = 0;
-            vTaskDelay(pdMS_TO_TICKS(60000)); /* keep watching: DialCore may be reflashed */
+            vTaskDelay(pdMS_TO_TICKS(60000));
             continue;
         }
         ESP_LOGI(TAG, "DialCore %s, DialOS %s: syncing", peer, mine);
-        job_t *j = calloc(1, sizeof(*j));
+        job_t *j = sync_job(mine);
         if (!j) continue;
-        char url[160];
-        snprintf(url, sizeof(url),
-                 "https://github.com/thomasoteixeira/dialos/releases/download/v%s/dialcore-diag.bin", mine);
-        j->url = strdup(url);
         j->quiet = true;
         tries++;
         if (start(j) == ESP_OK) {
@@ -316,7 +385,7 @@ static void autosync_task(void *arg)
 
 void dcota_autosync_start(void)
 {
-    xTaskCreate(autosync_task, "dcsync", 3072, NULL, 3, NULL);
+    xTaskCreate(autosync_task, "dcsync", 4096, NULL, 3, NULL);
 }
 
 esp_err_t dcota_start_buffer(uint8_t *img, size_t len)
