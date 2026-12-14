@@ -62,6 +62,12 @@ segundo. Agora `LV_OS_NONE`: tudo é desenhado na tarefa da UI, fixa no núcleo 
 com um mutex recursivo próprio; o sinal é lido a cada 5 s por uma tarefa de prioridade 1.
 **Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: decisão do dono),
 event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
+**Bateria (gestão completa, junto com a Fase 1; hoje o Dial está sem bateria):** curva tensão → %
+calibrada para LiPo (com filtro e compensação da queda sob carga), estado carregando / cheia / na
+bateria / sem bateria detectada, ícone dinâmico na barra de status (nível em degraus, raio animado
+ao carregar), estimativa de tempo restante, aviso em 20 % e 10 %, e ações automáticas na bateria fraca
+(tela a 40 MHz já existe; brilho reduzido e, abaixo de 5 %, desligamento seguro). Página Energia em
+Ajustes com histórico curto. Validar em bancada quando a bateria for instalada.
 
 - BSP `dial_bsp` com os resultados da Fase 0 (sem detecção quando já se sabe a resposta).
 - LVGL 9.x fixado, com flush pelas faixas de DMA, tema redondo e fontes pré-renderizadas.
@@ -105,6 +111,17 @@ event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as
   antes de qualquer gravação no Dial principal, porque o bootloader não tem OTA.
 - Loja simples de firmwares convidados (lista no GitHub Releases).
 
+## Fase 6: Utilitários e conversa (prioridade mais baixa)
+
+- **Lanterna:** tela inteira branca ou vermelha (vermelho preserva a visão noturna), brilho no knob,
+  toque alterna a cor; volta ao brilho anterior ao sair.
+- **Timer:** knob ajusta minutos/segundos no anel, toque inicia/pausa; aviso por háptico (e som pelo
+  DialCore, quando o áudio estiver pronto) mesmo com outro app aberto; continua contando em segundo plano.
+- **Conversa com o Claude:** tela de chat com respostas curtas. Caminho preferido: passar pelo agente de
+  conversa do Home Assistant (sem chave de API no Dial); alternativa: API direta, com a chave guardada
+  como os tokens do HA (fora dos pacotes, cifrada). Entrada por texto pela WebUI/iPad e respostas
+  prontas no knob; voz só se o hardware tiver microfone utilizável (a confirmar).
+
 ## Dependências
 
 ```
@@ -112,4 +129,5 @@ Fase 0 ──► Fase 1 ──► Fase 2
               │  └──► Fase 3 (precisa da UART S3↔DialCore e/ou do USB Host validados na Fase 0)
               └─────► Fase 4 (precisa da UART e do áudio validados na Fase 0)
 Fase 1 ──────────────► Fase 5 (precisa de recovery + imagens assinadas)
+Fase 1 ──────────────► Fase 6 (conversa via HA precisa da Fase 2)
 ```
