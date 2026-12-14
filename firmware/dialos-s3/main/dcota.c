@@ -322,12 +322,13 @@ static job_t *sync_job(const char *mine)
 static void chained(const char *mine)
 {
     s_chained = true;
-    set(OTA_RECEIVING, 0, "concluindo: esperando o Wi-Fi");
     for (int i = 0; i < 180; i++) { /* up to 90 s for Wi-Fi and DialCore */
         net_state_t n;
         net_get_state(&n);
         if (n.connected && link_alive() && link_peer_version()[0]) break;
-        if (i == 20 && n.connected) set(OTA_RECEIVING, 0, "concluindo: esperando o DialCore");
+        char m[64]; /* what is missing, and the seconds left: never a frozen line */
+        snprintf(m, sizeof(m), "esperando %s · %d s", !n.connected ? "o Wi-Fi" : "o DialCore", 90 - i / 2);
+        set(OTA_RECEIVING, 0, m);
         vTaskDelay(pdMS_TO_TICKS(500));
     }
     net_state_t n;
@@ -339,7 +340,12 @@ static void chained(const char *mine)
         set(OTA_UPTODATE, -1, "Dial atualizado");
     } else {
         job_t *j = sync_job(mine); /* the download itself retries the connection */
-        if (j && start(j) == ESP_OK) {
+        /* start() refuses while busy(), and the wait above kept the phase at
+           RECEIVING: hand the phase over (start sets it again at once). */
+        s_phase = OTA_IDLE;
+        esp_err_t se = j ? start(j) : ESP_ERR_NO_MEM;
+        if (se != ESP_OK) set(OTA_FAILED, -1, "não iniciou a atualização do DialCore");
+        if (se == ESP_OK) {
             vTaskDelay(pdMS_TO_TICKS(100));
             /* every step of the job has its own timeout; 10 min is the net under them */
             for (int i = 0; i < 2000 && busy(); i++) vTaskDelay(pdMS_TO_TICKS(300));
