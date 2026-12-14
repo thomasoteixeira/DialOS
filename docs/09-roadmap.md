@@ -145,8 +145,11 @@ knob → tela p50/p95, **HA → tela** p50/p95 (da chegada do evento no WebSocke
 mostra, com Casa ou um pacote aberto) e a RAM livre a cada 5 min por 24 h, com a inclinação em KB/h
 (mínimos quadrados, depois de 30 min de aquecimento). Verde/vermelho contra as metas.
 
+**Fase 2: fechada (dez/2026).** Assinatura de pacotes dispensada pelo dono (mesma decisão da Fase 1);
+metas de saída em segundo plano, com os medidores no Dial, revistas só se houver queixa de desempenho.
+
 - Engine HA: WebSocket por servidor, `subscribe_entities` filtrado, reconexão com backoff, cache de estado.
-- Runtime declarativo v0 (`04`) + JSON Schema + validação/assinatura no CI.
+- Runtime declarativo v0 (`04`) + JSON Schema + validação no CI (assinatura dispensada).
 - Ações seguras com PIN no knob.
 - **Saída:** duas instâncias simultâneas, evento → pixel < 100 ms, 24 h sem vazamento de heap.
 
