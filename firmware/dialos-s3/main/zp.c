@@ -36,6 +36,7 @@
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
+#include "dcota.h"
 #include "link.h"
 #include "net.h"
 
@@ -630,8 +631,28 @@ static void task(void *arg)
         bool greeted = false;
         uint32_t last_ka = 0;
         s_link = ZP_NO_CORE;
+        bool paused = false;
         while (s_run) {
             uint32_t now = now_ms();
+            /* An update owns DialCore (and its radio) until it is done. */
+            ota_phase_t op = ota_phase(NULL, NULL);
+            if (dcota_busy() || op == OTA_RECEIVING || op == OTA_VERIFYING || op == OTA_REBOOTING) {
+                if (!paused) {
+                    paused = true;
+                    bool on = s_link != ZP_NO_CORE;
+                    xSemaphoreTake(s_mx, portMAX_DELAY);
+                    z->walking = false;
+                    s_link = ZP_NO_CORE;
+                    s_mon_on = false;
+                    notice("atualização em andamento: ZProbe em pausa");
+                    xSemaphoreGive(s_mx);
+                    if (on) link_espnow_stop();
+                }
+                last_try = now ? now : 1; /* back 4 s after the update ends */
+                vTaskDelay(pdMS_TO_TICKS(500));
+                continue;
+            }
+            paused = false;
             /* (re)start DialCore's radio: first time, after it rebooted, or
                if it was not answering (outside the lock: this waits) */
             if (link_peer_gen() != gen && s_link != ZP_NO_CORE) {

@@ -23,6 +23,7 @@
 #include "freertos/task.h"
 #include "psa/crypto.h"
 #include "ota.h"
+#include "espnow.h"
 
 static const char *TAG = "ota";
 
@@ -62,6 +63,7 @@ static void handle(const ota_msg_t *m)
     switch (m->type) {
     case DL_OTA_BEGIN: {
         abort_ota();
+        espnow_peer_lost(); /* ZProbe radio off: the whole CPU and UART for the image */
         dl_ota_begin_t b;
         if (m->len < sizeof(b)) return finish(m, -22, "short begin");
         memcpy(&b, m->data, sizeof(b));

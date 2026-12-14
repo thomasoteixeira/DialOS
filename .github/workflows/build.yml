@@ -74,13 +74,23 @@ jobs:
           . "$IDF_PATH/export.sh" > /dev/null
           idf.py set-target ${{ matrix.target }}
           idf.py build
-          idf.py merge-bin -o ${{ matrix.artifact }}-full.bin
+          if [[ "${{ matrix.project }}" == dialos-s3 ]]; then
+            # DialOS lives in ota_0 (0x1A0000), not in the first app slot that
+            # merge-bin/idf.py flash assume (factory, the diag recovery). A
+            # merged image would also wipe NVS (Wi-Fi, HA token). Ship the
+            # pieces for a cable update instead.
+            python3 ../../tools/otadata.py --slot 0 build/dialos-s3-otadata.bin
+            printf '%s\n' '--flash-mode dio --flash-freq 80m --flash-size 16MB' \
+              '0xf000 dialos-s3-otadata.bin' '0x1a0000 dialos-s3.bin' > build/flash_args
+          else
+            idf.py merge-bin -o ${{ matrix.artifact }}-full.bin
+          fi
       - name: Collect
         run: |
           b=firmware/${{ matrix.project }}/build
           mkdir -p out
           cp "$b/${{ matrix.artifact }}.bin" out/
-          cp "$b/${{ matrix.artifact }}-full.bin" out/
+          cp "$b/${{ matrix.artifact }}-full.bin" out/ 2>/dev/null || cp "$b/dialos-s3-otadata.bin" out/
           cp "$b/${{ matrix.artifact }}.elf" out/
           cp "$b/flash_args" "out/${{ matrix.artifact }}.flash_args"
           (cd out && sha256sum *.bin > ${{ matrix.artifact }}.sha256)

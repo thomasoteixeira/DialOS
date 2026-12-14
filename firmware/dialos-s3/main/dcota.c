@@ -89,6 +89,17 @@ static bool busy(void)
     return s_phase == OTA_RECEIVING || s_phase == OTA_VERIFYING || s_phase == OTA_REBOOTING;
 }
 
+bool dcota_busy(void)
+{
+    return busy();
+}
+
+static bool dialos_updating(void)
+{
+    ota_phase_t p = ota_phase(NULL, NULL);
+    return p == OTA_RECEIVING || p == OTA_VERIFYING || p == OTA_REBOOTING;
+}
+
 static uint8_t *download(const char *url, size_t *out_len)
 {
     esp_http_client_config_t c = {.url = url, .crt_bundle_attach = esp_crt_bundle_attach,
@@ -178,6 +189,10 @@ static void job_task(void *arg)
     char rmsg[33];
     int r;
     int64_t t0 = esp_timer_get_time();
+    if (dialos_updating()) { /* one update at a time; DialOS's reboots anyway */
+        set(OTA_IDLE, -1, "");
+        goto out;
+    }
     if (!j->img) {
         set(OTA_RECEIVING, 0, "baixando");
         j->img = download(j->url, &j->len);
@@ -221,9 +236,10 @@ static void job_task(void *arg)
         memcpy(frame, &o, 4);
         memcpy(frame + 4, j->img + off, n);
         int tries = 0;
-        do {
+        do { /* -110 lost frame, -16 DialCore's queue full: both pass */
             r = link_request(DL_OTA_DATA, frame, n + 4, 3000, rmsg, sizeof(rmsg));
-        } while (r == -110 && ++tries < 3);
+            if (r == -16) vTaskDelay(pdMS_TO_TICKS(50));
+        } while ((r == -110 || r == -16) && ++tries < 5);
         if (r) {
             snprintf(s_msg, sizeof(s_msg), "envio falhou em %u KB (%d %s)", (unsigned)(off >> 10), r, rmsg);
             set(OTA_FAILED, -1, NULL);
@@ -323,7 +339,9 @@ static void chained(const char *mine)
         job_t *j = sync_job(mine); /* the download itself retries the connection */
         if (j && start(j) == ESP_OK) {
             vTaskDelay(pdMS_TO_TICKS(100));
-            while (busy()) vTaskDelay(pdMS_TO_TICKS(300));
+            /* every step of the job has its own timeout; 10 min is the net under them */
+            for (int i = 0; i < 2000 && busy(); i++) vTaskDelay(pdMS_TO_TICKS(300));
+            if (busy()) set(OTA_FAILED, -1, "DialCore demorou demais");
         }
         if (s_phase == OTA_IDLE) {
             snprintf(s_ver, sizeof(s_ver), "%.31s", mine);
@@ -344,7 +362,7 @@ static void now_task(void *arg)
 void dcota_sync_now(void)
 {
     const char *mine = esp_app_get_description()->version;
-    if (busy() || s_chained || s_needs_usb || strchr(mine, '-')) return;
+    if (busy() || s_chained || s_needs_usb || strchr(mine, '-') || dialos_updating()) return;
     if (!link_alive() || strcmp(link_peer_version(), mine) == 0) return;
     s_chained = true; /* before the task runs: the overlay must not see a gap */
     xTaskCreate(now_task, "dcnow", 4096, NULL, 4, NULL);
@@ -365,7 +383,7 @@ static void autosync_task(void *arg)
         net_state_t n;
         net_get_state(&n);
         const char *peer = link_peer_version();
-        if (!n.connected || !link_alive() || !peer[0] || busy() || s_chained) continue;
+        if (!n.connected || !link_alive() || !peer[0] || busy() || s_chained || dialos_updating()) continue;
         if (strcmp(peer, mine) == 0) {
             tries = 0;
             vTaskDelay(pdMS_TO_TICKS(60000));

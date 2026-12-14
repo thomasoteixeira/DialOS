@@ -382,8 +382,19 @@ static void url_ota_task(void *arg)
     esp_https_ota_handle_t h = NULL;
     ota_set(OTA_RECEIVING, 0, "connecting");
     report_line("ota: downloading %s", url);
-    if (esp_https_ota_begin(&cfg, &h) != ESP_OK) {
-        ota_set(OTA_FAILED, -1, "download não iniciou");
+    /* Wait for a DialCore update in flight: never both at once. */
+    for (int i = 0; i < 600 && dcota_busy(); i++) vTaskDelay(pdMS_TO_TICKS(500));
+    esp_err_t be = ESP_FAIL;
+    for (int i = 0; i < 3; i++) { /* TLS/DNS hiccups (often HA connecting at the same time) */
+        be = esp_https_ota_begin(&cfg, &h);
+        if (be == ESP_OK) break;
+        h = NULL;
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+    if (be != ESP_OK) {
+        char m[64];
+        snprintf(m, sizeof(m), "download não iniciou (%s)", esp_err_to_name(be));
+        ota_set(OTA_FAILED, -1, m);
         goto out;
     }
     esp_app_desc_t d;
@@ -401,11 +412,27 @@ static void url_ota_task(void *arg)
     }
     int total = esp_https_ota_get_image_size(h);
     esp_err_t e;
+    /* A frozen connection keeps answering "in progress" with no data: the
+       watchdog turns that into a failure instead of a ring stuck forever. */
+    int last = -1;
+    int64_t moved = esp_timer_get_time();
+    bool stalled = false;
     while ((e = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
-        if (total > 0) s_ota_pct = (int)((int64_t)esp_https_ota_get_image_len_read(h) * 100 / total);
+        int rd = esp_https_ota_get_image_len_read(h);
+        if (total > 0) s_ota_pct = (int)((int64_t)rd * 100 / total);
+        int64_t t = esp_timer_get_time();
+        if (rd != last) {
+            last = rd;
+            moved = t;
+        } else if (t - moved > 30000000) {
+            stalled = true;
+            break;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
     }
-    if (e != ESP_OK || !esp_https_ota_is_complete_data_received(h)) {
-        ota_set(OTA_FAILED, -1, "download interrompido");
+    if (stalled || e != ESP_OK || !esp_https_ota_is_complete_data_received(h)) {
+        ota_set(OTA_FAILED, -1, stalled ? "download parado há 30 s" : "download interrompido");
         esp_https_ota_abort(h);
         goto out;
     }

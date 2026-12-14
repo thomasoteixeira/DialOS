@@ -63,6 +63,31 @@ python -m esptool --chip esp32 -p /dev/ttyUSB0 -b 921600 write-flash 0x0 dialcor
 
 Se o S3 não entrar em modo de gravação sozinho, segure BOOT (GPIO0, na sub-placa) ao conectar.
 
+### Atualizar pelo cabo sem perder nada (recuperação)
+
+Se o OTA não andar, grave a versão do release pelo cabo **sem** `erase-flash` e **sem** o `-full.bin`
+do S3. O DialOS fica no `ota_0` (0x1A0000); o `factory` (0x20000) é a recuperação. O
+`dialos-s3-otadata.bin` manda o bootloader iniciar o `ota_0`. Wi-Fi, token do HA (NVS) e arquivos
+ficam intactos.
+
+```bash
+python -m esptool --chip esp32s3 -p /dev/ttyACM0 -b 921600 write-flash 0xF000 dialos-s3-otadata.bin 0x1A0000 dialos-s3.bin
+```
+
+```bash
+python -m esptool --chip esp32 -p /dev/ttyUSB0 -b 921600 write-flash 0x0 dialcore-diag-full.bin
+```
+
+O `dialcore-diag-full.bin` apaga só a NVS do DialCore, que não guarda nada do usuário.
+O `dialos-s3-otadata.bin` é gerado por `tools/otadata.py` (releases até v0.12.2 não o têm).
+
+### Proteções do OTA (v0.12.3)
+
+- Download do DialOS: 3 tentativas de conexão; falha com "download parado há 30 s" se nada chegar.
+- Uma atualização por vez: o DialOS espera a do DialCore e vice-versa; o ZProbe pausa o rádio.
+- DialCore: blocos perdidos ou com a fila cheia são reenviados; 10 min é o limite total.
+- Tela de atualização sem mudança por 2 min: um toque fecha (a atualização segue por trás).
+
 A partir daí, **o DialOS é atualizado só por OTA**, e o DialCore e o C6 são atualizados pelo DialOS
 (níveis 3 e 4, ver `05`).
 

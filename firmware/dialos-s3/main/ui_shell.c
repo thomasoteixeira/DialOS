@@ -160,6 +160,18 @@ void ui_shell_back(void)
 
 static lv_obj_t *s_ota, *s_ota_arc, *s_ota_pct, *s_ota_msg, *s_ota_title;
 
+/* Safety net under the workers' own timeouts: a screen with no change for
+ * 2 min can be closed with a tap (the update itself is not cancelled). */
+static uint32_t s_ota_sig, s_ota_sig_at, s_ota_dismissed;
+static bool s_ota_stuck;
+
+static void ota_tap(lv_event_t *e)
+{
+    if (!s_ota_stuck) return;
+    s_ota_dismissed = s_ota_sig;
+    lv_obj_set_hidden(s_ota, true);
+}
+
 static void ota_overlay_build(void)
 {
     s_ota = lv_obj_create(lv_layer_top());
@@ -168,6 +180,7 @@ static void ota_overlay_build(void)
     lv_obj_set_style_bg_color(s_ota, DIAL_COLOR_BG, 0);
     lv_obj_set_style_bg_opa(s_ota, LV_OPA_COVER, 0);
     lv_obj_set_clickable(s_ota, true); /* swallow touches during an update */
+    lv_obj_add_event_cb(s_ota, ota_tap, LV_EVENT_CLICKED, NULL);
     lv_obj_set_hidden(s_ota, true);
 
     s_ota_arc = lv_arc_create(s_ota);
@@ -253,6 +266,17 @@ static void ota_overlay_tick(lv_timer_t *t)
         lv_obj_set_hidden(s_ota, true);
         return;
     }
+    uint32_t sig = (uint32_t)src * 0x9E3779B1u ^ (uint32_t)p * 0x85EBCA6Bu ^ (uint32_t)(pct + 7) * 0xC2B2AE35u;
+    for (const char *c = msg; *c; c++) sig = sig * 31 + (uint8_t)*c;
+    if (sig != s_ota_sig) {
+        s_ota_sig = sig;
+        s_ota_sig_at = lv_tick_get();
+        s_ota_stuck = false;
+        s_ota_dismissed = 0;
+    } else if (lv_tick_elaps(s_ota_sig_at) > 120000) {
+        s_ota_stuck = true;
+    }
+    if (s_ota_dismissed && s_ota_dismissed == sig) return;
     if (lv_obj_is_hidden(s_ota)) {
         lv_obj_set_style_arc_color(s_ota_arc, DIAL_COLOR_ACCENT, LV_PART_INDICATOR);
         lv_obj_set_hidden(s_ota, false);
@@ -277,6 +301,7 @@ static void ota_overlay_tick(lv_timer_t *t)
         break;
     default: break;
     }
+    if (s_ota_stuck) lv_label_set_text(s_ota_msg, "Sem progresso há 2 min. Toque para fechar");
 }
 
 /* ------------------------------------------------------------ boot */

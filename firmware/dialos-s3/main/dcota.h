@@ -27,3 +27,4 @@ const char *dcota_status_line(void);
 bool dcota_chained(void);
 /* DialOS is already current: bring DialCore to the same version now (same overlay). */
 void dcota_sync_now(void);
+bool dcota_busy(void); /* downloading, sending or waiting for DialCore's reboot */
