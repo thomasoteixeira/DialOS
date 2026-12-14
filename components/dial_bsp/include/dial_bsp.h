@@ -83,6 +83,9 @@ void dial_haptic_play(uint8_t effect);
 enum {
     DIAL_HAPTIC_CLICK = 1,       /* strong click */
     DIAL_HAPTIC_TICK = 24,       /* sharp tick: knob detent */
+    DIAL_HAPTIC_TICK_80 = 25,    /* sharp tick, 80 % */
+    DIAL_HAPTIC_TICK_60 = 26,    /* sharp tick, 60 % */
+    DIAL_HAPTIC_BUMP_LOW = 9,    /* soft bump, 30 % */
     DIAL_HAPTIC_SOFT = 10,       /* double click */
     DIAL_HAPTIC_BUZZ = 47,       /* buzz: error */
 };

@@ -284,7 +284,7 @@ static void fade_done(lv_anim_t *a)
 static void unlock(void)
 {
     attempt_end();
-    dial_haptic_play(DIAL_HAPTIC_CLICK);
+    dial_haptic_play(DIAL_HAPTIC_SOFT); /* double click: "open" */
     /* The clock dissolves into the screen underneath, already at full brightness. */
     s_unlock_anim = true;
     lv_obj_set_hidden(s_clock, false);
@@ -349,12 +349,15 @@ static void attempt_tick(int64_t now)
     if (s_prog <= 0) {
         s_prog = 0;
         attempt_end();
+        dial_haptic_play(DIAL_HAPTIC_BUMP_LOW); /* gave up: locked again */
         if (s_state == ST_OFF) lv_obj_set_hidden(s_clock, true);
         dial_ui_set_backlight_override(base_backlight(), false);
         return;
     }
-    int q = s_prog / 250;
-    if (q > s_last_quarter) dial_haptic_play(DIAL_HAPTIC_TICK);
+    /* Eight detents on the way, getting firmer (sharp tick 60 % -> 80 % ->
+     * 100 %), so the hand feels the lock giving way. */
+    int q = s_prog / 125;
+    if (q > s_last_quarter) dial_haptic_play(q < 3 ? DIAL_HAPTIC_TICK_60 : q < 6 ? DIAL_HAPTIC_TICK_80 : DIAL_HAPTIC_TICK);
     s_last_quarter = q;
     lv_arc_set_value(s_ring, s_prog);
     int base = base_backlight(), full = dial_ui_brightness();
