@@ -11,6 +11,8 @@
 
 #include "driver/i2c_master.h"
 #include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -68,6 +70,8 @@ bool dial_touch_read(uint16_t *x, uint16_t *y);
 int dial_knob_take(void);
 /* Timestamp (esp_timer us) of the most recent knob step. */
 int64_t dial_knob_last_us(void);
+/* Wake `task` (task notification) on every counted knob pulse. */
+void dial_knob_set_notify(TaskHandle_t task);
 
 /* ----------------------------------------------------------------- haptics */
 esp_err_t dial_haptic_init(void); /* LRA mode, auto-calibration in background */

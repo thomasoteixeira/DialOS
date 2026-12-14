@@ -31,11 +31,6 @@ static void anim_x(void *obj, int32_t v)
     lv_obj_set_style_translate_x(obj, v, 0);
 }
 
-static void anim_opa(void *obj, int32_t v)
-{
-    lv_obj_set_style_opa(obj, (lv_opa_t)v, 0);
-}
-
 static void show(int dir)
 {
     const dial_app_t *a = s_apps[s_sel];
@@ -60,18 +55,19 @@ static void show(int dir)
     }
 
     if (dir) {
-        /* Slide in from the side the knob turned towards. */
-        lv_anim_t an;
-        lv_anim_init(&an);
-        lv_anim_set_var(&an, s_hero);
-        lv_anim_set_duration(&an, 170);
-        lv_anim_set_path_cb(&an, lv_anim_path_ease_out);
-        lv_anim_set_exec_cb(&an, anim_x);
-        lv_anim_set_values(&an, dir > 0 ? 48 : -48, 0);
-        lv_anim_start(&an);
-        lv_anim_set_exec_cb(&an, anim_opa);
-        lv_anim_set_values(&an, LV_OPA_30, LV_OPA_COVER);
-        lv_anim_start(&an);
+        /* Icon and text slide in from the side the knob turned towards. No
+         * opacity animation: it would force a full layer render per frame. */
+        lv_obj_t *const objs[] = {s_icon, s_name, s_sub};
+        for (int i = 0; i < 3; i++) {
+            lv_anim_t an;
+            lv_anim_init(&an);
+            lv_anim_set_var(&an, objs[i]);
+            lv_anim_set_duration(&an, 140);
+            lv_anim_set_path_cb(&an, lv_anim_path_ease_out);
+            lv_anim_set_exec_cb(&an, anim_x);
+            lv_anim_set_values(&an, dir > 0 ? 28 : -28, 0);
+            lv_anim_start(&an);
+        }
     }
 }
 
@@ -150,7 +146,7 @@ void ui_launcher_build(lv_obj_t *scr)
     lv_obj_set_style_radius(s_circle, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(s_circle, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_grad_dir(s_circle, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_shadow_width(s_circle, 36, 0);
+    lv_obj_set_style_shadow_width(s_circle, 32, 0);
     lv_obj_set_style_shadow_opa(s_circle, LV_OPA_40, 0);
     lv_obj_set_clickable(s_circle, false);
     s_icon = ui_label(s_circle, &dial_icons_64, lv_color_white(), "");

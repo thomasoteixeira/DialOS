@@ -44,6 +44,11 @@ novo (só conta descida após ≥ 2 ms em alto e no máximo uma a cada 8 ms por 
 1–5 = 5…1 pulsos por passo (padrão 4). DialCore acompanha a versão do DialOS sozinho (baixa o
 `dialcore-diag.bin` da release `v<versão do DialOS>`); "Atualizar do GitHub" avisa quando já está na
 última versão.
+Latência knob → tela medida na v0.3.0: 56 ms típico, 174 ms p95 (meta: p95 < 25 ms). Na v0.4.0:
+o ISR do knob acorda a task da UI (antes: polling a cada 8 ms) e o quadro é desenhado na hora
+(`lv_refr_now`, sem esperar o período de 16 ms); 2 unidades de desenho (os dois núcleos); buffers de
+40 linhas; cache de sombra; a animação do launcher deixou de usar opacidade (que obrigava a renderizar
+uma camada inteira a cada quadro) e agora só desliza ícone e textos.
 **Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: decisão do dono),
 event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
 

@@ -26,6 +26,12 @@ static volatile bool s_down;
 static volatile uint16_t s_x, s_y;
 static volatile int s_knob_acc;
 static volatile int64_t s_knob_last, s_edge[2], s_rise[2];
+static TaskHandle_t s_knob_notify;
+
+void dial_knob_set_notify(TaskHandle_t task)
+{
+    s_knob_notify = task;
+}
 
 static void IRAM_ATTR knob_isr(void *arg)
 {
@@ -43,6 +49,11 @@ static void IRAM_ATTR knob_isr(void *arg)
     s_knob_acc += idx == 0 ? 1 : -1;
     s_knob_last = now;
     portEXIT_CRITICAL_ISR(&s_mux);
+    if (s_knob_notify) {
+        BaseType_t woken = pdFALSE;
+        vTaskNotifyGiveFromISR(s_knob_notify, &woken);
+        portYIELD_FROM_ISR(woken);
+    }
 }
 
 int dial_knob_take(void)

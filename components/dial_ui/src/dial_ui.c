@@ -24,7 +24,7 @@
 
 static const char *TAG = "dial_ui";
 
-#define DIAL_UI_BUF_ROWS 24
+#define DIAL_UI_BUF_ROWS 40
 
 static lv_display_t *s_disp;
 static SemaphoreHandle_t s_flush_sem;
@@ -210,6 +210,7 @@ static uint32_t tick_cb(void)
 
 static void ui_task(void *arg)
 {
+    dial_knob_set_notify(xTaskGetCurrentTaskHandle());
     lv_lock();
     if (s_build) s_build();
     lv_unlock();
@@ -239,6 +240,8 @@ static void ui_task(void *arg)
         if (steps && s_knob_cb) {
             if (!s_knob_t) s_knob_t = dial_knob_last_us();
             s_knob_cb(steps);
+            /* Draw now instead of waiting for the next refresh period. */
+            lv_refr_now(s_disp);
         }
         uint32_t wait = lv_timer_handler();
         lv_unlock();
@@ -252,10 +255,11 @@ static void ui_task(void *arg)
             dial_lcd_backlight(shown);
             if (shown >= s_bright) s_fading = false;
         }
-        /* The knob is polled here: never sleep longer than 8 ms. */
-        if (wait > 8) wait = 8;
+        /* Sleep until LVGL needs us or the knob ISR wakes us. */
+        if (wait > 50) wait = 50;
+        if (s_fading && wait > 10) wait = 10;
         if (wait < 1) wait = 1;
-        vTaskDelay(pdMS_TO_TICKS(wait));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait));
     }
 }
 
