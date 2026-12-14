@@ -37,7 +37,7 @@ static const char *TAG = "ha";
 #define HA_ENT_LEN 1024
 #define HA_RX_MAX (512 * 1024)
 
-enum { CMD_CALL, CMD_RECONFIG, CMD_REFRESH };
+enum { CMD_CALL, CMD_RECONFIG, CMD_REFRESH, CMD_RESUB };
 
 typedef struct {
     uint8_t kind;
@@ -50,6 +50,7 @@ typedef struct {
 typedef struct {
     int house;
     SemaphoreHandle_t mtx;
+    SemaphoreHandle_t proto; /* protocol state: ws task vs engine task (recursive) */
     QueueHandle_t q;
     esp_websocket_client_handle_t ws;
     volatile ha_conn_t conn;
@@ -70,6 +71,14 @@ typedef struct {
 
     ha_entity_t ent[HA_MAX_ENT];
     int n_ent;
+
+    /* what the panel lists (config or label), kept to resubscribe with new extras */
+    char base[HA_MAX_ENT][64];
+    int n_base;
+    bool have_base;
+    /* entities the installed app packages use (mtx) */
+    char extra[HA_MAX_EXTRA][64];
+    int n_extra;
 } house_t;
 
 static house_t s_h[HA_HOUSES];
@@ -351,19 +360,28 @@ static void on_entities_event(house_t *h, const cJSON *ev)
 
 /* ------------------------------------------------------------ protocol */
 
-static void subscribe(house_t *h, cJSON *ids)
+static void add_ent(house_t *h, const char *id, bool panel)
+{
+    if (h->n_ent >= HA_MAX_ENT) return;
+    int i = find_ent(h, id);
+    if (i >= 0) {
+        h->ent[i].in_panel |= panel;
+        return;
+    }
+    ha_entity_t *e = &h->ent[h->n_ent++];
+    memset(e, 0, sizeof(*e));
+    snprintf(e->id, sizeof(e->id), "%s", id);
+    snprintf(e->name, sizeof(e->name), "%s", id);
+    e->in_panel = panel;
+}
+
+/* Subscribe to the stored base list plus the packages' extras. */
+static void resubscribe(house_t *h)
 {
     lock(h);
     h->n_ent = 0;
-    const cJSON *it;
-    cJSON_ArrayForEach(it, ids)
-    {
-        if (!cJSON_IsString(it) || h->n_ent >= HA_MAX_ENT) continue;
-        ha_entity_t *e = &h->ent[h->n_ent++];
-        memset(e, 0, sizeof(*e));
-        snprintf(e->id, sizeof(e->id), "%s", it->valuestring);
-        snprintf(e->name, sizeof(e->name), "%s", it->valuestring);
-    }
+    for (int i = 0; i < h->n_base; i++) add_ent(h, h->base[i], true);
+    for (int i = 0; i < h->n_extra; i++) add_ent(h, h->extra[i], false);
     int n = h->n_ent;
     h->gen++;
     unlock(h);
@@ -376,10 +394,8 @@ static void subscribe(house_t *h, cJSON *ids)
         ws_send_json(h, u);
         h->sub_id = 0;
     }
-    if (!n) {
-        set_conn(h, HA_ONLINE, "nenhuma entidade: marque com o rótulo \"dial\" no HA");
-        return;
-    }
+    if (!h->n_base) set_conn(h, HA_ONLINE, "nenhuma entidade: marque com o rótulo \"dial\" no HA");
+    if (!n) return;
     cJSON *o = cJSON_CreateObject();
     h->sub_id = h->next_id++;
     cJSON_AddNumberToObject(o, "id", h->sub_id);
@@ -389,6 +405,19 @@ static void subscribe(house_t *h, cJSON *ids)
     for (int i = 0; i < h->n_ent; i++) cJSON_AddItemToArray(arr, cJSON_CreateString(h->ent[i].id));
     unlock(h);
     ws_send_json(h, o);
+}
+
+static void subscribe(house_t *h, cJSON *ids)
+{
+    h->n_base = 0;
+    h->have_base = true;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, ids)
+    {
+        if (!cJSON_IsString(it) || h->n_base >= HA_MAX_ENT) continue;
+        snprintf(h->base[h->n_base++], sizeof(h->base[0]), "%s", it->valuestring);
+    }
+    resubscribe(h);
 }
 
 static int cmp_str(const void *a, const void *b)
@@ -444,8 +473,8 @@ static void on_template_result(house_t *h, const cJSON *res)
         if (cJSON_IsString(it) && safe_id(it->valuestring)) v[k++] = it->valuestring;
     }
     qsort(v, k, sizeof(v[0]), cmp_str);
-    bool same = k == h->n_ent;
-    for (int i = 0; same && i < k; i++) same = !strcmp(v[i], h->ent[i].id);
+    bool same = k == h->n_base;
+    for (int i = 0; same && i < k; i++) same = !strcmp(v[i], h->base[i]);
     if (!same || !h->sub_id) {
         cJSON *ids = cJSON_CreateArray();
         for (int i = 0; i < k; i++) cJSON_AddItemToArray(ids, cJSON_CreateString(v[i]));
@@ -512,8 +541,11 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     esp_websocket_event_data_t *d = data;
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
+        xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
         h->next_id = 1;
         h->sub_id = h->tpl_id = 0;
+        h->have_base = false;
+        xSemaphoreGiveRecursive(h->proto);
         set_conn(h, HA_CONNECTING, "autenticando…");
         break;
     case WEBSOCKET_EVENT_DISCONNECTED:
@@ -542,7 +574,11 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
         if (d->payload_offset + d->data_len > d->payload_len) break;
         memcpy(h->rx + d->payload_offset, d->data_ptr, d->data_len);
-        if (d->payload_offset + d->data_len == d->payload_len) on_message(h, h->rx, d->payload_len);
+        if (d->payload_offset + d->data_len == d->payload_len) {
+            xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
+            on_message(h, h->rx, d->payload_len);
+            xSemaphoreGiveRecursive(h->proto);
+        }
         break;
     default:
         break;
@@ -663,11 +699,15 @@ static void engine_task(void *arg)
                 continue;
             }
             if (c.kind == CMD_RECONFIG) break;
+            xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
             if (c.kind == CMD_REFRESH) {
                 if (h->conn == HA_ONLINE && !h->ents_cfg[0]) request_label_list(h);
-                continue;
+            } else if (c.kind == CMD_RESUB) {
+                if (h->conn == HA_ONLINE && h->have_base) resubscribe(h);
+            } else {
+                send_call(h, &c);
             }
-            send_call(h, &c);
+            xSemaphoreGiveRecursive(h->proto);
         }
         ws_stop(h);
     }
@@ -684,6 +724,7 @@ void ha_start(void)
         house_t *h = &s_h[i];
         h->house = i;
         h->mtx = xSemaphoreCreateMutex();
+        h->proto = xSemaphoreCreateRecursiveMutex();
         h->q = xQueueCreate(8, sizeof(cmd_t));
         xTaskCreatePinnedToCore(engine_task, i ? "ha_sp_eng" : "ha_ara_eng", 4096, h, 3, NULL, 0);
     }
@@ -762,4 +803,33 @@ bool ha_take_error(int house, char *msg, size_t len)
     h->has_err = false;
     unlock(h);
     return r;
+}
+
+void ha_set_extra(int house, const char *const *ids, int n)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx) return;
+    house_t *h = &s_h[house];
+    lock(h);
+    bool same = n == h->n_extra;
+    for (int i = 0; same && i < n; i++) same = !strcmp(ids[i], h->extra[i]);
+    h->n_extra = 0;
+    for (int i = 0; i < n && h->n_extra < HA_MAX_EXTRA; i++) {
+        if (safe_id(ids[i]) && strlen(ids[i]) < sizeof(h->extra[0])) strcpy(h->extra[h->n_extra++], ids[i]);
+    }
+    unlock(h);
+    if (!same) {
+        cmd_t c = {.kind = CMD_RESUB};
+        xQueueSend(h->q, &c, 0);
+    }
+}
+
+int ha_entity_get(int house, const char *id, ha_entity_t *out)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx) return -1;
+    house_t *h = &s_h[house];
+    lock(h);
+    int i = find_ent(h, id);
+    if (i >= 0) *out = h->ent[i];
+    unlock(h);
+    return i;
 }

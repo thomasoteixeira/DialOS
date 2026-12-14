@@ -129,14 +129,14 @@ void ui_shell_open(const dial_app_t *app)
     lv_screen_load_anim(s_app_scr, LV_SCREEN_LOAD_ANIM_FADE_IN, 160, 0, false);
 }
 
-void ui_shell_back(void)
+const dial_app_t *ui_shell_app(void)
+{
+    return s_app;
+}
+
+void ui_shell_close(void)
 {
     if (!s_app) return;
-    if (s_app->back && s_app->back()) {
-        dial_haptic_play(DIAL_HAPTIC_TICK);
-        return;
-    }
-    dial_haptic_play(DIAL_HAPTIC_TICK);
     if (s_app_timer) {
         lv_timer_delete(s_app_timer);
         s_app_timer = NULL;
@@ -145,6 +145,14 @@ void ui_shell_back(void)
     s_app = NULL;
     lv_screen_load_anim(s_launcher, LV_SCREEN_LOAD_ANIM_FADE_IN, 160, 0, true); /* deletes the app screen */
     s_app_scr = NULL;
+}
+
+void ui_shell_back(void)
+{
+    if (!s_app) return;
+    dial_haptic_play(DIAL_HAPTIC_TICK);
+    if (s_app->back && s_app->back()) return;
+    ui_shell_close();
 }
 
 /* ------------------------------------------------------------ OTA overlay */

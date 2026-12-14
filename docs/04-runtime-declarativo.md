@@ -18,6 +18,32 @@ Quando usar um app nativo: quando houver lógica com estado, protocolos novos, d
 mais de 30 fps ou processamento de stream. Exemplos: o ZProbe sniffer e o Survey são nativos. Painéis
 HA, controles, status e menus são declarativos.
 
+## 1b. O que já roda (v0.8.0)
+
+O formato completo abaixo (zip, várias telas em arquivos, assets, assinatura) é o alvo. A **v0**, já no
+firmware, é o subconjunto que resolve painéis HA:
+
+- **Um JSON por app** (`apps/<id>/app.json`): manifesto e `screens` no mesmo arquivo, até 64 KB.
+  Validado pelo CI (`tools/pack_apps.py`, esquema `schemas/dialos.app-0.json`); pastas com `_` (como
+  `apps/_exemplo`) são só exemplo e não vão para a release.
+- **Layout `list`**, widgets `text`, `status`, `toggle`, `button`, `dial` (anel no knob, enviado 400 ms
+  depois de parar). Binding `ha:<entidade>.state` ou `ha:<entidade>.attr.<nome>` (atributos conhecidos:
+  `brightness`, `current_position`, `percentage`, `current_temperature`, `temperature`, `volume_level`),
+  com `unit`, `round` e `map`.
+- **Ações:** `{"goto": tela}`, `{"action":"ha.toggle","entity":…}`, `{"action":"ha.call","service":"d.s",
+  "entity":…,"data":{…}}`. Toda chamada é conferida contra `permissions` (`ha.call:light.*`).
+  Alarme, fechaduras e portões **não** são operáveis por pacote na v0: ficam no app Casa, atrás do PIN.
+- **Distribuição:** o CI publica `apps-index.json` + `app-<id>.json` (com sha256) na release; o Dial busca
+  ~15 s depois do Wi-Fi subir (e pelo botão "Buscar no GitHub" em dialos.local), confere o sha256 e grava
+  em `/sys/apps/gh` (LittleFS, partição `sysfs`). Um app que sai do índice é removido.
+- **Painel privado:** o repositório é público, então nomes de entidades da casa ficam visíveis se o
+  pacote estiver em `apps/`. Para não expor, envie o JSON pelo cartão **Apps** de dialos.local: fica só
+  no Dial (`/sys/apps/up`) e vence o do GitHub com o mesmo id.
+- **Entidades:** o motor HA assina as do painel Casa **mais** as citadas pelos pacotes da mesma casa
+  (até 40 por casa); o app Casa continua mostrando só as suas.
+- **Ainda não:** assinatura Ed25519 (precisa de um segredo no CI), assets, layouts `ring`/`grid`/`focus`,
+  filtros e `visible_if`, cache binário.
+
 ## 2. Estrutura do pacote
 
 ```

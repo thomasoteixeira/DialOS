@@ -7,28 +7,62 @@
 #include <stdio.h>
 #include <time.h>
 
+#include "apps.h"
 #include "dial_bsp.h"
 #include "net.h"
 #include "ui.h"
 
 void ui_shell_open(const dial_app_t *app);
 
-static const dial_app_t *const s_apps[] = {
+/* Built-in apps, with the installed packages inserted after the Casa apps. */
+static const dial_app_t *const s_builtin[] = {
     &app_casa_araruama, &app_casa_sp, &app_zprobe, &app_survey, &app_thnow, &app_settings,
 };
-#define N_APPS (int)(sizeof(s_apps) / sizeof(s_apps[0]))
+#define N_BUILTIN (int)(sizeof(s_builtin) / sizeof(s_builtin[0]))
+#define N_MAX (N_BUILTIN + APPS_MAX)
+#define PKG_AT 2 /* after Casa Araruama and Casa São Paulo */
+
+static const dial_app_t *s_apps[N_MAX];
+static int N_APPS;
+static uint32_t s_apps_gen = UINT32_MAX;
 
 #define DOT_RADIUS 164 /* px from the centre */
 #define DOT_STEP_DEG 11
 
-static int s_sel = N_APPS - 1; /* Ajustes: the most useful app until Casa arrives */
-static lv_obj_t *s_hero, *s_circle, *s_icon, *s_name, *s_sub;
-static lv_obj_t *s_dots[N_APPS];
+static int s_sel = -1;
+static lv_obj_t *s_scr, *s_hero, *s_circle, *s_icon, *s_name, *s_sub;
+static lv_obj_t *s_dots[N_MAX];
 static lv_obj_t *s_clock, *s_status;
 
 static void anim_x(void *obj, int32_t v)
 {
     lv_obj_set_style_translate_x(obj, v, 0);
+}
+
+/* Rebuild the list when a package was installed or removed (UI lock held). */
+static void sync_list(void)
+{
+    uint32_t g = apps_generation();
+    if (g == s_apps_gen) return;
+    s_apps_gen = g;
+    const dial_app_t *cur = s_sel >= 0 && s_sel < N_APPS ? s_apps[s_sel] : &app_settings;
+    int n = 0;
+    for (int i = 0; i < PKG_AT; i++) s_apps[n++] = s_builtin[i];
+    for (int i = 0; i < apps_count() && n < N_MAX; i++) s_apps[n++] = &apps_get(i)->app;
+    for (int i = PKG_AT; i < N_BUILTIN; i++) s_apps[n++] = s_builtin[i];
+    for (int i = N_APPS; i < n; i++) {
+        s_dots[i] = lv_obj_create(s_scr);
+        lv_obj_remove_style_all(s_dots[i]);
+        lv_obj_set_style_radius(s_dots[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(s_dots[i], LV_OPA_COVER, 0);
+        lv_obj_set_clickable(s_dots[i], false);
+    }
+    for (int i = n; i < N_APPS; i++) lv_obj_delete(s_dots[i]);
+    N_APPS = n;
+    s_sel = n - 1;
+    for (int i = 0; i < n; i++) {
+        if (s_apps[i] == cur) s_sel = i; /* same app stays selected (the removed one falls back to Ajustes) */
+    }
 }
 
 static void show(int dir)
@@ -73,6 +107,7 @@ static void show(int dir)
 
 void ui_launcher_on_knob(int steps)
 {
+    sync_list();
     s_sel = ((s_sel + steps) % N_APPS + N_APPS) % N_APPS;
     dial_haptic_play(DIAL_HAPTIC_TICK);
     show(steps > 0 ? 1 : -1);
@@ -80,11 +115,20 @@ void ui_launcher_on_knob(int steps)
 
 static void open_cb(lv_event_t *e)
 {
+    if (apps_generation() != s_apps_gen) { /* the list moved under the finger: show it first */
+        sync_list();
+        show(0);
+        return;
+    }
     ui_shell_open(s_apps[s_sel]);
 }
 
 static void status_tick(lv_timer_t *t)
 {
+    if (apps_generation() != s_apps_gen) {
+        sync_list();
+        show(0);
+    }
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
@@ -157,13 +201,8 @@ void ui_launcher_build(lv_obj_t *scr)
     s_sub = ui_label(s_hero, &dial_font_16, DIAL_COLOR_MUTED, "");
     lv_obj_align(s_sub, LV_ALIGN_TOP_MID, 0, 196);
 
-    for (int i = 0; i < N_APPS; i++) {
-        s_dots[i] = lv_obj_create(scr);
-        lv_obj_remove_style_all(s_dots[i]);
-        lv_obj_set_style_radius(s_dots[i], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(s_dots[i], LV_OPA_COVER, 0);
-        lv_obj_set_clickable(s_dots[i], false);
-    }
+    s_scr = scr;
+    sync_list();
     show(0);
     status_tick(NULL);
     lv_timer_create(status_tick, 1000, NULL);

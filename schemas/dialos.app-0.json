@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/thomasoteixeira/dialos/schemas/dialos.app-0.json",
+  "title": "DialOS app package v0 (one JSON file, see docs/04)",
+  "type": "object",
+  "required": ["schema", "id", "name", "version", "engine", "account", "permissions", "entry", "screens"],
+  "properties": {
+    "schema": {"const": "dialos.app/0"},
+    "id": {"type": "string", "pattern": "^[a-z0-9-]{1,31}$"},
+    "name": {"type": "string", "maxLength": 31},
+    "subtitle": {"type": "string", "maxLength": 39},
+    "version": {"type": "string", "maxLength": 15},
+    "engine": {"const": "ha"},
+    "account": {"enum": ["ha-araruama", "ha-sp"]},
+    "icon": {"enum": ["home", "probe", "settings", "chip", "link", "chart", "download", "sync", "wifi", "power", "info", "thermo", "ok", "warn"]},
+    "accent": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+    "permissions": {"type": "array", "items": {"type": "string", "pattern": "^ha\\.call:[a-z0-9_]+\\.[a-z0-9_*]+$"}},
+    "entry": {"type": "string"},
+    "screens": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/screen"}}
+  },
+  "$defs": {
+    "entity": {"type": "string", "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"},
+    "screen": {
+      "type": "object",
+      "required": ["items"],
+      "properties": {
+        "layout": {"const": "list"},
+        "title": {"type": "string"},
+        "items": {"type": "array", "maxItems": 24, "items": {"$ref": "#/$defs/item"}}
+      }
+    },
+    "tap": {
+      "type": "object",
+      "properties": {
+        "goto": {"type": "string"},
+        "action": {"enum": ["ha.toggle", "ha.call"]},
+        "service": {"type": "string", "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"},
+        "entity": {"$ref": "#/$defs/entity"},
+        "data": {"type": "object"}
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"enum": ["text", "status", "toggle", "button", "dial"]},
+        "text": {"type": "string"},
+        "label": {"type": "string"},
+        "icon": {"type": "string"},
+        "hint": {"type": "string"},
+        "entity": {"$ref": "#/$defs/entity"},
+        "bind": {"type": "string", "pattern": "^ha:[a-z0-9_]+\\.[a-z0-9_]+(\\.state|\\.attr\\.[a-z_]+)?$"},
+        "attr": {"type": "string"},
+        "unit": {"type": "string"},
+        "round": {"type": "integer", "minimum": 0, "maximum": 3},
+        "map": {"type": "object", "additionalProperties": {"type": "string"}},
+        "on_tap": {"$ref": "#/$defs/tap"},
+        "min": {"type": "number"}, "max": {"type": "number"}, "step": {"type": "number"}, "scale": {"type": "number"},
+        "service": {"type": "string"},
+        "field": {"type": "string"}
+      }
+    }
+  }
+}

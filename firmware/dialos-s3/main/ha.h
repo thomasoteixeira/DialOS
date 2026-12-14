@@ -21,7 +21,8 @@
 #include "esp_err.h"
 
 #define HA_HOUSES 2
-#define HA_MAX_ENT 40
+#define HA_MAX_ENT 40   /* panel + package entities, per house */
+#define HA_MAX_EXTRA 24 /* entities used by app packages, per house */
 
 typedef enum {
     HA_UNCONFIGURED,
@@ -42,6 +43,7 @@ typedef struct {
     bool has_n1, has_n2;
     bool needs_code;   /* code_format set: HA wants a code with the call */
     uint32_t features; /* supported_features */
+    bool in_panel;     /* listed in the Casa app (config or label); false: only a package uses it */
 } ha_entity_t;
 
 void ha_start(void);
@@ -52,6 +54,10 @@ ha_conn_t ha_status(int house, char *msg, size_t msg_len);
 
 /* Copies the entity cache (ordered as configured); returns the count. */
 int ha_entities(int house, ha_entity_t *out, int max);
+/* One entity from the cache by id; returns its index or -1. */
+int ha_entity_get(int house, const char *id, ha_entity_t *out);
+/* Entities the installed packages need, subscribed besides the panel's own. */
+void ha_set_extra(int house, const char *const *ids, int n);
 /* Bumped whenever the cache or the status changes: cheap polling for the UI. */
 uint32_t ha_generation(int house);
 

@@ -16,6 +16,7 @@
 #include "nvs_flash.h"
 #include "screen.h"
 #include "settings.h"
+#include "apps.h"
 #include "ui.h"
 
 static const char *TAG = "dialos";
@@ -46,4 +47,5 @@ void app_main(void)
     net_start();
     dcota_autosync_start(); /* DialCore follows the DialOS version by itself */
     ha_start();             /* Home Assistant: both houses, connect once Wi-Fi is up */
+    apps_init();            /* declarative packages from /sys (after ha: they add entities) */
 }

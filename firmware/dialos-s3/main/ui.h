@@ -28,6 +28,8 @@ int ajustes_knob_divisor(uint8_t level);
 
 void ui_shell_build(void);  /* creates the launcher (dial_ui_start build hook) */
 void ui_shell_back(void);   /* close the open app, back to the launcher */
+void ui_shell_close(void);  /* close the open app now (its back handler is not asked) */
+const dial_app_t *ui_shell_app(void); /* the open app, or NULL */
 bool ui_shell_busy(void);   /* an update is on screen: keep it awake */
 
 /* Helpers shared by apps. */

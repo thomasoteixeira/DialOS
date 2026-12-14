@@ -677,6 +677,11 @@ static void refresh(bool force)
     int pn = s_n_ent;
     memcpy(prev, s_ent, sizeof(prev));
     s_n_ent = ha_entities(s_house, s_ent, HA_MAX_ENT);
+    int k = 0; /* only the panel's own; app packages may subscribe more */
+    for (int i = 0; i < s_n_ent; i++) {
+        if (s_ent[i].in_panel) s_ent[k++] = s_ent[i];
+    }
+    s_n_ent = k;
     bool same = pn == s_n_ent && s_n_rows == s_n_ent;
     for (int i = 0; same && i < s_n_ent; i++) same = !strcmp(prev[i].id, s_ent[i].id);
     if (!same) rebuild_rows();

@@ -29,6 +29,8 @@ jobs:
           cmake -S tests -B build/tests -DCMAKE_BUILD_TYPE=Debug
           cmake --build build/tests -j
           ctest --test-dir build/tests --output-on-failure
+      - name: Validate app packages (apps/*/app.json)
+        run: python3 tools/pack_apps.py --check
 
   firmware:
     runs-on: ubuntu-24.04
@@ -109,7 +111,8 @@ jobs:
         run: |
           ls -la dist
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"; else tag="v$(cat VERSION)"; fi
-          files=(dist/*.bin dist/*.sha256 dist/*.elf dist/*.flash_args)
+          python3 tools/pack_apps.py --out dist   # apps-index.json + app-<id>.json, fetched by the Dial
+          files=(dist/*.bin dist/*.sha256 dist/*.elf dist/*.flash_args dist/*.json)
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::warning::release $tag already exists: replacing its files (bump VERSION for a new release)"
             gh release upload "$tag" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"

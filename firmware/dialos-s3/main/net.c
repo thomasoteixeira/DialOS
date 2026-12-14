@@ -39,6 +39,7 @@
 
 #include "cJSON.h"
 #include "dcota.h"
+#include "apps.h"
 #include "ha.h"
 #include "pin.h"
 #include "link.h"
@@ -650,10 +651,77 @@ static esp_err_t h_pin_set(httpd_req_t *req)
                                                    : "{\"ok\":false,\"error\":\"PIN atual errado ou PIN novo inválido (4 a 6 dígitos)\"}");
 }
 
+static esp_err_t h_apps_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON *a = cJSON_AddArrayToObject(o, "apps");
+    dial_ui_lock();
+    for (int i = 0; i < apps_count(); i++) {
+        const dpk_t *p = apps_get(i);
+        cJSON *x = cJSON_CreateObject();
+        cJSON_AddStringToObject(x, "id", p->id);
+        cJSON_AddStringToObject(x, "name", p->name);
+        cJSON_AddStringToObject(x, "version", p->version);
+        cJSON_AddStringToObject(x, "house", ha_house_name(p->house));
+        cJSON_AddStringToObject(x, "source", p->uploaded ? "upload" : "github");
+        cJSON_AddItemToArray(a, x);
+    }
+    dial_ui_unlock();
+    cJSON_AddStringToObject(o, "sync", apps_sync_status());
+    return send_json(req, o);
+}
+
+/* Body: the package JSON itself. */
+static esp_err_t h_apps_install(httpd_req_t *req)
+{
+    char err[96] = "";
+    esp_err_t r = ESP_ERR_INVALID_SIZE;
+    if (req->content_len > 0 && req->content_len <= 64 * 1024) {
+        char *buf = heap_caps_malloc(req->content_len + 1, MALLOC_CAP_SPIRAM);
+        int got = 0;
+        while (buf && got < req->content_len) {
+            int n = httpd_req_recv(req, buf + got, req->content_len - got);
+            if (n <= 0) break;
+            got += n;
+        }
+        if (buf && got == req->content_len) {
+            buf[got] = 0;
+            r = apps_install(buf, got, true, err, sizeof(err));
+        }
+        free(buf);
+    }
+    if (r == ESP_ERR_INVALID_SIZE && !err[0]) snprintf(err, sizeof(err), "pacote vazio ou maior que 64 KB");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", r == ESP_OK);
+    if (r != ESP_OK) {
+        cJSON_AddStringToObject(o, "error", err[0] ? err : esp_err_to_name(r));
+        httpd_resp_set_status(req, "400 Bad Request");
+    } else {
+        report_line("apps: package uploaded");
+    }
+    return send_json(req, o);
+}
+
+static esp_err_t h_apps_remove(httpd_req_t *req)
+{
+    cJSON *j = read_json_body(req);
+    const cJSON *id = j ? cJSON_GetObjectItem(j, "id") : NULL;
+    esp_err_t r = cJSON_IsString(id) ? apps_remove(id->valuestring) : ESP_ERR_INVALID_ARG;
+    cJSON_Delete(j);
+    return httpd_resp_sendstr(req, r == ESP_OK ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
+static esp_err_t h_apps_sync(httpd_req_t *req)
+{
+    esp_err_t r = apps_sync_start();
+    if (r == ESP_OK) return httpd_resp_sendstr(req, "{\"ok\":true}");
+    return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"sem Wi-Fi ou já procurando\"}");
+}
+
 static void http_start(void)
 {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
-    c.max_uri_handlers = 24;
+    c.max_uri_handlers = 28;
     c.stack_size = 8192;
     c.recv_wait_timeout = 10;
     c.lru_purge_enable = true;
@@ -679,6 +747,10 @@ static void http_start(void)
         {.uri = "/api/ha/clear", .method = HTTP_POST, .handler = h_ha_clear},
         {.uri = "/api/pin", .method = HTTP_GET, .handler = h_pin_get},
         {.uri = "/api/pin", .method = HTTP_POST, .handler = h_pin_set},
+        {.uri = "/api/apps", .method = HTTP_GET, .handler = h_apps_get},
+        {.uri = "/api/apps", .method = HTTP_POST, .handler = h_apps_install},
+        {.uri = "/api/apps/remove", .method = HTTP_POST, .handler = h_apps_remove},
+        {.uri = "/api/apps/sync", .method = HTTP_POST, .handler = h_apps_sync},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(s_http, &uris[i]);

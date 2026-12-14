@@ -112,6 +112,11 @@ trancar e fechar são um toque deliberado ali; desarmar, destrancar e abrir pede
 bloqueio de 5 min, e a contagem sobrevive a reinício. (A proteção real do PIN contra cópia da flash
 fica para o NVS cifrado, adiado junto com o eFuse.)
 
+**v0.8.0:** runtime declarativo v0 (`04` §1b). Apps em JSON (`apps/<id>/app.json`) aparecem no launcher
+depois das Casas, sem recompilar: lista com status, toggles, botões, navegação entre telas e anel no
+knob. Vêm da release (validados e com sha256 pelo CI) ou são enviados em dialos.local (privados).
+Ficam na partição `sysfs` (LittleFS). Falta: assinatura dos pacotes e medir as metas de saída.
+
 - Engine HA: WebSocket por servidor, `subscribe_entities` filtrado, reconexão com backoff, cache de estado.
 - Runtime declarativo v0 (`04`) + JSON Schema + validação/assinatura no CI.
 - Ações seguras com PIN no knob.

@@ -1,0 +1,35 @@
+{
+  "schema": "dialos.app/0",
+  "id": "piscina",
+  "name": "Piscina",
+  "subtitle": "Araruama",
+  "version": "1.0.0",
+  "engine": "ha",
+  "account": "ha-araruama",
+  "icon": "thermo",
+  "accent": "#0EA5E9",
+  "permissions": ["ha.call:switch.piscina_*", "ha.call:light.piscina", "ha.call:script.piscina_filtrar"],
+  "entry": "main",
+  "screens": {
+    "main": {
+      "layout": "list",
+      "title": "Piscina",
+      "items": [
+        {"type": "status", "label": "Água", "bind": "ha:sensor.piscina_temperatura.state", "unit": "°C", "round": 1},
+        {"type": "toggle", "label": "Bomba", "entity": "switch.piscina_bomba", "icon": "fan"},
+        {"type": "button", "label": "Filtrar 2 h", "icon": "play", "hint": "rodar",
+         "on_tap": {"action": "ha.call", "service": "script.turn_on", "entity": "script.piscina_filtrar"}},
+        {"type": "button", "label": "Luzes", "on_tap": {"goto": "luzes"}}
+      ]
+    },
+    "luzes": {
+      "title": "Luzes da piscina",
+      "items": [
+        {"type": "toggle", "label": "Refletor", "entity": "light.piscina"},
+        {"type": "dial", "label": "Brilho", "entity": "light.piscina", "min": 0, "max": 100, "step": 5, "unit": "%",
+         "service": "light.turn_on", "field": "brightness_pct"},
+        {"type": "text", "text": "Gire para escolher, toque para agir."}
+      ]
+    }
+  }
+}

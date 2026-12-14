@@ -103,6 +103,15 @@ label{font-size:13px;color:var(--dim)}
     </section>
 
     <section class="card">
+      <h2>Apps</h2>
+      <div class="sub" id="appsst">—</div>
+      <div id="appsl" style="margin-top:10px"></div>
+      <div class="sub" style="margin:8px 0">Pacotes <b>dialos.app/0</b> (um JSON). Os da release do GitHub chegam sozinhos; um painel privado pode ser enviado daqui e fica só no Dial.</div>
+      <input id="appfile" type="file" accept=".json,application/json" hidden>
+      <div class="row"><button id="appup">Enviar pacote</button><button class="ghost" id="appsync">Buscar no GitHub</button></div>
+    </section>
+
+    <section class="card">
       <h2>PIN do Dial</h2>
       <div class="sub" id="pinst">—</div>
       <div class="sub" style="margin:8px 0">Pedido no Dial para desarmar o alarme, destrancar e abrir portões. Se o alarme do HA pede código, use o mesmo número: o Dial envia o PIN como código. 3 erros seguidos bloqueiam por 5 min.</div>
@@ -235,6 +244,19 @@ async function pinRefresh(){try{const p=await j('/api/pin');
 $('#pinsave').onclick=async()=>{try{await j('/api/pin',{method:'POST',body:JSON.stringify({old:$('#pinold').value,pin:$('#pinnew').value})});
   $('#pinold').value=$('#pinnew').value='';toast('PIN salvo.');pinRefresh()}catch(e){toast(esc(e.message))}};
 pinRefresh();
+async function appsRefresh(){try{const d=await j('/api/apps');
+  $('#appsst').textContent=(d.apps.length?d.apps.length+' instalado(s)':'nenhum app instalado')+(d.sync?' · '+d.sync:'');
+  $('#appsl').innerHTML=d.apps.map(a=>`<div class="row" style="margin-top:6px;align-items:center;justify-content:space-between">
+    <span>${esc(a.name)} <span class="chip">${esc(a.version)}</span> <span class="chip">${esc(a.house)}</span> <span class="chip">${a.source==='upload'?'enviado':'GitHub'}</span></span>
+    <button class="ghost" data-rm="${esc(a.id)}" style="padding:8px 12px">Remover</button></div>`).join('');
+  document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{if(!confirm('Remover '+b.dataset.rm+' do Dial?'))return;
+    await j('/api/apps/remove',{method:'POST',body:JSON.stringify({id:b.dataset.rm})}).catch(()=>{});appsRefresh()});
+}catch(e){}}
+$('#appup').onclick=()=>$('#appfile').click();
+$('#appfile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+  try{await j('/api/apps',{method:'POST',body:await f.text()});toast('App instalado.');appsRefresh()}catch(err){toast('Recusado: '+esc(err.message))}};
+$('#appsync').onclick=async()=>{try{await j('/api/apps/sync',{method:'POST'});toast('Procurando apps…')}catch(e){toast(esc(e.message))}};
+appsRefresh();setInterval(appsRefresh,3000);
 refresh();setInterval(refresh,2000);dcRefresh();setInterval(()=>dcRefresh(),1000);
 </script>
 </body>
