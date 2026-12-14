@@ -62,11 +62,11 @@ segundo. Agora `LV_OS_NONE`: tudo é desenhado na tarefa da UI, fixa no núcleo 
 com um mutex recursivo próprio; o sinal é lido a cada 5 s por uma tarefa de prioridade 1.
 **v0.6.0:** descanso da tela (`idle.c`): escurece (15 s–5 min, padrão 30 s, a ¼ do brilho) e depois
 apaga ou mostra o **relógio sempre ligado** (1 min–30 min, padrão 2 min), tudo em Ajustes. Relógio:
-hora, data, Wi-Fi, bateria/USB e o estado do alarme de cada casa (se o painel lista um
-`alarm_control_panel`), no backlight a 1–20 % (padrão 6 %, ajustado no anel vendo o resultado na hora).
+hora grande no centro (fonte de 112 px só com dígitos), data, Wi-Fi e bateria/USB, no backlight a 1–20 % (padrão 6 %, ajustado no anel vendo o resultado na hora).
 Modos: sempre / só no USB / não; na bateria ≤ 20 % vira tela apagada (volta em 30 % ou no USB). O
 primeiro toque ou giro só acorda (nunca aciona nada); OTA em andamento mantém a tela acesa. PWM do
 backlight passou a 10 bits para ter degraus finos perto do preto.
+**v0.6.1:** relógio maior e sem o estado do alarme.
 **Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: decisão do dono),
 event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
 **Bateria (gestão completa, junto com a Fase 1; hoje o Dial está sem bateria):** curva tensão → %

@@ -7,7 +7,6 @@
 
 #include "dial_bsp.h"
 #include "esp_timer.h"
-#include "ha.h"
 #include "net.h"
 #include "settings.h"
 #include "ui.h"
@@ -28,7 +27,7 @@ static bool s_usb = true;
 static int s_batt = 100;
 
 /* clock layer */
-static lv_obj_t *s_clock, *s_time, *s_date, *s_status, *s_alarm[HA_HOUSES];
+static lv_obj_t *s_clock, *s_time, *s_date, *s_status;
 static char s_last_time[16];
 
 /* ------------------------------------------------------------ settings */
@@ -115,36 +114,18 @@ static void clock_build(void)
     lv_obj_set_style_bg_opa(s_clock, LV_OPA_COVER, 0);
     lv_obj_set_hidden(s_clock, true);
 
+    /* Big clock in the middle; status above, date below, both quiet. */
+    s_time = ui_label(s_clock, &dial_font_clock, lv_color_white(), "");
+    lv_obj_align(s_time, LV_ALIGN_CENTER, 0, 0);
     s_status = small(s_clock, &dial_font_20, DIAL_COLOR_MUTED);
     lv_obj_align(s_status, LV_ALIGN_CENTER, 0, -92);
-    s_time = ui_label(s_clock, &dial_font_56, lv_color_white(), "");
-    lv_obj_align(s_time, LV_ALIGN_CENTER, 0, -22);
     s_date = small(s_clock, &dial_font_20, DIAL_COLOR_MUTED);
-    lv_obj_align(s_date, LV_ALIGN_CENTER, 0, 30);
-    for (int i = 0; i < HA_HOUSES; i++) {
-        s_alarm[i] = small(s_clock, &dial_font_16, DIAL_COLOR_MUTED);
-        lv_obj_set_width(s_alarm[i], 250);
-        lv_obj_align(s_alarm[i], LV_ALIGN_CENTER, 0, 76 + i * 24);
-    }
+    lv_obj_align(s_date, LV_ALIGN_CENTER, 0, 88);
 }
 
 static void set_if_changed(lv_obj_t *l, const char *t)
 {
     if (strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
-}
-
-static const char *alarm_word(const char *s)
-{
-    static const char *const map[][2] = {
-        {"disarmed", "desarmado"},       {"armed_away", "armado fora"},     {"armed_home", "armado casa"},
-        {"armed_night", "armado noite"}, {"armed_vacation", "armado férias"}, {"armed_custom_bypass", "armado"},
-        {"arming", "armando"},           {"pending", "aguardando"},         {"triggered", "DISPARADO"},
-        {"unavailable", "indisponível"},
-    };
-    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
-        if (!strcmp(s, map[i][0])) return map[i][1];
-    }
-    return s;
 }
 
 static void clock_update(void)
@@ -179,25 +160,6 @@ static void clock_update(void)
     else snprintf(b, sizeof(b), "%s   %s %d%%", n.connected ? LV_SYMBOL_WIFI : "", bat, s_batt);
     set_if_changed(s_status, b);
     lv_obj_set_style_text_color(s_status, !s_usb && s_batt <= 20 ? DIAL_COLOR_BAD : DIAL_COLOR_MUTED, 0);
-
-    /* The alarm of each house, if the panel lists one: the thing worth a glance. */
-    static ha_entity_t e[HA_MAX_ENT];
-    for (int h = 0; h < HA_HOUSES; h++) {
-        b[0] = 0;
-        bool alert = false;
-        if (ha_status(h, NULL, 0) == HA_ONLINE) {
-            int cnt = ha_entities(h, e, HA_MAX_ENT);
-            for (int i = 0; i < cnt; i++) {
-                if (strncmp(e[i].id, "alarm_control_panel.", 20) || !e[i].state[0]) continue;
-                snprintf(b, sizeof(b), "%s %s: %s", DIAL_SYM_SHIELD, h ? "São Paulo" : "Araruama",
-                         alarm_word(e[i].state));
-                alert = !strcmp(e[i].state, "triggered");
-                break;
-            }
-        }
-        set_if_changed(s_alarm[h], b);
-        lv_obj_set_style_text_color(s_alarm[h], alert ? DIAL_COLOR_BAD : DIAL_COLOR_MUTED, 0);
-    }
 }
 
 /* ------------------------------------------------------------ policy */

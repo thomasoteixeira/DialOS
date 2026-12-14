@@ -23,6 +23,7 @@ LV_FONT_DECLARE(dial_font_16);
 LV_FONT_DECLARE(dial_font_20);
 LV_FONT_DECLARE(dial_font_28);
 LV_FONT_DECLARE(dial_font_56); /* digits only */
+LV_FONT_DECLARE(dial_font_clock); /* 112 px: digits, ":" and "-" (always-on clock) */
 LV_FONT_DECLARE(dial_icons_64);
 
 #define DIAL_ICON_HOME "\xEF\x80\x95"      /* F015 */
