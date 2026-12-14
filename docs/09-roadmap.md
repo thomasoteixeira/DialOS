@@ -161,13 +161,15 @@ metas de saída em segundo plano, com os medidores no Dial, revistas só se houv
 - App ZProbe no DialOS: Ao vivo, Medir ponto, Interferência (espectro ao redor do círculo), Router,
   Fase; notas pela WebUI. Transportes ESP-NOW (DialCore → S3 como fallback) e USB.
 - Gravação/atualização do C6 pelo Dial via USB (nível 4).
+- **Survey multi-rádio (antigo Dual Survey) dentro do ZProbe:** em cada "Medir ponto" o Dial grava
+  juntos Zigbee (C6), Wi-Fi (S3 + monitor do canal no DialCore) e BLE (scan no DialCore), no mesmo CSV,
+  com mapa por cômodo. Não precisa do Cardputer; ele continua servindo para comparar as notas.
 - **Saída:** o mesmo ponto medido no Cardputer e no Dial dá a mesma nota (±5), teste A/B do ESP-NOW com
   perda total < 5%, e os CSVs abrem nas mesmas ferramentas.
 
 ## Fase 4: Rádios do DialCore e experiências
 
 - ESP-NOW / TH-NOW (canal independente do Wi-Fi do S3).
-- BLE scan → Dual Survey com o Cardputer (Wi-Fi no S3 + BLE no DialCore + correlação).
 - Universal Dial (o Dial como controle remoto de outros dispositivos via DialLink sobre ESP-NOW/TCP).
 - Gestão de energia: tela apagada, light sleep, wake pelo knob/toque.
 - Sem sons de interface: o Dial **não tem alto-falante**, só a saída de 3,5 mm. O feedback da UI é o háptico.
