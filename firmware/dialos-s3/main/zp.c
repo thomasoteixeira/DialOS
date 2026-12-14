@@ -92,6 +92,15 @@ static uint32_t s_session, s_point;
 static zp_point_t *s_pt;
 static int s_npt;
 
+/* SURVEY (energy 11..26 + Wi-Fi per channel) and SCAN (find the network) */
+typedef enum { OP_NONE, OP_SURVEY, OP_SURVEY_WIFI, OP_SCAN } op_t;
+static op_t s_op;
+static uint32_t s_op_t0, s_grace_until;
+static bool s_survey_req, s_scan_req;
+static bool s_ch_auto, s_pan_set, s_scanned;
+static int s_wn[27], s_wb[27]; /* Wi-Fi networks reaching each Zigbee channel */
+static bool s_wifi_have;
+
 /* point measurement */
 static char s_loc[32];
 static int s_beacons, s_eds;
@@ -233,6 +242,14 @@ static void link_tick(uint32_t now)
     switch (s_link) {
     case ZP_OK:
     case ZP_STAY1:
+        if (s_link == ZP_OK && s_enow_ch != s_work_ch) { /* Zigbee channel changed (SCAN) */
+            mon_stop();
+            s_mig_fails = 0;
+            s_link = ZP_HUNT;
+            s_en_t = s_hop_t = z->last_hb_ms - 1;
+            break;
+        }
+        if (now < s_grace_until) break; /* the probe was busy with SURVEY/SCAN */
         if (now - z->last_hb_ms > 6000) {
             /* lost right after the monitor came on: promiscuous x ESP-NOW conflict */
             if (s_mon_on && now - s_mon_t0 < 15000 && ++s_mon_conflicts >= 2) {
@@ -406,13 +423,20 @@ static void load_files(void)
     char p[64], l[160];
     uint16_t pan = 0x238b;
     int ch = 25;
+    s_ch_auto = true;
+    s_pan_set = false;
     path(p, sizeof(p), "config.txt");
     FILE *f = fopen(p, "r");
     while (f && fgets(l, sizeof(l), f)) {
         trim(l);
         if (l[0] == '#') continue;
-        if (!strncmp(l, "channel=", 8) && atoi(l + 8) >= 11 && atoi(l + 8) <= 26) ch = atoi(l + 8);
-        else if (!strncmp(l, "pan=", 4)) pan = (uint16_t)strtoul(l + 4, NULL, 16);
+        if (!strncmp(l, "channel=", 8) && atoi(l + 8) >= 11 && atoi(l + 8) <= 26) {
+            ch = atoi(l + 8);
+            s_ch_auto = false;
+        } else if (!strncmp(l, "pan=", 4)) {
+            pan = (uint16_t)strtoul(l + 4, NULL, 16);
+            s_pan_set = true;
+        }
     }
     if (f) fclose(f);
 
@@ -597,6 +621,100 @@ static void walk_tick(uint32_t now)
     }
 }
 
+/* ------------------------------------------------------------ SURVEY / SCAN */
+
+static void apply_channel(int ch)
+{
+    z->channel = ch;
+    z->wifi_ch = zp_wifi_ch_for_zigbee(ch);
+    s_work_ch = z->wifi_ch;
+    char c[12];
+    snprintf(c, sizeof(c), "CH %d", ch);
+    cmd(c);
+    /* link_tick sees the new work channel and moves the probe with WCH */
+}
+
+static void survey_save(void)
+{
+    char line[96];
+    for (int ch = 11; ch <= 26; ch++) {
+        snprintf(line, sizeof(line), "%u,%u,%d,%d,%d,%d,%d", (unsigned)s_session, (unsigned)now_ms(), ch,
+                 z->ed_avg[ch], z->ed[ch], s_wifi_have ? s_wn[ch] : -1, s_wifi_have ? s_wb[ch] : -127);
+        append("survey.csv", "session,ms,zb_ch,ed_avg,ed_max,wifi_aps,wifi_best", line);
+    }
+}
+
+/* Under s_mx. Returns true when the Wi-Fi part must run now (outside the lock). */
+static bool op_tick(uint32_t now)
+{
+    bool linked = s_link == ZP_OK || s_link == ZP_STAY1;
+    if (s_op == OP_NONE && linked && !z->walking) {
+        if (s_scan_req) {
+            s_scan_req = false;
+            zp_scan_clear(z);
+            cmd("SCAN");
+            s_op = OP_SCAN;
+            s_op_t0 = now;
+            notice("procurando a rede Zigbee...");
+        } else if (s_survey_req) {
+            s_survey_req = false;
+            zp_survey_clear(z);
+            cmd("SURVEY");
+            s_op = OP_SURVEY;
+            s_op_t0 = now;
+        }
+    }
+    switch (s_op) {
+    case OP_SURVEY: /* over ESP-NOW the command waits for the probe's window */
+        if (z->survey_have || now - s_op_t0 > 12000) {
+            if (!z->survey_have) notice("C6 não terminou a varredura");
+            s_op = OP_SURVEY_WIFI;
+            s_grace_until = now + 4000;
+            return true;
+        }
+        break;
+    case OP_SCAN:
+        if (z->scan_done || now - s_op_t0 > 16000) {
+            s_op = OP_NONE;
+            s_scanned = true;
+            s_grace_until = now + 4000;
+            int b = zp_scan_pick(z, s_pan_set);
+            char m[64];
+            if (b >= 0) {
+                z->pan = z->nets[b].pan;
+                apply_channel(z->nets[b].ch);
+                snprintf(m, sizeof(m), "rede: canal %d PAN %04x (%d beacons)", z->channel, z->pan, z->nets[b].n);
+            } else {
+                apply_channel(z->channel);
+                snprintf(m, sizeof(m), "rede não achada, usando canal %d", z->channel);
+            }
+            notice(m);
+        }
+        break;
+    default:
+        break;
+    }
+    return false;
+}
+
+/* Outside the lock: the S3 scans Wi-Fi (~2 s), then the survey is saved. */
+static void survey_wifi(void)
+{
+    int cnt[15], best[15];
+    bool ok = wifi_scan_channels(cnt, best) >= 0;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    s_wifi_have = ok;
+    for (int ch = 11; ch <= 26; ch++) {
+        if (ok) zp_wifi_overlap(cnt, best, ch, &s_wn[ch], &s_wb[ch]);
+        else s_wn[ch] = 0, s_wb[ch] = -127;
+    }
+    z->survey_have = true;
+    survey_save();
+    s_op = OP_NONE;
+    s_grace_until = now_ms() + 4000;
+    xSemaphoreGive(s_mx);
+}
+
 /* ------------------------------------------------------------ task */
 
 static void feed(uint32_t now)
@@ -631,7 +749,8 @@ static void task(void *arg)
         bool greeted = false;
         uint32_t last_ka = 0;
         s_link = ZP_NO_CORE;
-        bool paused = false;
+        bool paused = false, need_wifi = false;
+        s_op = OP_NONE;
         while (s_run) {
             uint32_t now = now_ms();
             /* An update owns DialCore (and its radio) until it is done. */
@@ -642,6 +761,7 @@ static void task(void *arg)
                     bool on = s_link != ZP_NO_CORE;
                     xSemaphoreTake(s_mx, portMAX_DELAY);
                     z->walking = false;
+                    s_op = OP_NONE;
                     s_link = ZP_NO_CORE;
                     s_mon_on = false;
                     notice("atualização em andamento: ZProbe em pausa");
@@ -707,7 +827,7 @@ static void task(void *arg)
                         zp_walk_wifi(z, s_wifi_pps, s_wifi_max);
                     }
                 }
-                link_tick(now);
+                if (s_op == OP_NONE) link_tick(now);
                 /* first contact: the Cardputer's setup() after findProbe() */
                 if (!greeted && hb_since(t_start)) {
                     greeted = true;
@@ -716,7 +836,10 @@ static void task(void *arg)
                     cmd(c);
                     cmd("ENOW WIN 2000 150");
                     cmd("APP");
+                    /* no channel= in config.txt: find the network (SCAN), once per session */
+                    if (s_ch_auto && !s_scanned) s_scan_req = true;
                 }
+                need_wifi = op_tick(now);
                 walk_tick(now);
                 if (now - last_ka > 3000) {
                     last_ka = now;
@@ -725,6 +848,10 @@ static void task(void *arg)
                 cmd_tick(now);
             }
             xSemaphoreGive(s_mx);
+            if (need_wifi) {
+                need_wifi = false;
+                survey_wifi();
+            }
             vTaskDelay(pdMS_TO_TICKS(20));
         }
         /* stop: radio off */
@@ -774,6 +901,10 @@ void zp_status(zp_status_t *o)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     uint32_t now = now_ms();
     o->link = s_link;
+    o->op = s_op == OP_SCAN || s_scan_req ? 2 : s_op != OP_NONE || s_survey_req ? 1 : 0;
+    o->pan = z->pan;
+    o->ch_auto = s_ch_auto;
+    o->scanned = s_scanned;
     o->enow_ch = s_enow_ch;
     o->work_ch = s_work_ch;
     o->zb_ch = z->channel;
@@ -844,7 +975,7 @@ bool zp_walk_begin(const char *loc)
 {
     if (!z) return false;
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    bool ok = !z->walking && (s_link == ZP_OK || s_link == ZP_STAY1);
+    bool ok = !z->walking && s_op == OP_NONE && (s_link == ZP_OK || s_link == ZP_STAY1);
     if (ok) {
         snprintf(s_loc, sizeof(s_loc), "%s", loc);
         s_beacons = s_eds = 0;
@@ -898,4 +1029,40 @@ void zp_beacon(void)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     cmd("BEACON");
     xSemaphoreGive(s_mx);
+}
+
+void zp_survey(void)
+{
+    if (!z) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (s_op == OP_NONE) s_survey_req = true;
+    xSemaphoreGive(s_mx);
+}
+
+void zp_scan(void)
+{
+    if (!z) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (s_op == OP_NONE) s_scan_req = true;
+    xSemaphoreGive(s_mx);
+}
+
+bool zp_survey_get(zp_survey_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    if (!z) return false;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    o->busy = s_op == OP_SURVEY || s_op == OP_SURVEY_WIFI || s_survey_req;
+    o->have = z->survey_have && s_op == OP_NONE;
+    o->wifi = s_wifi_have;
+    o->channel = z->channel;
+    for (int ch = 11; ch <= 26; ch++) {
+        o->ed[ch - 11] = z->ed[ch];
+        o->ed_avg[ch - 11] = z->ed_avg[ch];
+        o->wifi_n[ch - 11] = s_wifi_have ? s_wn[ch] : 0;
+        o->wifi_best[ch - 11] = s_wifi_have ? s_wb[ch] : -127;
+    }
+    o->cleanest = o->have ? zp_cleanest(z, s_wifi_have ? s_wn : NULL) : -1;
+    xSemaphoreGive(s_mx);
+    return o->have;
 }

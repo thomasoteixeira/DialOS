@@ -158,6 +158,12 @@ metas de saída em segundo plano, com os medidores no Dial, revistas só se houv
 **v0.12.0 (falta testar no hardware):** relay ESP-NOW + monitor Wi-Fi no DialCore, núcleo `zprobe`
 com testes de host, app ZProbe com Ao vivo, Medir ponto, Fase e Link (ver `06`). Próximos: Interferência,
 Router, SCAN automático do canal, BLE no survey e o barramento de eventos.
+**v0.13.0:** **Interferência**: o C6 mede a energia nos canais 11 a 26 (SURVEY) e o Dial varre o Wi-Fi
+(passivo) por canal; os 16 canais ficam ao redor do círculo (barra maior = mais energia, cor pelo pior
+caso), knob escolhe o canal, toque mede de novo, mostra o canal mais limpo. Grava `survey.csv` igual ao
+Cardputer. **Rede Zigbee**: sem `channel=` no `config.txt`, o Dial faz o SCAN (beacon request em 11–26)
+na primeira conexão e segue o canal da rede com o PAN do arquivo; o ESP-NOW migra junto. Tocar em
+Rede Zigbee procura de novo. Próximos: Router, BLE no survey, barramento de eventos.
 
 - No repositório zigbee-probe: extrair o núcleo portátil `core/` (parser `*XX`, `ZF2`, modelo, notas, CSV)
   do app do Cardputer, sem mudar o comportamento dele. Opcional: o `c6-probe` também aceita comandos pelo USB.

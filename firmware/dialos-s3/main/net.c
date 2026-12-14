@@ -1342,3 +1342,35 @@ void ota_confirm_if_healthy(void)
         esp_ota_mark_app_invalid_rollback_and_reboot();
     }
 }
+
+/* Survey: every network per channel (passive: the Dial does not transmit
+ * while it measures). Counts and best RSSI for channels 1..14. */
+int wifi_scan_channels(int cnt[15], int best[15])
+{
+    for (int i = 0; i < 15; i++) {
+        cnt[i] = 0;
+        best[i] = -127;
+    }
+    wifi_scan_config_t sc = {.show_hidden = true, .scan_type = WIFI_SCAN_TYPE_PASSIVE,
+                             .scan_time.passive = 150};
+    wifi_lock();
+    int n = -1;
+    if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
+        uint16_t k = 64;
+        wifi_ap_record_t *r = heap_caps_malloc(k * sizeof(*r), MALLOC_CAP_SPIRAM);
+        if (r && esp_wifi_scan_get_ap_records(&k, r) == ESP_OK) {
+            n = k;
+            for (int i = 0; i < k; i++) {
+                int c = r[i].primary;
+                if (c < 1 || c > 14) continue;
+                cnt[c]++;
+                if (r[i].rssi > best[c]) best[c] = r[i].rssi;
+            }
+        } else {
+            esp_wifi_clear_ap_list();
+        }
+        free(r);
+    }
+    wifi_unlock();
+    return n;
+}

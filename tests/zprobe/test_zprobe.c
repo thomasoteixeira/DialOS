@@ -121,6 +121,39 @@ int main(void)
     CHECK(feed("OK,APP sonda 0.7.1 slot router: vazio", 40000) == 'O');
     CHECK(!strncmp(z.c6_app, "sonda 0.7.1", 11));
 
+    /* SURVEY: energy per channel, cleanest channel */
+    zp_survey_clear(&z);
+    CHECK(feed("S,begin", 41000) == 'S' && z.survey_busy);
+    CHECK(feed("E,15,-97,-92", 41000) == 'E');
+    CHECK(feed("E,20,-90,-75", 41000) == 'E');
+    CHECK(feed("E,25,,", 41000) == 'E');
+    CHECK(feed("S,end", 41000) == 'S' && z.survey_have && !z.survey_busy);
+    CHECK(z.ed[15] == -92 && z.ed_avg[15] == -97 && z.ed[25] == -128);
+    CHECK(zp_cleanest(&z, NULL) == 15);
+
+    /* Wi-Fi overlap: Zigbee 15 (2425 MHz) touches Wi-Fi 2..6 (|f| <= 12 MHz) */
+    int cnt[15] = {0}, best[15];
+    for (int i = 0; i < 15; i++) best[i] = -127;
+    cnt[1] = 2, best[1] = -50; /* 2412: 13 MHz away, out */
+    cnt[3] = 1, best[3] = -70;
+    cnt[6] = 4, best[6] = -60;
+    int wn, wb;
+    zp_wifi_overlap(cnt, best, 15, &wn, &wb);
+    CHECK(wn == 5 && wb == -60);
+    zp_wifi_overlap(cnt, best, 26, &wn, &wb);
+    CHECK(wn == 0 && wb == -127);
+
+    /* SCAN: most beacons wins; with the PAN set, only that PAN */
+    zp_scan_clear(&z);
+    CHECK(feed("S,scan_begin", 42000) == 'S' && z.scan_busy);
+    CHECK(feed("P,15,1a2b,00124b0000000001,9,-60", 42000) == 'P');
+    CHECK(feed("P,25,238b,00124b0000000002,4,-70", 42000) == 'P');
+    CHECK(feed("P,20,238b,00124b0000000002,4,-55", 42000) == 'P');
+    CHECK(feed("S,scan_end", 42000) == 'S' && z.scan_done && !z.scan_busy);
+    CHECK(z.nnets == 3 && z.nets[0].pan == 0x1a2b && z.nets[0].n == 9);
+    CHECK(zp_scan_pick(&z, false) == 0);
+    CHECK(zp_scan_pick(&z, true) == 2); /* same beacons, stronger */
+
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;

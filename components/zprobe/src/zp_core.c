@@ -324,11 +324,25 @@ char zp_line(zp_core_t *z, char *line, uint32_t now)
         }
     } else if (t == 'O' && f[0][1] == 'K' && n >= 2) {
         if (!strncmp(f[1], "APP ", 4)) snprintf(z->c6_app, sizeof(z->c6_app), "%s", f[1] + 4);
+    } else if (t == 'P' && n >= 6) {
+        if (z->nnets < ZP_NETS) {
+            zp_net_t *p = &z->nets[z->nnets++];
+            p->ch = atoi(f[1]);
+            p->pan = (uint16_t)hex(f[2]);
+            p->ext = strtoull(f[3], NULL, 16);
+            p->n = atoi(f[4]);
+            p->rssi = atoi(f[5]);
+        }
     } else if (t == 'S' && n >= 2) {
         if (!strcmp(f[1], "begin")) z->survey_busy = true;
         else if (!strcmp(f[1], "end")) {
             z->survey_busy = false;
             z->survey_have = true;
+        } else if (!strcmp(f[1], "scan_begin")) {
+            z->scan_busy = true;
+        } else if (!strcmp(f[1], "scan_end")) {
+            z->scan_busy = false;
+            z->scan_done = true;
         }
     }
     return t;
@@ -520,4 +534,59 @@ void zp_detail_csv(const zp_core_t *z, uint32_t session, uint32_t point, const c
                  (unsigned)h->wn, (unsigned)h->wtx, (unsigned)h->wtxb, (unsigned)h->worg, zp_is_mmw(z, h) ? 1 : 0);
         emit(row, ctx);
     }
+}
+
+/* ------------------------------------------------------------ survey and scan */
+
+void zp_wifi_overlap(const int cnt[15], const int best[15], int zch, int *n, int *rssi)
+{
+    int fz = 2405 + 5 * (zch - 11);
+    *n = 0;
+    *rssi = -127;
+    for (int c = 1; c <= 13; c++) {
+        int fw = 2412 + 5 * (c - 1);
+        if (abs(fz - fw) <= 12) {
+            *n += cnt[c];
+            if (best[c] > *rssi) *rssi = best[c];
+        }
+    }
+}
+
+void zp_survey_clear(zp_core_t *z)
+{
+    for (int c = 0; c < 27; c++) z->ed[c] = z->ed_avg[c] = -128;
+    z->survey_busy = false;
+    z->survey_have = false;
+}
+
+void zp_scan_clear(zp_core_t *z)
+{
+    z->nnets = 0;
+    z->scan_busy = false;
+    z->scan_done = false;
+}
+
+int zp_scan_pick(const zp_core_t *z, bool pan_set)
+{
+    int best = -1;
+    for (int i = 0; i < z->nnets; i++) {
+        const zp_net_t *n = &z->nets[i];
+        if (pan_set && n->pan != z->pan) continue;
+        if (n->ch < 11 || n->ch > 26) continue;
+        if (best < 0 || n->n > z->nets[best].n || (n->n == z->nets[best].n && n->rssi > z->nets[best].rssi))
+            best = i;
+    }
+    return best;
+}
+
+int zp_cleanest(const zp_core_t *z, const int wifi_n[27])
+{
+    int best = -1;
+    for (int ch = 11; ch <= 26; ch++) {
+        if (z->ed[ch] == -128) continue;
+        if (best < 0 || z->ed[ch] < z->ed[best] ||
+            (z->ed[ch] == z->ed[best] && wifi_n && wifi_n[ch] < wifi_n[best]))
+            best = ch;
+    }
+    return best;
 }

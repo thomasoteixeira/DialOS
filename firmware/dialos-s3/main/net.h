@@ -32,5 +32,7 @@ void ota_confirm_if_healthy(void);
 /* Starts a download-and-install from `url` (NULL = the GitHub release). */
 esp_err_t ota_start_url(const char *url);
 void wifi_scan_run(void);
+/* Survey: networks per Wi-Fi channel 1..14 (passive). Returns how many, -1 = failed. */
+int wifi_scan_channels(int cnt[15], int best[15]);
 /* Open (true) or close the Wi-Fi setup network with its QR code and page. */
 void net_wifi_setup(bool open);

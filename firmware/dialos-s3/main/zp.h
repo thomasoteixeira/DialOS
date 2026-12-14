@@ -37,6 +37,9 @@ typedef struct {
     bool sd;            /* files on the microSD (else internal memory) */
     int n_points, n_reg;
     uint32_t session;
+    int op;             /* 0 idle, 1 survey, 2 scan */
+    uint16_t pan;
+    bool ch_auto, scanned; /* no channel= in config.txt; SCAN done */
     char msg[64];       /* last notice ("C6 sumiu, procurando...") */
     uint32_t msg_gen;
 } zp_status_t;
@@ -66,3 +69,16 @@ void zp_walk_cancel(void);
 bool zp_last_result(zp_result_t *r, char loc[32], zp_live_row_t talk[8]);
 void zp_set_phase(bool baseline);
 void zp_beacon(void); /* BEACON now (Ao vivo: everyone in range answers) */
+
+/* Interferência: energy on Zigbee 11..26 (C6 SURVEY) + Wi-Fi per channel (S3). */
+typedef struct {
+    bool busy, have, wifi;
+    int channel;                  /* the network's channel */
+    int ed[16], ed_avg[16];       /* dBm, -128 = no reading; index = channel - 11 */
+    int wifi_n[16], wifi_best[16];
+    int cleanest;                 /* channel, -1 = unknown */
+} zp_survey_t;
+
+void zp_survey(void);             /* start (ignored while one runs) */
+bool zp_survey_get(zp_survey_t *out);
+void zp_scan(void);               /* find the network again (SCAN) and follow it */

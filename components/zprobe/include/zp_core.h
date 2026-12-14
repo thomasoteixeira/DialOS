@@ -43,6 +43,15 @@ typedef struct {
     uint32_t wtx, wtxb, worg; /* walk: frames/bytes sent (MAC src), data originated (NWK src) */
 } zp_heard_t;
 
+/* A network found by SCAN (P line): beacons answered on one channel. */
+typedef struct {
+    int ch;
+    uint16_t pan;
+    uint64_t ext;
+    int n, rssi;
+} zp_net_t;
+#define ZP_NETS 16
+
 typedef struct {
     int score, heard_n, routers_heard, routers_ok, routers_good;
     int best, second, coord;
@@ -78,6 +87,9 @@ typedef struct {
     int ed_last_p50, ed_last_busy;
     int ed[27], ed_avg[27];
     bool survey_busy, survey_have;
+    zp_net_t nets[ZP_NETS];
+    int nnets;
+    bool scan_busy, scan_done;
     uint32_t lines, ck_bad;
 
     /* point measurement */
@@ -110,6 +122,18 @@ const char *zp_label(const zp_core_t *z, const zp_heard_t *h, char buf[24]);
 bool zp_is_mmw(const zp_core_t *z, const zp_heard_t *h);
 bool zp_is_routerish(const zp_core_t *z, const zp_heard_t *h);
 int zp_wifi_ch_for_zigbee(int zch);
+/* Wi-Fi networks that reach a Zigbee channel (20 MHz wide): counts and best
+ * RSSI per Wi-Fi channel 1..14 in, totals for zch out (wifiOverlap). */
+void zp_wifi_overlap(const int cnt[15], const int best[15], int zch, int *n, int *rssi);
+/* SURVEY and SCAN: clear the old answers before sending the command. */
+void zp_survey_clear(zp_core_t *z);
+void zp_scan_clear(zp_core_t *z);
+/* The network to follow after a SCAN (most beacons, then strongest); with
+ * pan_set only that PAN. -1 = none. */
+int zp_scan_pick(const zp_core_t *z, bool pan_set);
+/* "mais limpo": the channel with the lowest peak energy (fewer Wi-Fi as the
+ * tie break); -1 before a survey. */
+int zp_cleanest(const zp_core_t *z, const int wifi_n[27]);
 
 /* Live list: indexes of devices heard in the last 60 s, strongest first. */
 int zp_live(const zp_core_t *z, uint32_t now_ms, int *idx, int max, int *routers);
