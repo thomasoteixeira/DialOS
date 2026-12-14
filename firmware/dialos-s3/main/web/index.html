@@ -46,6 +46,13 @@ input{width:100%;padding:13px 14px;border-radius:12px;border:1px solid var(--lin
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(120px);background:#1d2330;border:1px solid var(--line);padding:14px 20px;border-radius:16px;transition:.3s;max-width:90vw}
 .toast.show{transform:translateX(-50%)}
 .okc{color:var(--ok)}.badc{color:var(--bad)}
+.houses{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.house{background:#0f131a;border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.house h3{margin:0;font-size:18px;display:flex;align-items:center;gap:10px}
+textarea{width:100%;min-height:84px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:#0b0e14;color:var(--fg);font:14px ui-monospace,Menlo,monospace;resize:vertical}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{font-size:12px;padding:4px 9px;border-radius:999px;background:#1d2330;color:var(--dim)}
+.chip.on{color:var(--fg);background:#24324a}
+label{font-size:13px;color:var(--dim)}
 </style>
 </head>
 <body>
@@ -85,6 +92,14 @@ input{width:100%;padding:13px 14px;border-radius:12px;border:1px solid var(--lin
       <h2>Diagnóstico de hardware</h2>
       <div class="tests" id="tests"></div>
       <div class="row"><a class="btn ghost" href="/api/report" download="dialos-report.txt" style="text-decoration:none">Baixar relatório</a></div>
+    </section>
+
+    <section class="card wide">
+      <h2>Home Assistant</h2>
+      <div class="houses" id="houses"></div>
+      <div class="sub" style="margin-top:12px">Use um token de longa duração de um usuário dedicado (não administrador): HA → Perfil → Segurança.
+      O token fica só no Dial: não vai para o GitHub, não fica no cartão e não volta para esta página.
+      Sem lista, o Dial mostra as entidades com o rótulo <b>dial</b> no HA.</div>
     </section>
 
     <section class="card">
@@ -184,6 +199,27 @@ $('#dcfile').onchange=e=>{const f=e.target.files[0];if(!f)return;
   x.upload.onprogress=ev=>{if(ev.lengthComputable)$('#dcp').textContent='enviando ao Dial '+Math.round(ev.loaded*100/ev.total)+'%'};
   x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch(_){}if(x.status===200&&d.ok){dcBusy=true}else toast('Recusado: '+esc(d.error||x.statusText))};
   x.send(f);e.target.value=''};
+let haLoaded=false;
+const haDot=s=>({online:'var(--ok)',connecting:'var(--warn)',wait_wifi:'var(--warn)',unconfigured:'var(--dim)'}[s]||'var(--bad)');
+async function haRefresh(){try{const hs=await j('/api/ha');
+  if(!haLoaded){haLoaded=true;$('#houses').innerHTML=hs.map(h=>`<div class="house" id="h${h.house}">
+    <h3><span class="dot" id="hd${h.house}"></span>${esc(h.name)}</h3>
+    <div class="sub" id="hm${h.house}"></div>
+    <label>Endereço</label><input id="hu${h.house}" placeholder="http://homeassistant.local:8123" autocapitalize="off" autocorrect="off" value="${esc(h.url)}">
+    <label>Token</label><input id="ht${h.house}" type="password" autocomplete="off" placeholder="${h.has_token?'salvo no Dial (deixe vazio para manter)':'cole o token de longa duração'}">
+    <label>Entidades (opcional, uma por linha)</label><textarea id="he${h.house}" autocapitalize="off" autocorrect="off" placeholder="vazio = rótulo dial no HA&#10;light.sala&#10;climate.quarto">${esc(h.entities)}</textarea>
+    <div class="chips" id="hc${h.house}"></div>
+    <div class="row" style="margin-top:4px"><button data-s="${h.house}">Salvar</button><button class="ghost" data-c="${h.house}">Esquecer</button></div></div>`).join('');
+    document.querySelectorAll('[data-s]').forEach(b=>b.onclick=async()=>{const i=+b.dataset.s;
+      try{await j('/api/ha',{method:'POST',body:JSON.stringify({house:i,url:$('#hu'+i).value.trim(),token:$('#ht'+i).value.trim(),entities:$('#he'+i).value})});
+        $('#ht'+i).value='';$('#ht'+i).placeholder='salvo no Dial (deixe vazio para manter)';toast('Salvo. Conectando…');haRefresh()}catch(e){toast(esc(e.message))}});
+    document.querySelectorAll('[data-c]').forEach(b=>b.onclick=async()=>{const i=+b.dataset.c;if(!confirm('Apagar endereço e token desta casa do Dial?'))return;
+      await j('/api/ha/clear',{method:'POST',body:JSON.stringify({house:i})}).catch(()=>{});$('#hu'+i).value='';$('#he'+i).value='';$('#ht'+i).placeholder='cole o token de longa duração';haRefresh()});
+  }
+  hs.forEach(h=>{$('#hd'+h.house).style.background=haDot(h.status);$('#hm'+h.house).textContent=h.message+(h.count?` · ${h.count} entidades`:'');
+    $('#hc'+h.house).innerHTML=h.items.map(e=>`<span class="chip ${['on','open','playing','heat','cool'].includes(e.state)?'on':''}" title="${esc(e.id)}">${esc(e.name)}: ${esc(e.state||'…')}</span>`).join('')});
+}catch(e){}}
+haRefresh();setInterval(haRefresh,3000);
 refresh();setInterval(refresh,2000);dcRefresh();setInterval(()=>dcRefresh(),1000);
 </script>
 </body>

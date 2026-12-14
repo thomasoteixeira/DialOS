@@ -28,10 +28,6 @@ static void soon_open(lv_obj_t *scr, const dial_app_t *a, const soon_t *s)
                            .open = id##_open};                                         \
     static void id##_open(lv_obj_t *scr) { soon_open(scr, &id, &id##_soon); }
 
-SOON_APP(app_casa_araruama, "Casa Araruama", "Home Assistant", DIAL_ICON_HOME, 0xF59E0B,
-         "Em breve - Fase 2", "Luzes, clima, cenas e alarme com confirmação.")
-SOON_APP(app_casa_sp, "Casa São Paulo", "Home Assistant", DIAL_ICON_HOME, 0x14B8A6,
-         "Em breve - Fase 2", "Mesmo motor HA, outra casa e outro token.")
 SOON_APP(app_zprobe, "ZProbe", "Zigbee sniffer", DIAL_ICON_PROBE, 0x8B5CF6,
          "Em breve - Fase 3", "O ZigProbe do Cardputer, no Dial, via ESP-NOW.")
 SOON_APP(app_survey, "Dual Survey", "com o Cardputer", DIAL_ICON_CHART, 0xEC4899,

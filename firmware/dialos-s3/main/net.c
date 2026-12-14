@@ -20,6 +20,10 @@
  *    GET  /api/dialcore     DialCore link state + its OTA progress
  *    POST /api/dialcore/ota      raw DialCore .bin upload (relayed over DialLink)
  *    POST /api/dialcore/ota/url  {"url": "..."} or {} for the latest release
+ *    GET  /api/ha           both houses: url, entity list, token set?, status
+ *    POST /api/ha           {"house":0,"url":"..","token":"..","entities":".."}
+ *                           (token omitted or "" keeps the saved one; never sent back)
+ *    POST /api/ha/clear     {"house":0} forget that house
  *    POST /api/reboot
  *
  *  Safety: an uploaded image must be an ESP32-S3 app whose project name starts
@@ -28,10 +32,12 @@
  *  server up, network reachable), otherwise it rolls back.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
 #include "dcota.h"
+#include "ha.h"
 #include "link.h"
 #include "dial_bsp.h"
 #include "dial_ui.h"
@@ -153,16 +159,23 @@ static esp_err_t send_json(httpd_req_t *req, cJSON *root)
 
 static cJSON *read_json_body(httpd_req_t *req)
 {
-    if (req->content_len <= 0 || req->content_len > 1024) return NULL;
-    char buf[1025];
+    if (req->content_len <= 0 || req->content_len > 4096) return NULL;
+    char *buf = malloc(req->content_len + 1);
+    if (!buf) return NULL;
     int got = 0;
     while (got < req->content_len) {
         int r = httpd_req_recv(req, buf + got, req->content_len - got);
-        if (r <= 0) return NULL;
+        if (r <= 0) {
+            free(buf);
+            return NULL;
+        }
         got += r;
     }
     buf[got] = 0;
-    return cJSON_Parse(buf);
+    cJSON *j = cJSON_Parse(buf);
+    memset(buf, 0, got); /* may hold a token */
+    free(buf);
+    return j;
 }
 
 static esp_err_t h_index(httpd_req_t *req)
@@ -541,6 +554,75 @@ static esp_err_t h_wifi(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
+/* ------------------------------------------------------------ Home Assistant */
+
+static esp_err_t h_ha_get(httpd_req_t *req)
+{
+    static const char *const conn[] = {"unconfigured", "wait_wifi", "connecting", "online", "auth_failed", "offline"};
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < HA_HOUSES; i++) {
+        char url[128], msg[64];
+        char *ents = malloc(1024);
+        bool tok;
+        ha_config_get(i, url, sizeof(url), ents, ents ? 1024 : 0, &tok);
+        ha_conn_t c = ha_status(i, msg, sizeof(msg));
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "house", i);
+        cJSON_AddStringToObject(o, "name", ha_house_name(i));
+        cJSON_AddStringToObject(o, "url", url);
+        cJSON_AddStringToObject(o, "entities", ents ? ents : "");
+        cJSON_AddBoolToObject(o, "has_token", tok);
+        cJSON_AddStringToObject(o, "status", conn[c]);
+        cJSON_AddStringToObject(o, "message", msg);
+        static ha_entity_t e[HA_MAX_ENT]; /* httpd task only */
+        int n = ha_entities(i, e, HA_MAX_ENT);
+        cJSON_AddNumberToObject(o, "count", n);
+        cJSON *list = cJSON_AddArrayToObject(o, "items");
+        for (int k = 0; k < n; k++) {
+            cJSON *it = cJSON_CreateObject();
+            cJSON_AddStringToObject(it, "id", e[k].id);
+            cJSON_AddStringToObject(it, "name", e[k].name);
+            cJSON_AddStringToObject(it, "state", e[k].state);
+            cJSON_AddItemToArray(list, it);
+        }
+        cJSON_AddItemToArray(arr, o);
+        free(ents);
+    }
+    return send_json(req, arr);
+}
+
+static esp_err_t h_ha_set(httpd_req_t *req)
+{
+    cJSON *j = read_json_body(req);
+    const cJSON *h = j ? cJSON_GetObjectItem(j, "house") : NULL;
+    const cJSON *u = j ? cJSON_GetObjectItem(j, "url") : NULL;
+    const cJSON *t = j ? cJSON_GetObjectItem(j, "token") : NULL;
+    const cJSON *e = j ? cJSON_GetObjectItem(j, "entities") : NULL;
+    esp_err_t r = ESP_ERR_INVALID_ARG;
+    if (cJSON_IsNumber(h) && cJSON_IsString(u) && u->valuestring[0]) {
+        r = ha_config_set(h->valueint, u->valuestring, cJSON_IsString(t) ? t->valuestring : NULL,
+                          cJSON_IsString(e) ? e->valuestring : NULL);
+    }
+    if (cJSON_IsString(t)) memset(t->valuestring, 0, strlen(t->valuestring));
+    cJSON_Delete(j);
+    if (r != ESP_OK) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, r == ESP_ERR_INVALID_SIZE ? "{\"ok\":false,\"error\":\"texto longo demais\"}"
+                                                                 : "{\"ok\":false,\"error\":\"endereço ou token inválido\"}");
+    }
+    report_line("ha: house %d saved", cJSON_IsNumber(h) ? h->valueint : -1);
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_ha_clear(httpd_req_t *req)
+{
+    cJSON *j = read_json_body(req);
+    const cJSON *h = j ? cJSON_GetObjectItem(j, "house") : NULL;
+    esp_err_t r = cJSON_IsNumber(h) ? ha_config_clear(h->valueint) : ESP_ERR_INVALID_ARG;
+    cJSON_Delete(j);
+    return httpd_resp_sendstr(req, r == ESP_OK ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
 static void http_start(void)
 {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
@@ -565,6 +647,9 @@ static void http_start(void)
         {.uri = "/api/dialcore", .method = HTTP_GET, .handler = h_dc_info},
         {.uri = "/api/dialcore/ota", .method = HTTP_POST, .handler = h_dc_upload},
         {.uri = "/api/dialcore/ota/url", .method = HTTP_POST, .handler = h_dc_url},
+        {.uri = "/api/ha", .method = HTTP_GET, .handler = h_ha_get},
+        {.uri = "/api/ha", .method = HTTP_POST, .handler = h_ha_set},
+        {.uri = "/api/ha/clear", .method = HTTP_POST, .handler = h_ha_clear},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(s_http, &uris[i]);

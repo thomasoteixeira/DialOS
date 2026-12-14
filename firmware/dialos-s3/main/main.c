@@ -10,6 +10,7 @@
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "dcota.h"
+#include "ha.h"
 #include "link.h"
 #include "net.h"
 #include "nvs_flash.h"
@@ -44,4 +45,5 @@ void app_main(void)
     link_start();
     net_start();
     dcota_autosync_start(); /* DialCore follows the DialOS version by itself */
+    ha_start();             /* Home Assistant: both houses, connect once Wi-Fi is up */
 }

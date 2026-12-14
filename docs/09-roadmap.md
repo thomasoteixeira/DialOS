@@ -81,6 +81,16 @@ Ajustes com histórico curto. Validar em bancada quando a bateria for instalada.
 
 ## Fase 2: Home Assistant (HA Araruama + HA São Paulo)
 
+**v0.5.0 (primeira entrega):** motor HA (`ha.c`): uma conexão WebSocket por casa, sempre aberta,
+reconexão a cada 5 s, `subscribe_entities` só das entidades escolhidas, cache aplicado pelos diffs
+(`a`/`c`/`r`), chamadas de serviço por fila (a UI nunca espera a rede). Contas no NVS `ha`,
+configuradas no cartão Home Assistant de dialos.local; o token nunca volta para a página, nem vai para o
+SD ou para a release. Entidades: lista na página ou, sem lista, as que têm o rótulo **dial** no HA
+(`label_entities('dial')`, editável pelo próprio HA no iPad). Apps Casa Araruama / Casa São Paulo:
+knob move o foco, toque liga/desliga ou executa, toque longo abre o anel (brilho, posição, velocidade,
+temperatura, volume; enviado 400 ms depois de parar o knob). Alarme, fechaduras e portões/garagem
+aparecem mas só operam com o fluxo de confirmação + PIN (próxima entrega). Padrão da tela passou a Auto.
+
 - Engine HA: WebSocket por servidor, `subscribe_entities` filtrado, reconexão com backoff, cache de estado.
 - Runtime declarativo v0 (`04`) + JSON Schema + validação/assinatura no CI.
 - Ações seguras com PIN no knob.

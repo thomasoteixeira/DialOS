@@ -13,7 +13,7 @@ static int s_trial_left, s_trial_prev;
 int screen_mode(void)
 {
     if (s_mode < 0) {
-        uint8_t m = settings_get_u8("lcd", SCREEN_40);
+        uint8_t m = settings_get_u8("lcd", SCREEN_AUTO);
         s_mode = (m == SCREEN_AUTO || m == SCREEN_80) ? m : SCREEN_40;
     }
     return s_mode;

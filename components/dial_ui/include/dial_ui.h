@@ -40,6 +40,15 @@ LV_FONT_DECLARE(dial_icons_64);
 #define DIAL_ICON_OK "\xEF\x80\x8C"        /* F00C */
 #define DIAL_ICON_WARN "\xEF\x81\xB1"      /* F071 */
 
+/* Small glyphs in dial_font_20 (besides the LV_SYMBOL_* set). */
+#define DIAL_SYM_BULB "\xEF\x83\xAB"   /* F0EB lightbulb */
+#define DIAL_SYM_THERMO "\xEF\x8B\x89" /* F2C9 thermometer */
+#define DIAL_SYM_LOCK "\xEF\x80\xA3"   /* F023 lock */
+#define DIAL_SYM_SHIELD "\xEF\x8F\xAD" /* F3ED shield */
+#define DIAL_SYM_PLUG "\xEF\x87\xA6"   /* F1E6 plug */
+#define DIAL_SYM_DOOR "\xEF\x94\xAB"   /* F52B door open */
+#define DIAL_SYM_MAGIC "\xEF\x83\x90"  /* F0D0 magic (scene) */
+
 /* Palette (dark, high contrast for a small round screen). */
 #define DIAL_COLOR_BG lv_color_hex(0x07090D)
 #define DIAL_COLOR_SURFACE lv_color_hex(0x161B24)
