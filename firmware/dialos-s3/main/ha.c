@@ -271,6 +271,8 @@ static void apply_attrs(ha_entity_t *e, const cJSON *a)
     if (cJSON_IsString(v = cJSON_GetObjectItem(a, "friendly_name"))) snprintf(e->name, sizeof(e->name), "%s", v->valuestring);
     if (cJSON_IsString(v = cJSON_GetObjectItem(a, "unit_of_measurement"))) snprintf(e->unit, sizeof(e->unit), "%s", v->valuestring);
     if (cJSON_IsString(v = cJSON_GetObjectItem(a, "device_class"))) snprintf(e->dclass, sizeof(e->dclass), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItem(a, "code_format"))) e->needs_code = cJSON_IsString(v);
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(a, "supported_features"))) e->features = (uint32_t)v->valuedouble;
     char d[24];
     domain_of(e->id, d, sizeof(d));
     float f;
@@ -300,6 +302,8 @@ static void remove_attrs(ha_entity_t *e, const cJSON *list)
             e->has_n1 = false;
         } else if (!strcmp(s, "temperature")) {
             e->has_n2 = false;
+        } else if (!strcmp(s, "code_format")) {
+            e->needs_code = false;
         }
     }
 }
@@ -308,7 +312,8 @@ static void apply_full(ha_entity_t *e, const cJSON *o)
 {
     const cJSON *s = cJSON_GetObjectItem(o, "s");
     if (cJSON_IsString(s)) snprintf(e->state, sizeof(e->state), "%s", s->valuestring);
-    e->has_n1 = e->has_n2 = false;
+    e->has_n1 = e->has_n2 = e->needs_code = false;
+    e->features = 0;
     e->unit[0] = e->dclass[0] = 0;
     apply_attrs(e, cJSON_GetObjectItem(o, "a"));
 }

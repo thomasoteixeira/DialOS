@@ -9,8 +9,9 @@
  *               fan speed, target temperature, volume (knob changes it,
  *               sent 400 ms after the knob stops)
  *
- * Alarm, locks and gates/garage doors are shown but not operated yet: they
- * need the confirmation + PIN flow (docs/04 §5).
+ * Alarm, locks and gates/garage doors open a sheet of actions: arming,
+ * locking and closing are one deliberate tap there; disarming, unlocking and
+ * opening also take the Dial PIN, entered with the knob (docs/04 §5).
  */
 #include <math.h>
 #include <stdio.h>
@@ -18,6 +19,7 @@
 
 #include "esp_timer.h"
 #include "ha.h"
+#include "pin.h"
 #include "ui.h"
 
 typedef struct {
@@ -300,6 +302,227 @@ static void editor_open(int i)
     editor_show();
 }
 
+/* ------------------------------------------------------------ secure actions */
+
+/* Alarm, locks and gates: a sheet with the possible actions; disarm, unlock
+ * and open take the Dial PIN (and send it as `code` when HA asks for one). */
+
+typedef struct {
+    const char *label;
+    const char *service;
+    bool pin;
+} sec_action_t;
+
+static lv_obj_t *s_sec_box, *s_pin_box, *s_pin_dots, *s_pin_digit, *s_pin_arc, *s_pin_title;
+static sec_action_t s_sec_act[4];
+static int s_sec_n;
+static const sec_action_t *s_sec_pending;
+static char s_sec_entity[64], s_sec_domain[24];
+static bool s_sec_code;
+static char s_pin_buf[8];
+static int s_pin_len, s_pin_cur;
+
+static lv_obj_t *overlay(void)
+{
+    lv_obj_t *scr = lv_obj_get_screen(s_list);
+    lv_obj_t *b = lv_obj_create(scr);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, DIAL_LCD_W, DIAL_LCD_H);
+    lv_obj_set_style_bg_color(b, DIAL_COLOR_BG, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(b, false);
+    lv_obj_set_clickable(b, true);
+    lv_obj_move_to_index(b, (int32_t)lv_obj_get_child_count(scr) - 2); /* under the back button */
+    return b;
+}
+
+static void sec_close(void)
+{
+    if (s_pin_box) lv_obj_delete(s_pin_box);
+    if (s_sec_box) lv_obj_delete(s_sec_box);
+    s_pin_box = s_sec_box = NULL;
+    memset(s_pin_buf, 0, sizeof(s_pin_buf));
+}
+
+static void sec_run(const sec_action_t *a, const char *pin)
+{
+    char data[40] = "";
+    if (pin && s_sec_code) snprintf(data, sizeof(data), "{\"code\":\"%s\"}", pin);
+    if (ha_call(s_house, s_sec_domain, a->service, s_sec_entity, data) == ESP_OK) {
+        dial_haptic_play(DIAL_HAPTIC_SOFT);
+        ui_toast(a->label);
+    } else {
+        ui_toast("Fila cheia, tente de novo");
+    }
+    sec_close();
+}
+
+static void pin_show(void)
+{
+    char dots[32] = "";
+    int total = pin_length();
+    for (int i = 0; i < total; i++) strcat(dots, i < s_pin_len ? "\xE2\x80\xA2 " : "\xE2\x80\x93 "); /* • – */
+    lv_label_set_text(s_pin_dots, dots);
+    char d[4];
+    snprintf(d, sizeof(d), "%d", s_pin_cur);
+    lv_label_set_text(s_pin_digit, d);
+    lv_arc_set_value(s_pin_arc, s_pin_cur);
+}
+
+static void pin_digit_cb(lv_event_t *e)
+{
+    if (s_pin_len >= (int)sizeof(s_pin_buf) - 1) return;
+    s_pin_buf[s_pin_len++] = (char)('0' + s_pin_cur);
+    s_pin_buf[s_pin_len] = 0;
+    dial_haptic_play(DIAL_HAPTIC_CLICK);
+    if (s_pin_len < pin_length()) {
+        pin_show();
+        return;
+    }
+    pin_result_t r = pin_check(s_pin_buf);
+    if (r == PIN_OK) {
+        char pin[8];
+        memcpy(pin, s_pin_buf, sizeof(pin));
+        sec_run(s_sec_pending, pin);
+        memset(pin, 0, sizeof(pin));
+        return;
+    }
+    dial_haptic_play(DIAL_HAPTIC_BUZZ);
+    memset(s_pin_buf, 0, sizeof(s_pin_buf));
+    s_pin_len = 0;
+    if (r == PIN_LOCKED) {
+        char m[48];
+        snprintf(m, sizeof(m), "Bloqueado por %d min", (pin_locked_seconds() + 59) / 60);
+        ui_toast(m);
+        sec_close();
+        return;
+    }
+    ui_toast("PIN errado");
+    pin_show();
+}
+
+static void pin_open(const sec_action_t *a)
+{
+    if (!pin_is_set()) {
+        ui_toast("Defina um PIN em dialos.local");
+        return;
+    }
+    int lock = pin_locked_seconds();
+    if (lock) {
+        char m[48];
+        snprintf(m, sizeof(m), "Bloqueado por %d min", (lock + 59) / 60);
+        ui_toast(m);
+        return;
+    }
+    s_sec_pending = a;
+    s_pin_len = 0;
+    s_pin_cur = 0;
+    memset(s_pin_buf, 0, sizeof(s_pin_buf));
+    s_pin_box = overlay();
+
+    s_pin_arc = lv_arc_create(s_pin_box);
+    lv_obj_set_size(s_pin_arc, 330, 330);
+    lv_obj_center(s_pin_arc);
+    lv_arc_set_rotation(s_pin_arc, 270);
+    lv_arc_set_bg_angles(s_pin_arc, 32, 328);
+    lv_arc_set_range(s_pin_arc, 0, 9);
+    lv_obj_set_clickable(s_pin_arc, false);
+    lv_obj_remove_style(s_pin_arc, NULL, LV_PART_KNOB);
+    lv_obj_set_style_arc_width(s_pin_arc, 10, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_pin_arc, 10, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_pin_arc, DIAL_COLOR_SURFACE, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(s_pin_arc, DIAL_COLOR_BAD, LV_PART_INDICATOR);
+
+    s_pin_title = ui_label(s_pin_box, &dial_font_20, DIAL_COLOR_TEXT, a->label);
+    lv_obj_align(s_pin_title, LV_ALIGN_CENTER, 0, -96);
+    s_pin_dots = ui_label(s_pin_box, &dial_font_20, DIAL_COLOR_MUTED, "");
+    lv_obj_align(s_pin_dots, LV_ALIGN_CENTER, 0, -62);
+
+    /* the digit is the button: turn to choose, tap to enter */
+    lv_obj_t *b = lv_button_create(s_pin_box);
+    lv_obj_set_size(b, 120, 120);
+    lv_obj_align(b, LV_ALIGN_CENTER, 0, 14);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(b, DIAL_COLOR_SURFACE, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_add_event_cb(b, pin_digit_cb, LV_EVENT_CLICKED, NULL);
+    s_pin_digit = ui_label(b, &dial_font_56, DIAL_COLOR_TEXT, "0");
+    lv_obj_center(s_pin_digit);
+    lv_obj_t *hint = ui_label(s_pin_box, &dial_font_16, DIAL_COLOR_MUTED, "gire e toque no número");
+    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 102);
+    pin_show();
+}
+
+static void sec_action_cb(lv_event_t *e)
+{
+    const sec_action_t *a = lv_event_get_user_data(e);
+    if (a->pin || s_sec_code) pin_open(a);
+    else sec_run(a, NULL);
+}
+
+static void sec_add(const char *label, const char *service, bool pin)
+{
+    if (s_sec_n < 4) s_sec_act[s_sec_n++] = (sec_action_t){label, service, pin};
+}
+
+static void sec_open(int i)
+{
+    const ha_entity_t *e = &s_ent[i];
+    char d[24];
+    domain_of(e->id, d, sizeof(d));
+    s_sec_n = 0;
+    s_sec_code = e->needs_code;
+    snprintf(s_sec_entity, sizeof(s_sec_entity), "%s", e->id);
+    snprintf(s_sec_domain, sizeof(s_sec_domain), "%s", d);
+    const char *st = e->state;
+    if (is(d, "alarm_control_panel")) {
+        if (is(st, "disarmed")) {
+            uint32_t f = e->features ? e->features : 3;
+            if (f & 1) sec_add("Armar em casa", "alarm_arm_home", false);
+            if (f & 2) sec_add("Armar fora", "alarm_arm_away", false);
+            if (f & 4) sec_add("Armar noite", "alarm_arm_night", false);
+        } else {
+            sec_add("Desarmar", "alarm_disarm", true);
+        }
+    } else if (is(d, "lock")) {
+        if (is(st, "locked") || is(st, "locking")) {
+            sec_add("Destrancar", "unlock", true);
+            if (e->features & 1) sec_add("Abrir a porta", "open", true);
+        } else {
+            sec_add("Trancar", "lock", false);
+        }
+    } else {
+        if (is(st, "opening") || is(st, "closing")) sec_add("Parar", "stop_cover", false);
+        if (!is(st, "open")) sec_add("Abrir", "open_cover", true);
+        if (!is(st, "closed")) sec_add("Fechar", "close_cover", false);
+    }
+    if (!s_sec_n) return;
+
+    s_sec_box = overlay();
+    lv_obj_t *col = lv_obj_create(s_sec_box);
+    lv_obj_remove_style_all(col);
+    lv_obj_set_size(col, 260, 280);
+    lv_obj_align(col, LV_ALIGN_CENTER, 0, 24);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(col, 10, 0);
+    lv_obj_t *ic = ui_label(col, &dial_font_20, lv_color_hex(s_color), icon_for(e, d));
+    (void)ic;
+    lv_obj_t *nm = ui_label(col, &dial_font_20, DIAL_COLOR_TEXT, e->name);
+    lv_obj_set_width(nm, 240);
+    lv_label_set_long_mode(nm, LV_LABEL_LONG_MODE_DOTS);
+    char v[40];
+    fmt_value(e, d, v, sizeof(v));
+    ui_label(col, &dial_font_16, DIAL_COLOR_MUTED, v);
+    for (int k = 0; k < s_sec_n; k++) {
+        char t[48];
+        snprintf(t, sizeof(t), "%s%s", s_sec_act[k].pin || s_sec_code ? DIAL_SYM_LOCK "  " : "", s_sec_act[k].label);
+        lv_obj_t *b = ui_button(col, t, s_sec_act[k].pin ? lv_color_hex(0x7F1D1D) : DIAL_COLOR_SURFACE, NULL);
+        lv_obj_set_width(b, 220);
+        lv_obj_add_event_cb(b, sec_action_cb, LV_EVENT_CLICKED, &s_sec_act[k]);
+    }
+}
+
 /* ------------------------------------------------------------ rows */
 
 static void focus_row(int i, bool scroll)
@@ -327,8 +550,8 @@ static void act(int i)
         return;
     }
     if (is_secure(e, d)) {
-        dial_haptic_play(DIAL_HAPTIC_BUZZ);
-        ui_toast("Exige confirmação com PIN: em breve");
+        dial_haptic_play(DIAL_HAPTIC_CLICK);
+        sec_open(i);
         return;
     }
     const char *svc = NULL;
@@ -478,6 +701,13 @@ static void timer_cb(lv_timer_t *t)
 
 static void on_knob(int steps)
 {
+    if (s_pin_box) {
+        s_pin_cur = ((s_pin_cur + steps) % 10 + 10) % 10;
+        dial_haptic_play(DIAL_HAPTIC_TICK);
+        pin_show();
+        return;
+    }
+    if (s_sec_box) return;
     if (s_ed_box) {
         editor_set(s_ed_v + steps * s_ed_kind->step);
         return;
@@ -494,6 +724,21 @@ static void on_knob(int steps)
 
 static bool on_back(void)
 {
+    if (s_pin_box) {
+        if (s_pin_len) {
+            s_pin_buf[--s_pin_len] = 0; /* back = erase a digit */
+            pin_show();
+        } else {
+            lv_obj_delete(s_pin_box);
+            s_pin_box = NULL;
+            if (!s_sec_box) sec_close();
+        }
+        return true;
+    }
+    if (s_sec_box) {
+        sec_close();
+        return true;
+    }
     if (!s_ed_box) return false;
     editor_close();
     return true;
@@ -501,6 +746,7 @@ static bool on_back(void)
 
 static void on_close(void)
 {
+    sec_close();
     editor_close();
     if (s_timer) lv_timer_delete(s_timer);
     s_timer = NULL;
@@ -515,6 +761,7 @@ static void open_house(lv_obj_t *scr, int house, uint32_t color)
     s_ed_box = NULL;
     s_ed_kind = NULL;
     s_ed_dirty_us = 0;
+    s_sec_box = s_pin_box = NULL;
     memset(s_ent, 0, sizeof(s_ent));
 
     s_list = lv_obj_create(scr);

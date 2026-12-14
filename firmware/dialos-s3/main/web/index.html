@@ -103,6 +103,15 @@ label{font-size:13px;color:var(--dim)}
     </section>
 
     <section class="card">
+      <h2>PIN do Dial</h2>
+      <div class="sub" id="pinst">—</div>
+      <div class="sub" style="margin:8px 0">Pedido no Dial para desarmar o alarme, destrancar e abrir portões. Se o alarme do HA pede código, use o mesmo número: o Dial envia o PIN como código. 3 erros seguidos bloqueiam por 5 min.</div>
+      <input id="pinold" type="password" inputmode="numeric" placeholder="PIN atual" autocomplete="off">
+      <input id="pinnew" type="password" inputmode="numeric" placeholder="PIN novo (4 a 6 dígitos)" autocomplete="off" style="margin-top:8px">
+      <div class="row"><button id="pinsave">Salvar PIN</button></div>
+    </section>
+
+    <section class="card">
       <h2>Wi-Fi</h2>
       <div class="kv" id="net"></div>
       <div class="nets" id="nets"></div>
@@ -220,6 +229,12 @@ async function haRefresh(){try{const hs=await j('/api/ha');
     $('#hc'+h.house).innerHTML=h.items.map(e=>`<span class="chip ${['on','open','playing','heat','cool'].includes(e.state)?'on':''}" title="${esc(e.id)}">${esc(e.name)}: ${esc(e.state||'…')}</span>`).join('')});
 }catch(e){}}
 haRefresh();setInterval(haRefresh,3000);
+async function pinRefresh(){try{const p=await j('/api/pin');
+  $('#pinst').innerHTML=p.locked_s?`<span class="badc">bloqueado por ${Math.ceil(p.locked_s/60)} min</span>`:p.set?`<span class="okc">definido</span> · ${p.length} dígitos`:'<span class="badc">não definido</span>: ações seguras ficam travadas';
+  $('#pinold').style.display=p.set?'':'none'}catch(e){}}
+$('#pinsave').onclick=async()=>{try{await j('/api/pin',{method:'POST',body:JSON.stringify({old:$('#pinold').value,pin:$('#pinnew').value})});
+  $('#pinold').value=$('#pinnew').value='';toast('PIN salvo.');pinRefresh()}catch(e){toast(esc(e.message))}};
+pinRefresh();
 refresh();setInterval(refresh,2000);dcRefresh();setInterval(()=>dcRefresh(),1000);
 </script>
 </body>

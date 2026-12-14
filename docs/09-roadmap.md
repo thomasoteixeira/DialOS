@@ -74,7 +74,7 @@ dissolve (220 ms) na tela de baixo, já no brilho normal; soltando antes, volta 
 escurecida (ainda em uso) qualquer entrada acorda. Nada do gesto chega ao app.
 **v0.6.3:** háptico no desbloqueio: oito "dentes" no caminho, cada vez mais firmes (tick 60 % → 80 % →
 100 %), clique duplo ao abrir e um toque suave quando desiste e volta a travar.
-**Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: decisão do dono),
+**Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: o dono decidiu adiar, dez/2026),
 event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
 **Bateria (gestão completa, junto com a Fase 1; hoje o Dial está sem bateria):** curva tensão → %
 calibrada para LiPo (com filtro e compensação da queda sob carga), estado carregando / cheia / na
@@ -104,6 +104,13 @@ SD ou para a release. Entidades: lista na página ou, sem lista, as que têm o r
 knob move o foco, toque liga/desliga ou executa, toque longo abre o anel (brilho, posição, velocidade,
 temperatura, volume; enviado 400 ms depois de parar o knob). Alarme, fechaduras e portões/garagem
 aparecem mas só operam com o fluxo de confirmação + PIN (próxima entrega). Padrão da tela passou a Auto.
+**v0.7.0:** ações seguras. Alarme, fechaduras e portões/garagem abrem uma folha de ações: armar,
+trancar e fechar são um toque deliberado ali; desarmar, destrancar e abrir pedem o **PIN do Dial**
+(4–6 dígitos, digitado com o knob: gira escolhe, toque confirma, voltar apaga). Se a entidade tem
+`code_format`, o PIN vai como `code` e todas as ações dela pedem PIN. PIN definido em dialos.local
+(o atual é exigido para trocar), guardado como SHA-256(sal‖PIN) no NVS `sec`; 3 erros seguidos =
+bloqueio de 5 min, e a contagem sobrevive a reinício. (A proteção real do PIN contra cópia da flash
+fica para o NVS cifrado, adiado junto com o eFuse.)
 
 - Engine HA: WebSocket por servidor, `subscribe_entities` filtrado, reconexão com backoff, cache de estado.
 - Runtime declarativo v0 (`04`) + JSON Schema + validação/assinatura no CI.

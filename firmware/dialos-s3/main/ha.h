@@ -40,6 +40,8 @@ typedef struct {
     char dclass[16]; /* device_class */
     float n1, n2;    /* by domain: light brightness %, cover/fan %, climate current/target °C, volume % */
     bool has_n1, has_n2;
+    bool needs_code;   /* code_format set: HA wants a code with the call */
+    uint32_t features; /* supported_features */
 } ha_entity_t;
 
 void ha_start(void);

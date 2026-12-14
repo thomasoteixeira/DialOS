@@ -24,6 +24,8 @@
  *    POST /api/ha           {"house":0,"url":"..","token":"..","entities":".."}
  *                           (token omitted or "" keeps the saved one; never sent back)
  *    POST /api/ha/clear     {"house":0} forget that house
+ *    GET  /api/pin          {"set":bool,"length":n,"locked_s":n}
+ *    POST /api/pin          {"old":"1234","pin":"5678"} (old required once set)
  *    POST /api/reboot
  *
  *  Safety: an uploaded image must be an ESP32-S3 app whose project name starts
@@ -38,6 +40,7 @@
 #include "cJSON.h"
 #include "dcota.h"
 #include "ha.h"
+#include "pin.h"
 #include "link.h"
 #include "dial_bsp.h"
 #include "dial_ui.h"
@@ -623,10 +626,34 @@ static esp_err_t h_ha_clear(httpd_req_t *req)
     return httpd_resp_sendstr(req, r == ESP_OK ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
+static esp_err_t h_pin_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "set", pin_is_set());
+    cJSON_AddNumberToObject(o, "length", pin_length());
+    cJSON_AddNumberToObject(o, "locked_s", pin_locked_seconds());
+    return send_json(req, o);
+}
+
+static esp_err_t h_pin_set(httpd_req_t *req)
+{
+    cJSON *j = read_json_body(req);
+    const cJSON *o = j ? cJSON_GetObjectItem(j, "old") : NULL;
+    const cJSON *p = j ? cJSON_GetObjectItem(j, "pin") : NULL;
+    pin_result_t r = cJSON_IsString(p) ? pin_change(cJSON_IsString(o) ? o->valuestring : "", p->valuestring) : PIN_WRONG;
+    if (cJSON_IsString(o)) memset(o->valuestring, 0, strlen(o->valuestring));
+    if (cJSON_IsString(p)) memset(p->valuestring, 0, strlen(p->valuestring));
+    cJSON_Delete(j);
+    if (r == PIN_OK) return httpd_resp_sendstr(req, "{\"ok\":true}");
+    httpd_resp_set_status(req, "403 Forbidden");
+    return httpd_resp_sendstr(req, r == PIN_LOCKED ? "{\"ok\":false,\"error\":\"bloqueado: espere 5 min\"}"
+                                                   : "{\"ok\":false,\"error\":\"PIN atual errado ou PIN novo inválido (4 a 6 dígitos)\"}");
+}
+
 static void http_start(void)
 {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
-    c.max_uri_handlers = 16;
+    c.max_uri_handlers = 24;
     c.stack_size = 8192;
     c.recv_wait_timeout = 10;
     c.lru_purge_enable = true;
@@ -650,6 +677,8 @@ static void http_start(void)
         {.uri = "/api/ha", .method = HTTP_GET, .handler = h_ha_get},
         {.uri = "/api/ha", .method = HTTP_POST, .handler = h_ha_set},
         {.uri = "/api/ha/clear", .method = HTTP_POST, .handler = h_ha_clear},
+        {.uri = "/api/pin", .method = HTTP_GET, .handler = h_pin_get},
+        {.uri = "/api/pin", .method = HTTP_POST, .handler = h_pin_set},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(s_http, &uris[i]);
