@@ -55,6 +55,11 @@ quadros, recriando o IO do painel. Escolher algo mais rápido é um teste: sem t
 volta ao anterior (um painel que não aguente 80 MHz nunca deixa a tela ilegível). Nota: o ganho de
 bateria de 40 MHz é pequeno (o envio fica 2× mais longo, com o barramento ocioso no resto); o que
 pesa é o brilho.
+**v0.4.2:** p95 do knob até a tela estava em 305 ms (típico 37 ms). Causa provável: com
+`LV_OS_FREERTOS` o LVGL desenhava em threads próprias, sem núcleo fixo e com prioridade 3, que o
+Wi-Fi no núcleo 0 podia segurar; e a UI lia o sinal do Wi-Fi (`esp_wifi_sta_get_ap_info`) a cada
+segundo. Agora `LV_OS_NONE`: tudo é desenhado na tarefa da UI, fixa no núcleo 1 com prioridade 8,
+com um mutex recursivo próprio; o sinal é lido a cada 5 s por uma tarefa de prioridade 1.
 **Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: decisão do dono),
 event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
 

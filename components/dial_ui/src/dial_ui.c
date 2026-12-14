@@ -50,14 +50,18 @@ static int64_t s_knob_render_t; /* knob event seen by the frame being rendered *
 static uint32_t s_lat[LAT_N];
 static uint32_t s_lat_n;
 
+/* LVGL runs without an OS layer (LV_OS_NONE): this recursive mutex is the
+ * only LVGL lock. The UI task holds it while it runs LVGL. */
+static SemaphoreHandle_t s_lv_mutex;
+
 void dial_ui_lock(void)
 {
-    lv_lock();
+    xSemaphoreTakeRecursive(s_lv_mutex, portMAX_DELAY);
 }
 
 void dial_ui_unlock(void)
 {
-    lv_unlock();
+    xSemaphoreGiveRecursive(s_lv_mutex);
 }
 
 void dial_ui_set_knob_cb(dial_knob_cb_t cb)
@@ -222,9 +226,9 @@ static uint32_t tick_cb(void)
 static void ui_task(void *arg)
 {
     dial_knob_set_notify(xTaskGetCurrentTaskHandle());
-    lv_lock();
+    dial_ui_lock();
     if (s_build) s_build();
-    lv_unlock();
+    dial_ui_unlock();
     uint8_t shown = 0;
     int acc = 0;
     int64_t acc_t = 0;
@@ -240,7 +244,7 @@ static void ui_task(void *arg)
         }
         int steps = acc / s_knob_div;
         acc -= steps * s_knob_div;
-        lv_lock();
+        dial_ui_lock();
         if (s_mhz_pending) {
             int mhz = s_mhz_pending;
             /* The last frame's transfers may still be going out. */
@@ -266,7 +270,7 @@ static void ui_task(void *arg)
             lv_refr_now(s_disp);
         }
         uint32_t wait = lv_timer_handler();
-        lv_unlock();
+        dial_ui_unlock();
         if (s_frame_end) {
             s_frame_end = false;
             frame_done(s_frame_end_us);
@@ -292,6 +296,7 @@ esp_err_t dial_ui_start(const dial_ui_cfg_t *cfg, void (*build)(void))
     s_rot180 = cfg->rotate180;
     s_knob_div = cfg->knob_divisor ? cfg->knob_divisor : 1;
     s_flush_sem = xSemaphoreCreateBinary();
+    s_lv_mutex = xSemaphoreCreateRecursiveMutex();
     ESP_RETURN_ON_FALSE(s_flush_sem, ESP_ERR_NO_MEM, TAG, "sem");
     ESP_RETURN_ON_ERROR(dial_lcd_init(cfg->lcd_pclk_mhz ? cfg->lcd_pclk_mhz : 40, cfg->rotate180,
                                       lcd_done, NULL), TAG, "lcd");
@@ -324,7 +329,9 @@ esp_err_t dial_ui_start(const dial_ui_cfg_t *cfg, void (*build)(void))
     lv_indev_set_display(touch, s_disp);
 
     s_perf_t0 = esp_timer_get_time();
-    BaseType_t ok = xTaskCreatePinnedToCore(ui_task, "ui", 8192, NULL, 4, NULL, 1);
+    /* Core 1 (Wi-Fi lives on core 0), above the app's other tasks, so a knob
+     * step is drawn without waiting on other work. */
+    BaseType_t ok = xTaskCreatePinnedToCore(ui_task, "ui", 10240, NULL, 8, NULL, 1);
     ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "task");
     ESP_LOGI(TAG, "LVGL %d.%d.%d up, 2 x %u B draw buffers", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
              LVGL_VERSION_PATCH, (unsigned)buf_sz);

@@ -1,7 +1,7 @@
 /*
  * dial_ui — LVGL 9 on the Dial: display driver, touch, knob, theme and fonts.
  *
- * One task (core 1) owns LVGL. Code running elsewhere must wrap LVGL calls in
+ * One task (core 1, priority 8) owns LVGL and renders every frame itself. Code running elsewhere must wrap LVGL calls in
  * dial_ui_lock()/dial_ui_unlock(). The knob is not an LVGL input device: its
  * steps go to the callback set with dial_ui_set_knob_cb(), called in the UI
  * task with the lock held, so screens decide what a turn means.

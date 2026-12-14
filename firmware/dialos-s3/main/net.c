@@ -78,8 +78,8 @@ static char s_ota_version[32];
 
 void net_get_state(net_state_t *out)
 {
-    wifi_ap_record_t ap;
-    if (s_state.connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) s_state.rssi = ap.rssi;
+    /* Called from the UI task: only copies. The signal is polled by net_task,
+     * because esp_wifi_sta_get_ap_info can block on the Wi-Fi task. */
     *out = s_state;
 }
 
@@ -672,7 +672,13 @@ static void net_task(void *arg)
         start_ap();
     }
     ota_confirm_if_healthy();
-    vTaskDelete(NULL);
+    /* Stay alive at the lowest priority to refresh the signal strength. */
+    vTaskPrioritySet(NULL, 1);
+    for (;;) {
+        wifi_ap_record_t ap;
+        if (s_state.connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) s_state.rssi = ap.rssi;
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
 }
 
 void net_start(void)
