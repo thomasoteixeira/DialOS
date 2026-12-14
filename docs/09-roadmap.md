@@ -166,35 +166,38 @@ metas de saída em segundo plano, com os medidores no Dial, revistas só se houv
 
 ## Fase 4: Rádios do DialCore e experiências
 
-- Áudio: cues no DialCore, feedback sonoro no launcher.
 - ESP-NOW / TH-NOW (canal independente do Wi-Fi do S3).
 - BLE scan → Dual Survey com o Cardputer (Wi-Fi no S3 + BLE no DialCore + correlação).
 - Universal Dial (o Dial como controle remoto de outros dispositivos via DialLink sobre ESP-NOW/TCP).
 - Gestão de energia: tela apagada, light sleep, wake pelo knob/toque.
+- Sem sons de interface: o Dial **não tem alto-falante**, só a saída de 3,5 mm. O feedback da UI é o háptico.
 
-## Fase 5: Multiboot
+## Fase 5: Utilitários, áudio e conversa (prioridade mais baixa)
+
+- **Lanterna:** tela inteira branca ou vermelha (vermelho preserva a visão noturna), brilho no knob,
+  toque alterna a cor; volta ao brilho anterior ao sair.
+- **Timer:** knob ajusta minutos/segundos no anel, toque inicia/pausa; aviso por háptico mesmo com outro
+  app aberto; continua contando em segundo plano.
+- **Áudio pela saída de 3,5 mm** (DAC no DialCore, cues gravados na partição `cues`): só para usos em
+  que faz sentido ter fone ou caixa plugados. Ideias: alarme do timer no que estiver plugado, gerador de
+  tom para testar fone/caixa/cabo, e alertas do HA (campainha, alarme) tocados no Dial.
+- **Conversa com o Claude:** tela de chat com respostas curtas. Caminho preferido: passar pelo agente de
+  conversa do Home Assistant (sem chave de API no Dial); alternativa: API direta, com a chave guardada
+  como os tokens do HA (fora dos pacotes). Entrada por texto pela WebUI/iPad e respostas prontas no
+  knob; voz só se o hardware tiver microfone utilizável (a confirmar).
+
+## Fase 6: Multiboot (por último)
 
 - Hook no bootloader (boot-once do slot `guest` + knob no boot) **testado em placa de sacrifício**
   antes de qualquer gravação no Dial principal, porque o bootloader não tem OTA.
 - Loja simples de firmwares convidados (lista no GitHub Releases).
-
-## Fase 6: Utilitários e conversa (prioridade mais baixa)
-
-- **Lanterna:** tela inteira branca ou vermelha (vermelho preserva a visão noturna), brilho no knob,
-  toque alterna a cor; volta ao brilho anterior ao sair.
-- **Timer:** knob ajusta minutos/segundos no anel, toque inicia/pausa; aviso por háptico (e som pelo
-  DialCore, quando o áudio estiver pronto) mesmo com outro app aberto; continua contando em segundo plano.
-- **Conversa com o Claude:** tela de chat com respostas curtas. Caminho preferido: passar pelo agente de
-  conversa do Home Assistant (sem chave de API no Dial); alternativa: API direta, com a chave guardada
-  como os tokens do HA (fora dos pacotes, cifrada). Entrada por texto pela WebUI/iPad e respostas
-  prontas no knob; voz só se o hardware tiver microfone utilizável (a confirmar).
 
 ## Dependências
 
 ```
 Fase 0 ──► Fase 1 ──► Fase 2
               │  └──► Fase 3 (precisa da UART S3↔DialCore e/ou do USB Host validados na Fase 0)
-              └─────► Fase 4 (precisa da UART e do áudio validados na Fase 0)
-Fase 1 ──────────────► Fase 5 (precisa de recovery; sem Secure Boot, convidados não precisam de assinatura)
-Fase 1 ──────────────► Fase 6 (conversa via HA precisa da Fase 2)
+              └─────► Fase 4 (precisa da UART validada na Fase 0)
+Fase 1 ──────────────► Fase 5 (áudio precisa do DAC validado na Fase 0; conversa via HA precisa da Fase 2)
+Fase 1 ──────────────► Fase 6 (precisa de recovery; sem Secure Boot, convidados não precisam de assinatura)
 ```
