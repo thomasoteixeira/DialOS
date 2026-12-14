@@ -4,6 +4,7 @@
  */
 #include <stdio.h>
 
+#include "bus.h"
 #include "dcota.h"
 #include "dial_bsp.h"
 #include "net.h"
@@ -311,8 +312,19 @@ bool ui_shell_busy(void)
     return (s_ota && !lv_obj_is_hidden(s_ota)) || ui_wifi_visible() || zp_busy();
 }
 
+/* Battery warnings (power.c): toast + haptic, in the UI task. */
+static void on_power(uint8_t d, uint8_t id, const void *data, size_t len, void *arg)
+{
+    const bus_text_t *t = data;
+    if (len < sizeof(*t)) return;
+    ui_toast(t->text);
+    if (t->haptic) dial_haptic_play(t->haptic);
+}
+
 void ui_shell_build(void)
 {
+    bus_ui_attach();
+    bus_on_ui(BUS_POWER, BUS_POWER_WARN, on_power, NULL);
     s_launcher = lv_screen_active();
     lv_obj_set_style_bg_color(s_launcher, DIAL_COLOR_BG, 0);
     lv_obj_set_scrollable(s_launcher, false);

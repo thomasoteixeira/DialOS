@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "dcota.h"
+#include "bus.h"
 #include "dialink.h"
 #include "dialink_msgs.h"
 #include "esp_app_desc.h"
@@ -64,6 +65,7 @@ ota_phase_t dcota_phase(int *pct, const char **msg, const char **version)
 
 static void set(ota_phase_t p, int pct, const char *msg)
 {
+    if (p != s_phase) bus_post(BUS_OTA, BUS_OTA_PHASE, &(bus_ota_t){.src = 2, .phase = (uint8_t)p}, sizeof(bus_ota_t));
     s_phase = p;
     s_pct = pct;
     if (msg) snprintf(s_msg, sizeof(s_msg), "%s", msg);

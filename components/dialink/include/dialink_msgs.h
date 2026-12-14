@@ -84,6 +84,12 @@ enum {
     DL_WIFI_MON_SUMMARY = DL_TYPE(DL_SVC_ESPNOW, 0x08),   /* event, 1 s while ESP-NOW is on      */
 };
 
+/* ------------------------------------------------------------- BLE (DialCore) */
+enum {
+    DL_BLE_SCAN = DL_TYPE(DL_SVC_BLE, 0x01),    /* dl_ble_scan_t -> result; DL_BLE_SUMMARY when done */
+    DL_BLE_SUMMARY = DL_TYPE(DL_SVC_BLE, 0x02), /* event, dl_ble_sum_t                              */
+};
+
 /* ------------------------------------------------------------- OTA (peer update) */
 enum {
     DL_OTA_BEGIN = DL_TYPE(DL_SVC_OTA, 0x01), /* dl_ota_begin_t -> dl_result_t              */
@@ -258,6 +264,23 @@ typedef struct DL_PACKED {
     uint32_t enow_rx;  /* ESP-NOW packets forwarded since START          */
     uint32_t enow_drop;/* ESP-NOW packets dropped (queue full)           */
 } dl_wifi_mon_t;
+
+/* Passive BLE scan: listens only (the Dial transmits nothing), counts the
+ * devices advertising around. Advertising channels 37/38/39 sit on 2402,
+ * 2426 and 2480 MHz: next to Zigbee 11, on 15 and on 26. */
+typedef struct __attribute__((packed)) {
+    uint16_t ms;    /* scan length, 500..10000 */
+} dl_ble_scan_t;
+
+typedef struct __attribute__((packed)) {
+    uint16_t ms;      /* how long it listened */
+    uint16_t devices; /* distinct addresses */
+    uint16_t near;    /* of those, best RSSI >= -70 dBm */
+    uint16_t adv;     /* advertising packets heard */
+    int8_t best;      /* strongest, dBm (-127 = none) */
+    int8_t median;    /* median of the per-device best, dBm */
+    int16_t err;      /* 0, or why it did not scan */
+} dl_ble_sum_t;
 
 #ifdef __cplusplus
 }

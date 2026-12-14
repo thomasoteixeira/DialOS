@@ -125,7 +125,7 @@ imagem anterior.
 > Cardputer (ver `06`). O DialLink entra só como transporte S3↔DialCore do relay ESP-NOW (`ESPNOW_*`).
 > O serviço `ZB` abaixo fica reservado para o firmware de teste e para um futuro protocolo binário.
 
-### INPUT / AUDIO / ZB
+### INPUT / AUDIO / BLE / ZB
 
 | Tipo | Mensagem | Payload |
 |---|---|---|
@@ -133,6 +133,8 @@ imagem anterior.
 | 0x0501 | AUDIO_TONE | `dl_tone_t` (freq, duração, volume) |
 | 0x0502 | AUDIO_MUTE | `u8` |
 | 0x0503 | AUDIO_CUE | `u16 id` (som armazenado no DialCore) |
+| 0x0701 | BLE_SCAN | `dl_ble_scan_t` (`u16 ms`) → RESULT na hora; scan passivo (só escuta) |
+| 0x0702 | BLE_SUMMARY | evento `dl_ble_sum_t` (14 B): aparelhos, perto (≥ -70 dBm), anúncios, melhor e mediana do RSSI |
 | 0x1001 | ZB_SET_CHANNEL | `u8` 11..26 |
 | 0x1002 | ZB_ED_SCAN | `dl_zb_ed_req_t` → `dl_zb_ed_result_t[]` |
 | 0x1003/4 | ZB_SNIFF_START/STOP | `u8 canal` |

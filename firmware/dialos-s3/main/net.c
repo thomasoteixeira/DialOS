@@ -38,6 +38,7 @@
  *  server up, network reachable), otherwise it rolls back.
  */
 #include "esp_attr.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
+#include "bus.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,6 +153,7 @@ ota_phase_t ota_phase(const char **msg, const char **version)
 
 static void ota_set(ota_phase_t p, int pct, const char *msg)
 {
+    if (p != s_ota_phase) bus_post(BUS_OTA, BUS_OTA_PHASE, &(bus_ota_t){.src = 1, .phase = (uint8_t)p}, sizeof(bus_ota_t));
     s_ota_phase = p;
     s_ota_pct = pct;
     if (msg) snprintf(s_ota_msg, sizeof(s_ota_msg), "%s", msg);
@@ -1134,6 +1136,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_state.connected = false;
         xEventGroupClearBits(s_ev, EV_GOT_IP);
         xEventGroupSetBits(s_ev, EV_DISC); /* net_task reconnects (to the best saved network) */
+        bus_post(BUS_NET, BUS_NET_DOWN, NULL, 0);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = data;
         snprintf(s_state.ip, sizeof(s_state.ip), IPSTR, IP2STR(&e->ip_info.ip));
@@ -1141,6 +1144,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         xEventGroupSetBits(s_ev, EV_GOT_IP);
         report_line("wifi: connected to \"%s\", ip %s", s_state.ssid, s_state.ip);
         esp_netif_sntp_start();
+        bus_post(BUS_NET, BUS_NET_UP, NULL, 0);
     }
 }
 

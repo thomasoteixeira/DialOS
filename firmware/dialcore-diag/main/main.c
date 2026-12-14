@@ -31,6 +31,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "ota.h"
+#include "ble.h"
 #include "espnow.h"
 
 static const char *TAG = "dialcore";
@@ -204,7 +205,7 @@ static void on_frame(dl_node_t *node, const dl_frame_t *f, void *ctx)
     if (f->hdr.flags & DL_F_RESPONSE) {
         return;
     }
-    if (dc_ota_frame(node, f) || espnow_on_frame(node, f)) {
+    if (dc_ota_frame(node, f) || espnow_on_frame(node, f) || ble_on_frame(node, f)) {
         return;
     }
     switch (f->hdr.type) {
@@ -290,6 +291,7 @@ void app_main(void)
         {.service = DL_SVC_AUDIO, .version = 1, .state = 1, .flags = 0x01 /* tone only */},
         {.service = DL_SVC_OTA, .version = 1, .state = 1},
         {.service = DL_SVC_ESPNOW, .version = 1, .state = 1},
+        {.service = DL_SVC_BLE, .version = 1, .state = 1, .flags = 0x01 /* passive scan */},
     };
     dl_node_cfg_t cfg = {
         .fw_name = "dialcore-diag",
@@ -308,6 +310,7 @@ void app_main(void)
     dl_node_t *node = dl_node_start(&cfg);
     dc_ota_init(node);
     espnow_init(node);
+    ble_init(node);
     xTaskCreate(knob_task, "knob2", 3072, node, 9, NULL);
     xTaskCreate(tone_task, "tone", 4096, NULL, 6, NULL);
 

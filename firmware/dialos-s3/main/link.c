@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "dial_bsp.h"
+#include "bus.h"
 #include "dialink_node.h"
 #include "driver/uart.h"
 #include "esp_app_desc.h"
@@ -47,6 +48,7 @@ static void on_peer(dl_node_t *n, const dl_hello_t *p, bool rebooted, void *ctx)
     ESP_LOGI(TAG, "DialCore HELLO: %s%s", s_peer, rebooted ? " (rebooted)" : "");
     /* Tell DialCore its image works, so its bootloader keeps it (rollback guard). */
     dl_node_send(n, DL_OTA_CONFIRM, 0, DL_PRIO_CONTROL, NULL, 0, true, NULL);
+    bus_post(BUS_LINK, BUS_LINK_UP, s_peer_ver, sizeof(s_peer_ver));
 }
 
 static void on_frame(dl_node_t *n, const dl_frame_t *f, void *ctx)
@@ -69,6 +71,10 @@ static void on_frame(dl_node_t *n, const dl_frame_t *f, void *ctx)
         if (cb->mon) cb->mon(f->payload);
         return;
     }
+    if (f->hdr.type == DL_BLE_SUMMARY && f->len >= sizeof(dl_ble_sum_t)) {
+        bus_post(BUS_LINK, BUS_LINK_BLE, f->payload, sizeof(dl_ble_sum_t));
+        return;
+    }
     if (f->hdr.type == DL_INPUT_KNOB2 && f->len >= 1) {
         s_knob2++;
         s_knob2_pos += (int8_t)f->payload[0];
@@ -78,6 +84,7 @@ static void on_frame(dl_node_t *n, const dl_frame_t *f, void *ctx)
 static void on_lost(dl_node_t *n, void *ctx)
 {
     ESP_LOGW(TAG, "DialCore lost");
+    bus_post(BUS_LINK, BUS_LINK_DOWN, NULL, 0);
 }
 
 void link_start(void)
@@ -187,6 +194,12 @@ int link_espnow_start(uint8_t channel, const char *magic, char *msg, size_t msg_
     memcpy(c.magic, magic, c.magic_len);
     /* the first start initializes Wi-Fi on DialCore (NVS, PHY calibration): slow */
     return link_request(DL_ESPNOW_START, &c, sizeof(c), 8000, msg, msg_len);
+}
+
+int link_ble_scan(uint16_t ms)
+{
+    dl_ble_scan_t c = {.ms = ms};
+    return link_request(DL_BLE_SCAN, &c, sizeof(c), 2000, NULL, 0);
 }
 
 int link_espnow_stop(void)

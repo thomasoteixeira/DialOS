@@ -65,9 +65,25 @@ Meta de latência knob→pixel: **< 25 ms p95** (um quadro a 40 MHz custa ~29 ms
 
 ### Event bus
 
-`esp_event` com um loop dedicado, e eventos tipados por domínio (`INPUT`, `NET`, `LINK`, `HA`, `POWER`,
-`OTA`). Apps assinam ao entrar em foco e cancelam a assinatura ao sair, para que um app em segundo plano
-não gaste CPU com a UI.
+Implementado em `firmware/dialos-s3/main/bus.c` (v0.14.0). Eventos pequenos (até 64 bytes de dados)
+por domínio: `NET` (Wi-Fi subiu/caiu), `LINK` (DialCore voltou/sumiu, resultado do BLE), `OTA` (fase
+mudou, DialOS ou DialCore), `POWER` (aviso de bateria), `HA` (conexão de cada casa), `ZP` (avisos do
+ZProbe). Quem produz chama `bus_post()`, que nunca bloqueia: com a fila cheia o evento é descartado e
+contado (`bus_dropped()`).
+
+Dois tipos de assinante:
+
+- `bus_on()`: roda na task do barramento (motores, como o ZProbe guardando o resultado do BLE). Não
+  pode demorar.
+- `bus_on_ui()`: roda na task da UI, com o lock do LVGL (um `lv_timer` esvazia a fila). Telas assinam
+  ao abrir e cancelam ao fechar, então um app em segundo plano não gasta nada.
+
+Não é `esp_event`: com ele, cancelar a assinatura a partir da task da UI enquanto o loop espera o lock
+do LVGL trava as duas. Aqui os eventos de tela são entregues pela própria task da UI, então `bus_off()`
+no `close()` de uma tela é sempre seguro e nenhum evento chega depois.
+
+Hoje: a barra de status do launcher atualiza na hora com Wi-Fi, HA e bateria; os avisos de bateria
+(toast + vibração) e os do ZProbe chegam pelo barramento em vez de cada tela perguntar a cada tick.
 
 ## Modelo de app
 

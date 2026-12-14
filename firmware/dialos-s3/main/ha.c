@@ -30,6 +30,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "net.h"
+#include "bus.h"
 #include "nvs.h"
 
 static const char *TAG = "ha";
@@ -109,10 +110,12 @@ static void unlock(house_t *h)
 static void set_conn(house_t *h, ha_conn_t c, const char *msg)
 {
     lock(h);
+    bool changed = h->conn != c;
     h->conn = c;
     snprintf(h->msg, sizeof(h->msg), "%s", msg ? msg : "");
     h->gen++;
     unlock(h);
+    if (changed) bus_post(BUS_HA, BUS_HA_CONN, &(bus_ha_t){.house = (uint8_t)h->house, .conn = (uint8_t)c}, sizeof(bus_ha_t));
 }
 
 /* Entity ids, services and tokens go into JSON by hand: allow only their charsets. */

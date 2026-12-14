@@ -37,6 +37,7 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "dcota.h"
+#include "bus.h"
 #include "link.h"
 #include "net.h"
 
@@ -93,10 +94,27 @@ static zp_point_t *s_pt;
 static int s_npt;
 
 /* SURVEY (energy 11..26 + Wi-Fi per channel) and SCAN (find the network) */
-typedef enum { OP_NONE, OP_SURVEY, OP_SURVEY_WIFI, OP_SCAN } op_t;
+typedef enum { OP_NONE, OP_SURVEY, OP_SURVEY_WIFI, OP_SURVEY_BLE, OP_SCAN } op_t;
 static op_t s_op;
 static uint32_t s_op_t0, s_grace_until;
 static bool s_survey_req, s_scan_req;
+
+/* Passive BLE scan on DialCore (BLE advertising sits next to Zigbee 11, on 15
+   and on 26): after the Interferência survey and after each point, never
+   during the 30 s of a measurement. Saved apart in ble.csv, so the summary
+   CSV stays the same as the Cardputer's. */
+#define BLE_SCAN_MS 3000
+enum { BLE_IDLE, BLE_SURVEY, BLE_POINT };
+static dl_ble_sum_t s_ble_rx;          /* last summary (bus task writes, under s_mx) */
+static uint32_t s_ble_gen, s_ble_wait; /* bumped per summary; gen we wait to pass */
+static int s_ble_kind;                 /* BLE_* in progress */
+static bool s_ble_req;                 /* start it (outside the lock) */
+static uint32_t s_ble_t0;
+static int s_ble_point;
+static char s_ble_loc[32];
+static bool s_ble_have;                /* survey: a BLE result */
+static dl_ble_sum_t s_ble;             /* survey: its result */
+static bus_sub_t s_ble_sub;
 static bool s_ch_auto, s_pan_set, s_scanned;
 static int s_wn[27], s_wb[27]; /* Wi-Fi networks reaching each Zigbee channel */
 static bool s_wifi_have;
@@ -118,6 +136,7 @@ static void notice(const char *m)
     snprintf(s_msg, sizeof(s_msg), "%s", m);
     s_msg_gen++;
     ESP_LOGI(TAG, "%s", m);
+    bus_post_text(BUS_ZP, BUS_ZP_NOTICE, 0, m);
 }
 
 /* ------------------------------------------------------------ DialLink callbacks */
@@ -577,6 +596,74 @@ static void load_pontos(void)
 
 /* ------------------------------------------------------------ point (walkTick) */
 
+/* Under s_mx. */
+static void ble_begin(int kind, uint32_t now)
+{
+    s_ble_kind = kind;
+    s_ble_req = true;
+    s_ble_wait = s_ble_gen;
+    s_ble_t0 = now;
+    s_ble_point = s_point;
+    snprintf(s_ble_loc, sizeof(s_ble_loc), "%s", kind == BLE_POINT ? s_loc : "");
+}
+
+static void ble_save(const dl_ble_sum_t *b)
+{
+    char line[128];
+    snprintf(line, sizeof(line), "%u,%d,%s,%u,%s,%u,%u,%u,%d,%d,%u", (unsigned)s_session,
+             s_ble_kind == BLE_POINT ? s_ble_point : 0, s_ble_loc, (unsigned)now_ms(),
+             s_ble_kind == BLE_POINT ? (s_baseline ? "antes" : "depois") : "survey", b->devices, b->near,
+             b->adv, b->best, b->median, b->ms);
+    append("ble.csv", "session,point,location,ms,kind,devices,near,adv,best,median,scan_ms", line);
+}
+
+/* Under s_mx: the summary came, or it never will. */
+static void ble_tick(uint32_t now)
+{
+    if (s_ble_kind == BLE_IDLE || s_ble_req) return;
+    bool got = s_ble_gen != s_ble_wait;
+    if (!got && now - s_ble_t0 < BLE_SCAN_MS + 4000) return;
+    if (got && !s_ble_rx.err) {
+        ble_save(&s_ble_rx);
+        if (s_ble_kind == BLE_SURVEY) {
+            s_ble = s_ble_rx;
+            s_ble_have = true;
+        }
+    } else if (got) {
+        ESP_LOGW(TAG, "BLE: DialCore error %d", s_ble_rx.err);
+    }
+    if (s_ble_kind == BLE_SURVEY && s_op == OP_SURVEY_BLE) {
+        s_op = OP_NONE;
+        s_grace_until = now + 4000;
+    }
+    s_ble_kind = BLE_IDLE;
+}
+
+/* Outside the lock (link_request waits for DialCore's answer). An old
+   DialCore without BLE answers an error: the scan is just skipped. */
+static void ble_start(void)
+{
+    int r = link_ble_scan(BLE_SCAN_MS);
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (r != 0) {
+        ESP_LOGI(TAG, "BLE scan not started (%d)", r);
+        s_ble_wait = s_ble_gen - 1; /* ble_tick ends it now */
+        s_ble_rx.err = (int16_t)r;
+    }
+    s_ble_t0 = now_ms();
+    xSemaphoreGive(s_mx);
+}
+
+/* Bus task: DialCore's BLE summary. */
+static void on_ble(uint8_t d, uint8_t id, const void *data, size_t len, void *arg)
+{
+    if (len < sizeof(dl_ble_sum_t) || !s_mx) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    memcpy(&s_ble_rx, data, sizeof(s_ble_rx));
+    s_ble_gen++;
+    xSemaphoreGive(s_mx);
+}
+
 static void walk_save(void)
 {
     s_point++;
@@ -618,6 +705,7 @@ static void walk_tick(uint32_t now)
         snprintf(s_res_loc, sizeof(s_res_loc), "%s", s_loc);
         s_have_res = true;
         walk_save();
+        ble_begin(BLE_POINT, now);
     }
 }
 
@@ -648,7 +736,7 @@ static void survey_save(void)
 static bool op_tick(uint32_t now)
 {
     bool linked = s_link == ZP_OK || s_link == ZP_STAY1;
-    if (s_op == OP_NONE && linked && !z->walking) {
+    if (s_op == OP_NONE && linked && !z->walking && s_ble_kind == BLE_IDLE) {
         if (s_scan_req) {
             s_scan_req = false;
             zp_scan_clear(z);
@@ -710,8 +798,9 @@ static void survey_wifi(void)
     }
     z->survey_have = true;
     survey_save();
-    s_op = OP_NONE;
-    s_grace_until = now_ms() + 4000;
+    s_ble_have = false;
+    s_op = OP_SURVEY_BLE; /* then BLE (ble_tick ends the op) */
+    ble_begin(BLE_SURVEY, now_ms());
     xSemaphoreGive(s_mx);
 }
 
@@ -751,6 +840,8 @@ static void task(void *arg)
         s_link = ZP_NO_CORE;
         bool paused = false, need_wifi = false;
         s_op = OP_NONE;
+        s_ble_kind = BLE_IDLE;
+        s_ble_req = false;
         while (s_run) {
             uint32_t now = now_ms();
             /* An update owns DialCore (and its radio) until it is done. */
@@ -762,6 +853,8 @@ static void task(void *arg)
                     xSemaphoreTake(s_mx, portMAX_DELAY);
                     z->walking = false;
                     s_op = OP_NONE;
+                    s_ble_kind = BLE_IDLE;
+                    s_ble_req = false;
                     s_link = ZP_NO_CORE;
                     s_mon_on = false;
                     notice("atualização em andamento: ZProbe em pausa");
@@ -841,6 +934,7 @@ static void task(void *arg)
                 }
                 need_wifi = op_tick(now);
                 walk_tick(now);
+                ble_tick(now);
                 if (now - last_ka > 3000) {
                     last_ka = now;
                     cmd("KA");
@@ -851,6 +945,10 @@ static void task(void *arg)
             if (need_wifi) {
                 need_wifi = false;
                 survey_wifi();
+            }
+            if (s_ble_req) {
+                s_ble_req = false;
+                ble_start();
             }
             vTaskDelay(pdMS_TO_TICKS(20));
         }
@@ -879,6 +977,7 @@ void zp_start(void)
         if (!z || !s_points || !s_pt || !s_mx || !s_rx) return;
         zp_init(z, 0x238b, 25);
         xTaskCreatePinnedToCore(task, "zprobe", 6144, NULL, 5, &s_task, 0);
+        s_ble_sub = bus_on(BUS_LINK, BUS_LINK_BLE, on_ble, NULL);
     }
     if (s_run) return;
     s_run = true;
@@ -976,7 +1075,7 @@ bool zp_walk_begin(const char *loc)
 {
     if (!z) return false;
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    bool ok = !z->walking && s_op == OP_NONE && (s_link == ZP_OK || s_link == ZP_STAY1);
+    bool ok = !z->walking && s_op == OP_NONE && s_ble_kind == BLE_IDLE && (s_link == ZP_OK || s_link == ZP_STAY1);
     if (ok) {
         snprintf(s_loc, sizeof(s_loc), "%s", loc);
         s_beacons = s_eds = 0;
@@ -1054,8 +1153,15 @@ bool zp_survey_get(zp_survey_t *o)
     if (!z) return false;
     xSemaphoreTake(s_mx, portMAX_DELAY);
     o->busy = s_op == OP_SURVEY || s_op == OP_SURVEY_WIFI || s_survey_req;
-    o->have = z->survey_have && s_op == OP_NONE;
+    o->have = z->survey_have && (s_op == OP_NONE || s_op == OP_SURVEY_BLE);
     o->wifi = s_wifi_have;
+    o->ble_busy = s_op == OP_SURVEY_BLE;
+    o->ble = s_ble_have && !o->ble_busy;
+    if (o->ble) {
+        o->ble_devices = s_ble.devices;
+        o->ble_near = s_ble.near;
+        o->ble_best = s_ble.best;
+    }
     o->channel = z->channel;
     for (int ch = 11; ch <= 26; ch++) {
         o->ed[ch - 11] = z->ed[ch];

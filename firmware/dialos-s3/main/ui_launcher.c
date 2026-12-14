@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "apps.h"
+#include "bus.h"
 #include "dial_bsp.h"
 #include "net.h"
 #include "power.h"
@@ -131,6 +132,12 @@ static void status_click_cb(lv_event_t *e)
     if (n.ap_mode || !n.connected) ui_wifi_open();
 }
 
+static void status_tick(lv_timer_t *t);
+static void status_now(uint8_t d, uint8_t id, const void *data, size_t len, void *arg)
+{
+    status_tick(NULL);
+}
+
 static void status_tick(lv_timer_t *t)
 {
     if (apps_generation() != s_apps_gen) {
@@ -218,4 +225,8 @@ void ui_launcher_build(lv_obj_t *scr)
     show(0);
     status_tick(NULL);
     lv_timer_create(status_tick, 1000, NULL);
+    /* Wi-Fi, Home Assistant and battery changes show at once, not on the next tick */
+    bus_on_ui(BUS_NET, 0, status_now, NULL);
+    bus_on_ui(BUS_HA, 0, status_now, NULL);
+    bus_on_ui(BUS_POWER, 0, status_now, NULL);
 }

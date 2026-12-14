@@ -20,6 +20,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "bus.h"
 #include "ui.h"
 #include "zp.h"
 
@@ -39,7 +40,7 @@ static lv_obj_t *s_rows[PTS_MAX];
 /* main */
 static lv_obj_t *s_dot, *s_status, *s_sub[M_N];
 static int64_t s_phase_tap_us;
-static uint32_t s_msg_gen;
+static bus_sub_t s_notice_sub; /* ZProbe notices, while the app is open */
 
 /* live */
 static lv_obj_t *s_live_hdr, *s_live_lbl[LIVE_MAX], *s_live_val[LIVE_MAX];
@@ -54,7 +55,7 @@ static lv_obj_t *s_arc, *s_cap_sec, *s_cap_info;
 static bool s_cap_done_seen;
 
 /* interference */
-static lv_obj_t *s_bar[16], *s_if_net_mark, *s_if_title, *s_if_l1, *s_if_l2, *s_if_l3, *s_if_l4;
+static lv_obj_t *s_bar[16], *s_if_net_mark, *s_if_title, *s_if_l1, *s_if_l2, *s_if_l3, *s_if_l4, *s_if_l5;
 static int s_if_sel = -1;
 
 static void show(view_t v);
@@ -559,18 +560,18 @@ static void build_interf(void)
         if_place(s_bar[i], i);
     }
     s_if_net_mark = if_arc(v, 358, 4, lv_color_hex(C_ACCENT)); /* the network's channel */
-    static const int ys[] = {-62, -28, 0, 23, 46};
-    lv_obj_t **ls[] = {&s_if_title, &s_if_l1, &s_if_l2, &s_if_l3, &s_if_l4};
-    for (int k = 0; k < 5; k++) {
+    static const int ys[] = {-70, -38, -11, 11, 32, 53};
+    lv_obj_t **ls[] = {&s_if_title, &s_if_l1, &s_if_l2, &s_if_l3, &s_if_l4, &s_if_l5};
+    for (int k = 0; k < 6; k++) {
         *ls[k] = ui_label(v, k == 0 ? &dial_font_28 : k == 1 ? &dial_font_20 : &dial_font_16,
                           k <= 1 ? DIAL_COLOR_TEXT : DIAL_COLOR_MUTED, "");
-        lv_obj_set_size(*ls[k], 200, k == 0 ? 34 : k == 1 ? 26 : 20);
+        lv_obj_set_size(*ls[k], 240, k == 0 ? 34 : k == 1 ? 26 : 20);
         lv_obj_set_style_text_align(*ls[k], LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(*ls[k], LV_LABEL_LONG_MODE_DOTS);
         lv_obj_align(*ls[k], LV_ALIGN_CENTER, 0, ys[k]);
     }
     lv_obj_t *hint = ui_label(v, &dial_font_16, DIAL_COLOR_MUTED, "gire: canal · toque: medir");
-    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 84);
+    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 86);
     zp_survey_t sv;
     if (!zp_survey_get(&sv) && !sv.busy) zp_survey(); /* first visit: measure */
     if (s_if_sel < 0 || s_if_sel > 15) s_if_sel = sv.channel - 11;
@@ -594,7 +595,8 @@ static void update_interf(void)
         lv_obj_set_style_text_color(s_if_l1, DIAL_COLOR_TEXT, 0);
         lv_label_set_text(s_if_l2, sv.busy ? "energia pelo C6" : "");
         lv_label_set_text(s_if_l3, sv.busy ? "Wi-Fi pelo Dial" : "");
-        lv_label_set_text(s_if_l4, "");
+        lv_label_set_text(s_if_l4, sv.busy ? "BLE pelo DialCore" : "");
+        lv_label_set_text(s_if_l5, "");
         return;
     }
     for (int i = 0; i < 16; i++) { /* the chosen channel bright, the others dimmed */
@@ -620,6 +622,13 @@ static void update_interf(void)
     if (sv.cleanest == ch) lv_label_set_text_fmt(s_if_l4, "o mais limpo%s", net ? " · rede" : "");
     else if (net) lv_label_set_text_fmt(s_if_l4, "%s · limpo: %d", net, sv.cleanest);
     else lv_label_set_text_fmt(s_if_l4, "mais limpo: canal %d", sv.cleanest);
+    /* BLE advertising (37/38/39) sits next to 11, on 15 and on 26 */
+    if (ch != 11 && ch != 15 && ch != 26) lv_label_set_text(s_if_l5, "");
+    else if (sv.ble_busy) lv_label_set_text(s_if_l5, "BLE: medindo...");
+    else if (!sv.ble) lv_label_set_text(s_if_l5, "BLE não medido");
+    else if (!sv.ble_devices) lv_label_set_text(s_if_l5, "sem BLE perto");
+    else lv_label_set_text_fmt(s_if_l5, "BLE: %d aparelho%s · %d perto", sv.ble_devices,
+                               sv.ble_devices > 1 ? "s" : "", sv.ble_near);
 }
 
 static void show(view_t v)
@@ -709,6 +718,14 @@ static void act(int i)
 
 /* ------------------------------------------------------------ app callbacks */
 
+static void on_notice(uint8_t d, uint8_t id, const void *data, size_t len, void *arg)
+{
+    const bus_text_t *t = data;
+    zp_status_t s;
+    zp_status(&s);
+    if (len >= sizeof(*t) && t->text[0] && s.link != ZP_NO_CORE) ui_toast(t->text);
+}
+
 static void zp_open(lv_obj_t *scr)
 {
     s_scr = scr;
@@ -716,6 +733,7 @@ static void zp_open(lv_obj_t *scr)
     s_phase_tap_us = 0;
     s_if_sel = -1;
     zp_start();
+    s_notice_sub = bus_on_ui(BUS_ZP, BUS_ZP_NOTICE, on_notice, NULL);
     show(V_MAIN);
 }
 
@@ -723,10 +741,6 @@ static void zp_tick(void)
 {
     zp_status_t s;
     zp_status(&s);
-    if (s.msg_gen != s_msg_gen) {
-        if (s_msg_gen && s.msg[0] && s.link != ZP_NO_CORE) ui_toast(s.msg);
-        s_msg_gen = s.msg_gen;
-    }
     switch (s_v) {
     case V_MAIN:
         update_status(&s);
@@ -795,6 +809,7 @@ static bool zp_back(void)
 
 static void zp_close(void)
 {
+    bus_off(&s_notice_sub);
     zp_stop();
     s_view = NULL;
     s_status = NULL;

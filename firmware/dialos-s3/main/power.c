@@ -1,5 +1,6 @@
 /* Battery management (see power.h). */
 #include "power.h"
+#include "bus.h"
 
 #include <string.h>
 
@@ -54,10 +55,7 @@ void power_boot_check(void)
 
 static void toast(const char *t, uint8_t h)
 {
-    dial_ui_lock();
-    ui_toast(t);
-    dial_ui_unlock();
-    dial_haptic_play(h);
+    bus_post_text(BUS_POWER, BUS_POWER_WARN, h, t); /* ui_shell shows it */
 }
 
 static void task(void *arg)

@@ -77,6 +77,8 @@ typedef struct {
     int ed[16], ed_avg[16];       /* dBm, -128 = no reading; index = channel - 11 */
     int wifi_n[16], wifi_best[16];
     int cleanest;                 /* channel, -1 = unknown */
+    bool ble, ble_busy;           /* passive BLE scan (DialCore), after the rest */
+    int ble_devices, ble_near, ble_best;
 } zp_survey_t;
 
 void zp_survey(void);             /* start (ignored while one runs) */

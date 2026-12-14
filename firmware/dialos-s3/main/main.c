@@ -17,6 +17,7 @@
 #include "screen.h"
 #include "settings.h"
 #include "apps.h"
+#include "bus.h"
 #include "metrics.h"
 #include "power.h"
 #include "ui.h"
@@ -44,6 +45,7 @@ void app_main(void)
                         .brightness = settings_get_u8("bright", 70),
                         .knob_divisor = (uint8_t)ajustes_knob_divisor(ajustes_knob_level())};
     if (settings_get_u8("rot", 0)) ui.rotate180 = true;
+    bus_start(); /* event bus: before the UI and every producer */
     ESP_ERROR_CHECK(dial_ui_start(&ui, ui_shell_build));
     power_start(); /* battery %, warnings, low-battery limits */
 

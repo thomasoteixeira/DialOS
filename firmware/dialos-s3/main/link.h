@@ -36,4 +36,7 @@ int link_espnow_channel(uint8_t channel);
 bool link_espnow_tx(const uint8_t mac[6], const void *data, size_t len); /* NULL mac = broadcast */
 int link_wifi_mon(bool on, const uint8_t ignore_mac[6]);
 bool link_alive(void);
+/* Passive BLE scan on DialCore (listens only). Returns 0 once it started;
+   the result comes later as a bus event BUS_LINK/BUS_LINK_BLE (dl_ble_sum_t). */
+int link_ble_scan(uint16_t ms);
 uint32_t link_peer_gen(void); /* bumped on every DialCore HELLO (it rebooted: radio state lost) */
