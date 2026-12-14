@@ -645,7 +645,8 @@ static void task(void *arg)
                 last_try = now ? now : 1;
                 uint32_t g = link_peer_gen();
                 link_espnow_set_cb(&s_cb);
-                int r = link_alive() ? link_espnow_start(MEET_CH, "ZF2") : -107;
+                char rm[33] = "";
+                int r = link_alive() ? link_espnow_start(MEET_CH, "ZF2", rm, sizeof(rm)) : -107;
                 xSemaphoreTake(s_mx, portMAX_DELAY);
                 if (r == 0) {
                     gen = g;
@@ -665,8 +666,12 @@ static void task(void *arg)
                     greeted = false;
                     notice("procurando o C6...");
                 } else {
-                    notice(r == -38 ? "DialCore sem ESP-NOW: atualize o DialCore"
-                                    : r == -107 ? "DialCore não responde" : "DialCore: rádio não ligou");
+                    char m[64];
+                    if (r == -38) snprintf(m, sizeof(m), "DialCore sem ESP-NOW: atualize o DialCore");
+                    else if (r == -107) snprintf(m, sizeof(m), "DialCore não responde");
+                    else if (r == -110) snprintf(m, sizeof(m), "DialCore não ligou o rádio (sem resposta)");
+                    else snprintf(m, sizeof(m), "DialCore: rádio não ligou (%d %.30s)", r, rm);
+                    notice(m);
                 }
                 xSemaphoreGive(s_mx);
             }

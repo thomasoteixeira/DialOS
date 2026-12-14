@@ -179,13 +179,14 @@ bool link_alive(void)
     return s_node && dl_node_peer_alive(s_node);
 }
 
-int link_espnow_start(uint8_t channel, const char *magic)
+int link_espnow_start(uint8_t channel, const char *magic, char *msg, size_t msg_len)
 {
     dl_espnow_start_t c = {.channel = channel};
     size_t n = magic ? strlen(magic) : 0;
     c.magic_len = n > 4 ? 4 : (uint8_t)n;
     memcpy(c.magic, magic, c.magic_len);
-    return link_request(DL_ESPNOW_START, &c, sizeof(c), 3000, NULL, 0);
+    /* the first start initializes Wi-Fi on DialCore (NVS, PHY calibration): slow */
+    return link_request(DL_ESPNOW_START, &c, sizeof(c), 8000, msg, msg_len);
 }
 
 int link_espnow_stop(void)

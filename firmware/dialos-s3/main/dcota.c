@@ -92,8 +92,17 @@ static uint8_t *download(const char *url, size_t *out_len)
     if (!h) return NULL;
     /* GitHub answers with redirects: follow them until the file. */
     int64_t total = -1;
-    for (int i = 0; i < 6; i++) {
-        if (esp_http_client_open(h, 0) != ESP_OK) break;
+    esp_err_t oe = ESP_OK;
+    int fails = 0;
+    for (int i = 0; i < 8; i++) {
+        oe = esp_http_client_open(h, 0);
+        if (oe != ESP_OK) {
+            /* TLS/DNS hiccup (often right after boot, with HA connecting too): retry */
+            esp_http_client_close(h);
+            if (++fails >= 3) break;
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            continue;
+        }
         total = esp_http_client_fetch_headers(h);
         int st = esp_http_client_get_status_code(h);
         if (st >= 300 && st < 400) {
@@ -109,7 +118,8 @@ static uint8_t *download(const char *url, size_t *out_len)
         break;
     }
     if (total <= 0 || total > DC_MAX_IMAGE) {
-        if (total == -1) snprintf(s_msg, sizeof(s_msg), "download não iniciou");
+        if (total == -1 && oe != ESP_OK) snprintf(s_msg, sizeof(s_msg), "download não iniciou (%s)", esp_err_to_name(oe));
+        else if (total == -1) snprintf(s_msg, sizeof(s_msg), "download sem resposta do GitHub");
         else if (total > DC_MAX_IMAGE || total == 0) snprintf(s_msg, sizeof(s_msg), "tamanho inválido");
         goto out;
     }
@@ -275,8 +285,8 @@ static void autosync_task(void *arg)
     const char *mine = esp_app_get_description()->version;
     int tries = 0;
     /* Local builds ("-dev") have no release to follow. */
-    while (!strchr(mine, '-') && tries < 2 && !s_needs_usb) {
-        vTaskDelay(pdMS_TO_TICKS(tries ? 60000 : 8000));
+    while (!strchr(mine, '-') && tries < 5 && !s_needs_usb) {
+        vTaskDelay(pdMS_TO_TICKS(tries ? 60000 * tries : 20000));
         net_state_t n;
         net_get_state(&n);
         link_state_t l;

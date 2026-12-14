@@ -30,7 +30,7 @@ typedef struct {
 } link_espnow_cb_t;
 
 void link_espnow_set_cb(const link_espnow_cb_t *cb); /* NULL = none */
-int link_espnow_start(uint8_t channel, const char *magic); /* 0 ok, <0 error */
+int link_espnow_start(uint8_t channel, const char *magic, char *msg, size_t msg_len); /* 0 ok, <0 error */
 int link_espnow_stop(void);
 int link_espnow_channel(uint8_t channel);
 bool link_espnow_tx(const uint8_t mac[6], const void *data, size_t len); /* NULL mac = broadcast */

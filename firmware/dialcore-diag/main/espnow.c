@@ -192,9 +192,17 @@ static esp_err_t tx(const uint8_t *p, size_t n)
     return esp_now_send(mac, p + 6, n - 6);
 }
 
-bool espnow_on_frame(dl_node_t *node, const dl_frame_t *f)
+/* Control requests are queued to their own task: starting Wi-Fi takes a
+ * while and a lot of stack, and must not stall the DialLink task. */
+typedef struct {
+    dl_frame_t f; /* hdr is what the answer needs; payload points into data */
+    uint8_t data[6 + PKT_MAX];
+} ctl_item_t;
+
+static QueueHandle_t s_ctl;
+
+static void handle(dl_node_t *node, const dl_frame_t *f)
 {
-    if (DL_SVC(f->hdr.type) != DL_SVC_ESPNOW) return false;
     esp_err_t e = ESP_OK;
     bool answer = true;
     xSemaphoreTake(s_mx, portMAX_DELAY);
@@ -249,17 +257,42 @@ bool espnow_on_frame(dl_node_t *node, const dl_frame_t *f)
         break;
     }
     xSemaphoreGive(s_mx);
+    if (e != ESP_OK) ESP_LOGW(TAG, "type %04x: %s", f->hdr.type, esp_err_to_name(e));
     if (answer && !(f->hdr.flags & DL_F_EVENT))
         dl_node_result(node, f, e == ESP_OK ? 0 : -5, e == ESP_OK ? NULL : esp_err_to_name(e));
+}
+
+static void ctl_task(void *arg)
+{
+    static ctl_item_t it;
+    for (;;) {
+        if (xQueueReceive(s_ctl, &it, portMAX_DELAY) != pdTRUE) continue;
+        it.f.payload = it.data;
+        handle(s_node, &it.f);
+    }
+}
+
+bool espnow_on_frame(dl_node_t *node, const dl_frame_t *f)
+{
+    if (DL_SVC(f->hdr.type) != DL_SVC_ESPNOW) return false;
+    static ctl_item_t it; /* the DialLink task is the only caller */
+    it.f.hdr = f->hdr;
+    it.f.len = f->len > sizeof(it.data) ? sizeof(it.data) : f->len;
+    memcpy(it.data, f->payload, it.f.len);
+    if (xQueueSend(s_ctl, &it, 0) != pdTRUE && f->hdr.type != DL_ESPNOW_TX && !(f->hdr.flags & DL_F_EVENT))
+        dl_node_result(node, f, -16, "busy");
     return true;
 }
 
 void espnow_peer_lost(void)
 {
-    /* DialOS went away (reboot, OTA): do not leave the radio on. */
-    xSemaphoreTake(s_mx, portMAX_DELAY);
-    stop();
-    xSemaphoreGive(s_mx);
+    /* DialOS went away (reboot, OTA): do not leave the radio on. Queued, so
+       it runs after anything already asked and never blocks the link task. */
+    static ctl_item_t it;
+    memset(&it, 0, sizeof(it));
+    it.f.hdr.type = DL_ESPNOW_STOP;
+    it.f.hdr.flags = DL_F_EVENT; /* no answer */
+    xQueueSend(s_ctl, &it, 0);
 }
 
 void espnow_init(dl_node_t *node)
@@ -267,5 +300,7 @@ void espnow_init(dl_node_t *node)
     s_node = node;
     s_q = xQueueCreate(24, sizeof(rx_item_t));
     s_mx = xSemaphoreCreateMutex();
+    s_ctl = xQueueCreate(8, sizeof(ctl_item_t));
     xTaskCreate(fwd_task, "enow_fwd", 3072, NULL, 8, NULL);
+    xTaskCreate(ctl_task, "enow_ctl", 8192, NULL, 7, NULL);
 }
