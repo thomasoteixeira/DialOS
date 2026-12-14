@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 
@@ -13,6 +14,11 @@ typedef struct {
     char ap_ssid[33];
     char ap_pass[12];
     int rssi;
+    bool ap_manual;     /* setup opened from Ajustes (not for lack of a network) */
+    int ap_clients;     /* phones on the setup network */
+    int saved_n;        /* saved networks */
+    uint32_t join_gen;  /* bumped when a network chosen on the setup page connected */
+    char wifi_msg[64];  /* last connection news, PT-BR ("senha errada para X") */
 } net_state_t;
 
 /* OTA_UPTODATE: the source already has the version that is running (nothing done). */
@@ -26,3 +32,5 @@ void ota_confirm_if_healthy(void);
 /* Starts a download-and-install from `url` (NULL = the GitHub release). */
 esp_err_t ota_start_url(const char *url);
 void wifi_scan_run(void);
+/* Open (true) or close the Wi-Fi setup network with its QR code and page. */
+void net_wifi_setup(bool open);

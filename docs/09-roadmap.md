@@ -117,6 +117,13 @@ depois das Casas, sem recompilar: lista com status, toggles, botões, navegaçã
 knob. Vêm da release (validados e com sha256 pelo CI) ou são enviados em dialos.local (privados).
 Ficam na partição `sysfs` (LittleFS). Falta: assinatura dos pacotes e medir as metas de saída.
 
+**v0.9.0:** Wi-Fi para lugares novos. O Dial guarda até 8 redes (só depois de conectar: senha errada
+não fica salva) e entra na mais forte que conhecer. Sem nenhuma conhecida por perto, abre sozinho a
+rede de configuração e mostra um **QR code**: a câmera do iPhone entra nela e o iOS abre a página da
+rede (portal cativo: DNS e redirecionamento para `/wifi`). Escolheu a rede → ✓ no Dial e a rede de
+configuração fecha. Também em Ajustes → Outra rede Wi-Fi. Dica na página: salvar o Acesso Pessoal do
+iPhone (com Maximizar Compatibilidade, o Dial é só 2,4 GHz) para ter rede em qualquer lugar.
+
 - Engine HA: WebSocket por servidor, `subscribe_entities` filtrado, reconexão com backoff, cache de estado.
 - Runtime declarativo v0 (`04`) + JSON Schema + validação/assinatura no CI.
 - Ações seguras com PIN no knob.

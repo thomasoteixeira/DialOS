@@ -277,7 +277,7 @@ static void ota_overlay_tick(lv_timer_t *t)
 
 bool ui_shell_busy(void)
 {
-    return s_ota && !lv_obj_is_hidden(s_ota);
+    return (s_ota && !lv_obj_is_hidden(s_ota)) || ui_wifi_visible();
 }
 
 void ui_shell_build(void)
@@ -287,6 +287,7 @@ void ui_shell_build(void)
     lv_obj_set_scrollable(s_launcher, false);
     ui_launcher_build(s_launcher);
     ota_overlay_build();
+    ui_wifi_build();
     lv_timer_create(ota_overlay_tick, 150, NULL);
     screen_policy_start();
     idle_start();

@@ -216,6 +216,11 @@ static void update_cb(lv_event_t *e)
     else if (r != ESP_OK) ui_toast("Atualização em andamento");
 }
 
+static void wifi_cb(lv_event_t *e)
+{
+    ui_wifi_open(); /* QR code on the screen, network page on the iPhone */
+}
+
 static void bright_cb(lv_event_t *e)
 {
     editor_open(lv_obj_get_screen(s_list), &ED_BRIGHT, 0xFFB547);
@@ -323,8 +328,9 @@ static void tick(void)
 
     lv_label_set_text(s_vals[R_VER], app->version);
     lv_label_set_text(s_vals[R_PART], run ? run->label : "?");
-    if (n.ap_mode) lv_label_set_text_fmt(s_vals[R_WIFI], "config: %s", n.ap_ssid);
-    else if (n.connected) lv_label_set_text_fmt(s_vals[R_WIFI], "%s · %d dBm", n.ssid, n.rssi);
+    if (n.connected) lv_label_set_text_fmt(s_vals[R_WIFI], "%s · %d dBm%s", n.ssid, n.rssi, n.ap_mode ? " · config" : "");
+    else if (n.ap_mode) lv_label_set_text_fmt(s_vals[R_WIFI], "config: %s", n.ap_ssid);
+    else if (0) lv_label_set_text_fmt(s_vals[R_WIFI], "%s · %d dBm", n.ssid, n.rssi);
     else lv_label_set_text(s_vals[R_WIFI], "conectando...");
     lv_label_set_text_fmt(s_vals[R_IP], "%s", n.connected ? "dialos.local" : n.ip);
     if (dial_power_on_usb()) lv_label_set_text_fmt(s_vals[R_POWER], "USB · %d mV", mv);
@@ -367,6 +373,7 @@ static void open(lv_obj_t *scr)
 
     ui_label(s_list, &dial_font_28, DIAL_COLOR_TEXT, "Ajustes");
     ui_button(s_list, LV_SYMBOL_DOWNLOAD "  Atualizar do GitHub", DIAL_COLOR_ACCENT, update_cb);
+    ui_button(s_list, LV_SYMBOL_WIFI "  Outra rede Wi-Fi", DIAL_COLOR_SURFACE, wifi_cb);
     s_v_bright = setting_row(s_list, "Brilho", bright_cb);
     s_v_sens = setting_row(s_list, "Sensibilidade", sens_cb);
     s_v_rot = setting_row(s_list, "Girar a tela", rot_cb);

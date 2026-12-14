@@ -1,12 +1,12 @@
 /*
  * Network, web UI and OTA — present from the very first firmware.
  *
- *  Wi-Fi credentials, in order: NVS (set from the web UI) -> menuconfig default
- *  -> /sdcard/dialos/wifi.txt (line 1 SSID, line 2 password), which is copied
- *  to NVS once and then deleted from the card: nothing secret stays on the SD.
- *  No credentials or no connection after 20 s -> access point "DialOS-XXXX"
- *  (WPA2, password shown on the round screen) with the same web UI, so the
- *  first setup needs nothing but an iPad.
+ *  Wi-Fi: up to 8 saved networks (NVS), joined by signal; bootstrap also from
+ *  /sdcard/dialos/wifi.txt (line 1 SSID, line 2 password, deleted after import)
+ *  or the menuconfig default. No saved network in range -> setup access point
+ *  "DialOS-XXXX" (WPA2, random password, QR code on the round screen) with a
+ *  captive portal at /wifi, so an iPhone camera is all it takes. The same
+ *  setup opens on purpose from Ajustes > Wi-Fi.
  *
  *  Web UI on http://dialos.local (mDNS) or the IP shown on screen:
  *    GET  /                 single-page app (embedded, works offline)
@@ -16,7 +16,10 @@
  *    GET  /api/ota/status   progress for the UI
  *    POST /api/ota/rollback go back to the previous firmware
  *    GET  /api/wifi/scan    networks around (JSON)
- *    POST /api/wifi         {"ssid":"..","pass":".."} save and connect
+ *    GET  /wifi             Wi-Fi page (captive portal of the setup network)
+ *    GET  /api/wifi         state, message, saved networks (names only)
+ *    POST /api/wifi         {"ssid":"..","pass":".."} try it; saved if it connects
+ *    POST /api/wifi/forget  {"ssid":".."}
  *    GET  /api/dialcore     DialCore link state + its OTA progress
  *    POST /api/dialcore/ota      raw DialCore .bin upload (relayed over DialLink)
  *    POST /api/dialcore/ota/url  {"url": "..."} or {} for the latest release
@@ -63,7 +66,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
+#include "lwip/sockets.h"
 #include "mdns.h"
+#include "freertos/semphr.h"
 #include "net.h"
 #include "nvs.h"
 
@@ -72,6 +77,8 @@ static const char *TAG = "net";
 
 extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[] asm("_binary_index_html_end");
+extern const char wifi_html_start[] asm("_binary_wifi_html_start");
+extern const char wifi_html_end[] asm("_binary_wifi_html_end");
 
 static EventGroupHandle_t s_ev;
 #define EV_GOT_IP BIT0
@@ -79,6 +86,38 @@ static net_state_t s_state = {0};
 static httpd_handle_t s_http;
 static wifi_ap_record_t s_scan[12];
 static uint16_t s_scan_n;
+
+#define WIFI_SAVED_MAX 8
+#define EV_DISC BIT1
+#define EV_REQ BIT2
+
+typedef struct {
+    char ssid[33];
+    char pass[65];
+} wifi_cred_t;
+
+static wifi_cred_t s_saved[WIFI_SAVED_MAX];
+static int s_saved_n;
+static SemaphoreHandle_t s_wifi_mtx; /* s_saved, s_try, scans */
+static wifi_cred_t s_try;
+static bool s_try_pending;
+static volatile int s_setup_req; /* 1 open, -1 close */
+static bool s_ap_manual;
+static int64_t s_ap_manual_until, s_ap_stop_at;
+static volatile uint8_t s_disc_reason;
+
+static void wifi_lock(void)
+{
+    xSemaphoreTake(s_wifi_mtx, portMAX_DELAY);
+}
+
+static void wifi_unlock(void)
+{
+    xSemaphoreGive(s_wifi_mtx);
+}
+
+static void saved_store(void);
+
 
 /* ------------------------------------------------------------ OTA state */
 static volatile int s_ota_pct = -1; /* -1 idle, 0..100 running */
@@ -438,16 +477,24 @@ static esp_err_t h_reboot(httpd_req_t *req)
 
 static esp_err_t h_scan(httpd_req_t *req)
 {
+    wifi_lock();
     wifi_scan_run();
     cJSON *a = cJSON_CreateArray();
     for (int i = 0; i < s_scan_n; i++) {
+        bool dup = !s_scan[i].ssid[0];
+        for (int k = 0; k < i && !dup; k++) dup = !strcmp((char *)s_scan[k].ssid, (char *)s_scan[i].ssid);
+        if (dup) continue; /* one line per network (mesh APs repeat the name) */
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "ssid", (const char *)s_scan[i].ssid);
         cJSON_AddNumberToObject(o, "rssi", s_scan[i].rssi);
         cJSON_AddNumberToObject(o, "ch", s_scan[i].primary);
         cJSON_AddBoolToObject(o, "open", s_scan[i].authmode == WIFI_AUTH_OPEN);
+        bool saved = false;
+        for (int k = 0; k < s_saved_n && !saved; k++) saved = !strcmp(s_saved[k].ssid, (char *)s_scan[i].ssid);
+        cJSON_AddBoolToObject(o, "saved", saved);
         cJSON_AddItemToArray(a, o);
     }
+    wifi_unlock();
     return send_json(req, a);
 }
 
@@ -524,8 +571,9 @@ static esp_err_t h_dc_url(httpd_req_t *req)
 static void connect_sta(const char *ssid, const char *pass)
 {
     wifi_config_t wc = {0};
-    snprintf((char *)wc.sta.ssid, sizeof(wc.sta.ssid), "%s", ssid);
-    snprintf((char *)wc.sta.password, sizeof(wc.sta.password), "%s", pass);
+    /* 32-byte SSID / 64-char key fill the fields with no terminator, as the driver expects */
+    memcpy(wc.sta.ssid, ssid, strnlen(ssid, sizeof(wc.sta.ssid)));
+    memcpy(wc.sta.password, pass, strnlen(pass, sizeof(wc.sta.password)));
     wc.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     wc.sta.pmf_cfg.capable = true;
     snprintf(s_state.ssid, sizeof(s_state.ssid), "%s", ssid);
@@ -537,25 +585,84 @@ static void connect_sta(const char *ssid, const char *pass)
 static esp_err_t h_wifi(httpd_req_t *req)
 {
     cJSON *j = read_json_body(req);
-    const cJSON *s = j ? cJSON_GetObjectItem(j, "ssid") : NULL;
-    const cJSON *p = j ? cJSON_GetObjectItem(j, "pass") : NULL;
-    if (!cJSON_IsString(s) || !s->valuestring[0]) {
-        cJSON_Delete(j);
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"ssid required\"}");
+    const cJSON *sj = j ? cJSON_GetObjectItem(j, "ssid") : NULL;
+    const cJSON *pj = j ? cJSON_GetObjectItem(j, "pass") : NULL;
+    const char *pass = cJSON_IsString(pj) ? pj->valuestring : "";
+    bool ok = cJSON_IsString(sj) && sj->valuestring[0] && strlen(sj->valuestring) < 33 && strlen(pass) < 65 &&
+              (!pass[0] || strlen(pass) >= 8);
+    if (ok) {
+        wifi_lock();
+        snprintf(s_try.ssid, sizeof(s_try.ssid), "%s", sj->valuestring);
+        snprintf(s_try.pass, sizeof(s_try.pass), "%s", pass);
+        s_try_pending = true;
+        wifi_unlock();
+        xEventGroupSetBits(s_ev, EV_REQ);
+        report_line("wifi: trying \"%s\" (saved if it connects)", sj->valuestring);
     }
-    const char *pass = cJSON_IsString(p) ? p->valuestring : "";
-    nvs_handle_t n;
-    if (nvs_open("net", NVS_READWRITE, &n) == ESP_OK) {
-        nvs_set_str(n, "ssid", s->valuestring);
-        nvs_set_str(n, "pass", pass);
-        nvs_commit(n);
-        nvs_close(n);
-    }
-    report_line("wifi: credentials saved for \"%s\"", s->valuestring);
-    connect_sta(s->valuestring, pass);
+    if (cJSON_IsString(pj)) memset(pj->valuestring, 0, strlen(pj->valuestring));
     cJSON_Delete(j);
+    if (!ok) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"nome da rede e senha (8 a 64 caracteres, ou vazia)\"}");
+    }
     return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_wifi_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "connected", s_state.connected);
+    cJSON_AddStringToObject(o, "ssid", s_state.connected ? s_state.ssid : "");
+    cJSON_AddNumberToObject(o, "rssi", s_state.rssi);
+    cJSON_AddBoolToObject(o, "setup", s_state.ap_mode);
+    cJSON_AddStringToObject(o, "msg", s_state.wifi_msg);
+    cJSON *a = cJSON_AddArrayToObject(o, "saved");
+    wifi_lock();
+    for (int i = 0; i < s_saved_n; i++) cJSON_AddItemToArray(a, cJSON_CreateString(s_saved[i].ssid));
+    wifi_unlock();
+    return send_json(req, o);
+}
+
+static esp_err_t h_wifi_forget(httpd_req_t *req)
+{
+    cJSON *j = read_json_body(req);
+    const cJSON *sj = j ? cJSON_GetObjectItem(j, "ssid") : NULL;
+    bool found = false;
+    if (cJSON_IsString(sj)) {
+        wifi_lock();
+        for (int i = 0; i < s_saved_n; i++) {
+            if (strcmp(s_saved[i].ssid, sj->valuestring)) continue;
+            memmove(&s_saved[i], &s_saved[i + 1], (s_saved_n - i - 1) * sizeof(s_saved[0]));
+            memset(&s_saved[--s_saved_n], 0, sizeof(s_saved[0]));
+            saved_store();
+            found = true;
+            break;
+        }
+        wifi_unlock();
+    }
+    cJSON_Delete(j);
+    return httpd_resp_sendstr(req, found ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
+static esp_err_t h_wifi_page(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, wifi_html_start, wifi_html_end - wifi_html_start);
+}
+
+/* Captive portal: on the setup network every unknown address (iOS asks for
+ * captive.apple.com/hotspot-detect.html) lands on the Wi-Fi page. */
+static esp_err_t h_404(httpd_req_t *req, httpd_err_code_t err)
+{
+    if (s_state.ap_mode) {
+        httpd_resp_set_status(req, "302 Found");
+        httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/wifi");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        return httpd_resp_send(req, "", 0);
+    }
+    httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "not found");
+    return ESP_FAIL;
 }
 
 /* ------------------------------------------------------------ Home Assistant */
@@ -721,7 +828,7 @@ static esp_err_t h_apps_sync(httpd_req_t *req)
 static void http_start(void)
 {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
-    c.max_uri_handlers = 28;
+    c.max_uri_handlers = 32;
     c.stack_size = 8192;
     c.recv_wait_timeout = 10;
     c.lru_purge_enable = true;
@@ -739,6 +846,9 @@ static void http_start(void)
         {.uri = "/api/reboot", .method = HTTP_POST, .handler = h_reboot},
         {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = h_scan},
         {.uri = "/api/wifi", .method = HTTP_POST, .handler = h_wifi},
+        {.uri = "/api/wifi", .method = HTTP_GET, .handler = h_wifi_get},
+        {.uri = "/api/wifi/forget", .method = HTTP_POST, .handler = h_wifi_forget},
+        {.uri = "/wifi", .method = HTTP_GET, .handler = h_wifi_page},
         {.uri = "/api/dialcore", .method = HTTP_GET, .handler = h_dc_info},
         {.uri = "/api/dialcore/ota", .method = HTTP_POST, .handler = h_dc_upload},
         {.uri = "/api/dialcore/ota/url", .method = HTTP_POST, .handler = h_dc_url},
@@ -755,22 +865,112 @@ static void http_start(void)
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(s_http, &uris[i]);
     }
+    httpd_register_err_handler(s_http, HTTPD_404_NOT_FOUND, h_404);
     s_state.http_up = true;
 }
 
 /* ------------------------------------------------------------ Wi-Fi */
 
-static void start_ap(void)
+/*
+ * Saved networks: up to WIFI_SAVED_MAX in NVS "net"/"saved", most recently
+ * used first. A network is saved only after it connected (a wrong password is
+ * never kept). When not connected: scan, join the strongest saved network in
+ * range. None (or none works) -> setup access point "DialOS-XXXX" with a
+ * captive portal: the round screen shows a QR code, the iPhone camera joins
+ * it and iOS opens the network page by itself. The same setup can be opened
+ * on purpose from Ajustes (a new place), while still connected.
+ */
+static void set_msg(const char *fmt, const char *arg)
 {
+    snprintf(s_state.wifi_msg, sizeof(s_state.wifi_msg), fmt, arg ? arg : "");
+}
+
+static void saved_store(void)
+{
+    nvs_handle_t n;
+    if (nvs_open("net", NVS_READWRITE, &n) != ESP_OK) return;
+    nvs_set_blob(n, "saved", s_saved, sizeof(s_saved[0]) * s_saved_n);
+    nvs_erase_key(n, "ssid"); /* the single network of earlier versions */
+    nvs_erase_key(n, "pass");
+    nvs_commit(n);
+    nvs_close(n);
+    s_state.saved_n = s_saved_n;
+}
+
+/* Put (or move) a network first. Caller holds the wifi lock. */
+static void saved_put_front(const wifi_cred_t *c)
+{
+    int k = 0;
+    wifi_cred_t keep[WIFI_SAVED_MAX];
+    for (int i = 0; i < s_saved_n; i++) {
+        if (strcmp(s_saved[i].ssid, c->ssid) && k < WIFI_SAVED_MAX - 1) keep[k++] = s_saved[i];
+    }
+    s_saved[0] = *c;
+    memcpy(&s_saved[1], keep, k * sizeof(keep[0]));
+    s_saved_n = k + 1;
+    memset(keep, 0, sizeof(keep));
+    saved_store();
+}
+
+static void saved_load(void)
+{
+    nvs_handle_t n;
+    s_saved_n = 0;
+    if (nvs_open("net", NVS_READONLY, &n) == ESP_OK) {
+        size_t l = sizeof(s_saved);
+        if (nvs_get_blob(n, "saved", s_saved, &l) == ESP_OK) s_saved_n = l / sizeof(s_saved[0]);
+        wifi_cred_t c = {0};
+        size_t sl = sizeof(c.ssid), pl = sizeof(c.pass);
+        bool old = !s_saved_n && nvs_get_str(n, "ssid", c.ssid, &sl) == ESP_OK && c.ssid[0];
+        if (old && nvs_get_str(n, "pass", c.pass, &pl) != ESP_OK) c.pass[0] = 0;
+        nvs_close(n);
+        if (old) saved_put_front(&c); /* migrate */
+    }
+    if (dial_sd_mounted()) {
+        /* One-shot bootstrap: line 1 SSID, line 2 password; kept in NVS, removed from the card. */
+        static const char *path = DIAL_SD_MOUNT "/dialos/wifi.txt";
+        FILE *f = fopen(path, "r");
+        if (f) {
+            wifi_cred_t c = {0};
+            bool ok = fgets(c.ssid, sizeof(c.ssid), f) != NULL;
+            if (!fgets(c.pass, sizeof(c.pass), f)) c.pass[0] = 0;
+            fclose(f);
+            c.ssid[strcspn(c.ssid, "\r\n")] = 0;
+            c.pass[strcspn(c.pass, "\r\n")] = 0;
+            if (ok && c.ssid[0]) {
+                saved_put_front(&c);
+                if (remove(path) == 0) report_line("wifi: wifi.txt imported and deleted from the SD");
+            }
+            memset(&c, 0, sizeof(c));
+        }
+    }
+    if (!s_saved_n && CONFIG_DIALOS_WIFI_SSID[0]) {
+        snprintf(s_saved[0].ssid, sizeof(s_saved[0].ssid), "%s", CONFIG_DIALOS_WIFI_SSID);
+        snprintf(s_saved[0].pass, sizeof(s_saved[0].pass), "%s", CONFIG_DIALOS_WIFI_PASSWORD);
+        s_saved_n = 1; /* build default: not written to NVS */
+    }
+    s_state.saved_n = s_saved_n;
+}
+
+static void dns_task(void *arg);
+
+static void start_ap(bool manual)
+{
+    int64_t now = esp_timer_get_time();
+    s_ap_stop_at = 0;
+    if (manual) {
+        s_ap_manual = true;
+        s_ap_manual_until = now + 10LL * 60 * 1000000; /* closes itself after 10 min unused */
+    }
+    s_state.ap_manual = s_ap_manual;
     if (s_state.ap_mode) return;
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
     wifi_config_t ap = {0};
     snprintf((char *)ap.ap.ssid, sizeof(ap.ap.ssid), "DialOS-%02X%02X", mac[4], mac[5]);
     ap.ap.ssid_len = strlen((char *)ap.ap.ssid);
-    /* 8 random digits shown on the round screen: no default password in the air. */
-    snprintf(s_state.ap_pass, sizeof(s_state.ap_pass), "%08lu",
-             (unsigned long)(esp_random() % 100000000UL));
+    /* 8 random digits, new each time (the QR code carries them): no default password in the air. */
+    snprintf(s_state.ap_pass, sizeof(s_state.ap_pass), "%08lu", (unsigned long)(esp_random() % 100000000UL));
     snprintf((char *)ap.ap.password, sizeof(ap.ap.password), "%s", s_state.ap_pass);
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
     ap.ap.max_connection = 2;
@@ -778,20 +978,41 @@ static void start_ap(void)
     esp_wifi_set_mode(WIFI_MODE_APSTA);
     esp_wifi_set_config(WIFI_IF_AP, &ap);
     snprintf(s_state.ap_ssid, sizeof(s_state.ap_ssid), "%s", (char *)ap.ap.ssid);
-    /* Also on the USB console, in case the display is not working yet. */
     ESP_LOGW(TAG, "setup AP %s password %s -> http://192.168.4.1", s_state.ap_ssid, s_state.ap_pass);
-    snprintf(s_state.ip, sizeof(s_state.ip), "192.168.4.1");
+    if (!s_state.connected) snprintf(s_state.ip, sizeof(s_state.ip), "192.168.4.1");
+    static bool dns_up;
+    if (!dns_up) dns_up = xTaskCreate(dns_task, "dns", 3072, NULL, 3, NULL) == pdPASS;
     s_state.ap_mode = true;
-    report_line("wifi: setup access point %s up", s_state.ap_ssid);
+    report_line("wifi: setup access point %s up (%s)", s_state.ap_ssid, manual ? "asked" : "no network");
+}
+
+static void stop_ap(void)
+{
+    s_ap_stop_at = 0;
+    s_ap_manual = false;
+    s_state.ap_manual = false;
+    if (!s_state.ap_mode) return;
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    s_state.ap_mode = false;
+    s_state.ap_clients = 0;
+    report_line("wifi: setup access point closed");
+}
+
+static int ap_clients(void)
+{
+    wifi_sta_list_t l;
+    if (!s_state.ap_mode || esp_wifi_ap_get_sta_list(&l) != ESP_OK) return 0;
+    return l.num;
 }
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *d = data;
+        s_disc_reason = d ? d->reason : 0;
         s_state.connected = false;
         xEventGroupClearBits(s_ev, EV_GOT_IP);
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        esp_wifi_connect();
+        xEventGroupSetBits(s_ev, EV_DISC); /* net_task reconnects (to the best saved network) */
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = data;
         snprintf(s_state.ip, sizeof(s_state.ip), IPSTR, IP2STR(&e->ip_info.ip));
@@ -799,77 +1020,190 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         xEventGroupSetBits(s_ev, EV_GOT_IP);
         report_line("wifi: connected to \"%s\", ip %s", s_state.ssid, s_state.ip);
         esp_netif_sntp_start();
-        if (s_state.ap_mode) {
-            /* Setup finished: the access point is no longer needed. */
-            esp_wifi_set_mode(WIFI_MODE_STA);
-            s_state.ap_mode = false;
-        }
     }
 }
 
-static bool load_creds(char *ssid, size_t sl, char *pass, size_t pl)
+static const char *reason_text(uint8_t r)
 {
-    nvs_handle_t n;
-    if (nvs_open("net", NVS_READONLY, &n) == ESP_OK) {
-        bool ok = nvs_get_str(n, "ssid", ssid, &sl) == ESP_OK && nvs_get_str(n, "pass", pass, &pl) == ESP_OK;
-        nvs_close(n);
-        if (ok && ssid[0]) return true;
+    switch (r) {
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_AUTH_EXPIRE:
+        return "senha errada: %s";
+    case WIFI_REASON_NO_AP_FOUND:
+        return "%s fora de alcance (só 2,4 GHz)";
+    default:
+        return "%s não respondeu";
     }
-    if (CONFIG_DIALOS_WIFI_SSID[0]) {
-        snprintf(ssid, sl, "%s", CONFIG_DIALOS_WIFI_SSID);
-        snprintf(pass, pl, "%s", CONFIG_DIALOS_WIFI_PASSWORD);
-        return true;
-    }
-    if (dial_sd_mounted()) {
-        static const char *path = DIAL_SD_MOUNT "/dialos/wifi.txt";
-        FILE *f = fopen(path, "r");
-        if (f) {
-            bool ok = fgets(ssid, sl, f) != NULL;
-            if (!fgets(pass, pl, f)) pass[0] = 0;
-            fclose(f);
-            ssid[strcspn(ssid, "\r\n")] = 0;
-            pass[strcspn(pass, "\r\n")] = 0;
-            if (ok && ssid[0]) {
-                /* One-shot bootstrap: keep it in NVS, remove it from the card. */
-                nvs_handle_t n;
-                if (nvs_open("net", NVS_READWRITE, &n) == ESP_OK) {
-                    bool saved = nvs_set_str(n, "ssid", ssid) == ESP_OK && nvs_set_str(n, "pass", pass) == ESP_OK &&
-                                 nvs_commit(n) == ESP_OK;
-                    nvs_close(n);
-                    if (saved && remove(path) == 0) report_line("wifi: wifi.txt imported and deleted from the SD");
-                }
-                return true;
+}
+
+/* One connection attempt; true once there is an IP. */
+static bool wifi_attempt(const wifi_cred_t *c, int timeout_ms)
+{
+    esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(250)); /* let the old link's disconnect event go by */
+    xEventGroupClearBits(s_ev, EV_GOT_IP | EV_DISC);
+    s_disc_reason = 0;
+    connect_sta(c->ssid, c->pass);
+    EventBits_t b = xEventGroupWaitBits(s_ev, EV_GOT_IP | EV_DISC, false, false, pdMS_TO_TICKS(timeout_ms));
+    if (b & EV_GOT_IP) return true;
+    esp_wifi_disconnect();
+    report_line("wifi: \"%s\" failed (reason %u)", c->ssid, s_disc_reason);
+    set_msg(reason_text(s_disc_reason), c->ssid);
+    return false;
+}
+
+/* Strongest saved network in range. */
+static bool pick_best(wifi_cred_t *out)
+{
+    wifi_lock();
+    wifi_scan_run();
+    int best = -1, best_rssi = -1000;
+    for (int i = 0; i < s_scan_n; i++) {
+        for (int k = 0; k < s_saved_n; k++) {
+            if (!strcmp((const char *)s_scan[i].ssid, s_saved[k].ssid) && s_scan[i].rssi > best_rssi) {
+                best = k;
+                best_rssi = s_scan[i].rssi;
             }
         }
     }
-    return false;
+    if (best >= 0) *out = s_saved[best];
+    wifi_unlock();
+    return best >= 0;
+}
+
+void net_wifi_setup(bool open)
+{
+    s_setup_req = open ? 1 : -1;
+    if (s_ev) xEventGroupSetBits(s_ev, EV_REQ);
+}
+
+/* Captive portal DNS: every name is 192.168.4.1 for phones on the setup network. */
+static void dns_task(void *arg)
+{
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(53), .sin_addr.s_addr = htonl(INADDR_ANY)};
+    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(a)) < 0) {
+        ESP_LOGE(TAG, "dns: bind failed");
+        if (s >= 0) close(s);
+        vTaskDelete(NULL);
+    }
+    uint8_t b[512];
+    for (;;) {
+        struct sockaddr_in from;
+        socklen_t fl = sizeof(from);
+        int n = recvfrom(s, b, sizeof(b), 0, (struct sockaddr *)&from, &fl);
+        if (n < 17 || !s_state.ap_mode) continue;
+        if ((ntohl(from.sin_addr.s_addr) & 0xFFFFFF00) != 0xC0A80400) continue; /* 192.168.4.x only */
+        if (b[2] & 0x80) continue;                                           /* not a query */
+        int p = 12;
+        while (p < n && b[p]) p += b[p] + 1;
+        p += 5; /* zero length, qtype, qclass */
+        if (p > n) continue;
+        bool a_rec = b[p - 4] == 0 && b[p - 3] == 1;
+        b[2] = 0x81;
+        b[3] = 0x80;
+        b[4] = 0, b[5] = 1;           /* one question */
+        b[6] = 0, b[7] = a_rec;       /* answer only for A */
+        b[8] = b[9] = b[10] = b[11] = 0;
+        n = p;
+        if (a_rec) {
+            static const uint8_t ans[] = {0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 168, 4, 1};
+            memcpy(b + n, ans, sizeof(ans));
+            n += sizeof(ans);
+        }
+        sendto(s, b, n, 0, (struct sockaddr *)&from, fl);
+    }
 }
 
 static void net_task(void *arg)
 {
-    char ssid[33] = {0}, pass[65] = {0};
-    if (load_creds(ssid, sizeof(ssid), pass, sizeof(pass))) {
-        connect_sta(ssid, pass);
-        if (!(xEventGroupWaitBits(s_ev, EV_GOT_IP, false, true, pdMS_TO_TICKS(20000)) & EV_GOT_IP)) {
-            report_line("wifi: could not join \"%s\" in 20 s", ssid);
-            start_ap();
-        }
-    } else {
-        start_ap();
-    }
-    ota_confirm_if_healthy();
-    /* Stay alive at the lowest priority to refresh the signal strength. */
-    vTaskPrioritySet(NULL, 1);
+    saved_load();
+    bool confirmed = false;
+    int fails = 0;
     for (;;) {
+        int64_t now = esp_timer_get_time();
+        if (s_setup_req > 0) {
+            s_setup_req = 0;
+            start_ap(true);
+        } else if (s_setup_req < 0) {
+            s_setup_req = 0;
+            if (s_state.connected || !s_saved_n) stop_ap();
+            else s_ap_manual = s_state.ap_manual = false; /* still no network: the AP stays */
+        }
+
+        /* A network chosen on the setup page. */
+        wifi_cred_t c;
+        bool have = false;
+        wifi_lock();
+        if (s_try_pending) {
+            c = s_try;
+            memset(&s_try, 0, sizeof(s_try));
+            s_try_pending = false;
+            have = true;
+        }
+        wifi_unlock();
+        if (have) {
+            set_msg("conectando a %s…", c.ssid);
+            if (wifi_attempt(&c, 15000)) {
+                wifi_lock();
+                saved_put_front(&c);
+                wifi_unlock();
+                set_msg("conectado a %s", c.ssid);
+                s_state.join_gen++;
+                if (s_state.ap_mode) s_ap_stop_at = now + 8000000; /* time for the ✓ on the screen */
+                fails = 0;
+            }
+            memset(&c, 0, sizeof(c));
+        }
+
+        if (!s_state.connected) {
+            /* Someone on the setup network: do not disturb it with scans. */
+            if (!ap_clients()) {
+                if (pick_best(&c)) {
+                    set_msg("conectando a %s…", c.ssid);
+                    if (wifi_attempt(&c, 15000)) {
+                        wifi_lock();
+                        saved_put_front(&c); /* most recently used first */
+                        wifi_unlock();
+                        s_state.wifi_msg[0] = 0;
+                        fails = 0;
+                    } else {
+                        fails++;
+                    }
+                    memset(&c, 0, sizeof(c));
+                } else {
+                    fails++;
+                    if (s_saved_n) set_msg("nenhuma rede salva por perto", NULL);
+                }
+            }
+            if (!s_state.connected && !s_state.ap_mode && (!s_saved_n || fails >= 2)) start_ap(false);
+        }
+
+        if (s_state.ap_mode) {
+            s_state.ap_clients = ap_clients();
+            if (s_state.connected && !s_ap_manual && !s_ap_stop_at) s_ap_stop_at = now + 8000000;
+            if (s_ap_manual && now > s_ap_manual_until && !s_state.ap_clients) stop_ap();
+            if (s_ap_stop_at && now > s_ap_stop_at) stop_ap();
+        }
+        if (!confirmed && (s_state.connected || s_state.ap_mode)) {
+            confirmed = true;
+            ota_confirm_if_healthy();
+            vTaskPrioritySet(NULL, 1);
+        }
         wifi_ap_record_t ap;
         if (s_state.connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) s_state.rssi = ap.rssi;
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        int wait = s_state.connected ? 5000 : s_state.ap_mode ? 15000 : 2000;
+        if (s_state.ap_mode && s_state.connected) wait = 1000; /* the AP closes on time */
+        xEventGroupWaitBits(s_ev, EV_DISC | EV_REQ, true, false, pdMS_TO_TICKS(wait));
     }
 }
 
 void net_start(void)
 {
     s_ev = xEventGroupCreate();
+    s_wifi_mtx = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
@@ -911,7 +1245,6 @@ void wifi_scan_run(void)
     }
     s_scan_n = sizeof(s_scan) / sizeof(s_scan[0]);
     esp_wifi_scan_get_ap_records(&s_scan_n, s_scan);
-    report_line("wifi scan: %u networks", s_scan_n);
 }
 
 /* ------------------------------------------------------------ rollback guard */

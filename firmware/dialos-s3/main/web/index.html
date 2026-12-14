@@ -125,7 +125,8 @@ label{font-size:13px;color:var(--dim)}
       <div class="kv" id="net"></div>
       <div class="nets" id="nets"></div>
       <input id="pass" type="password" placeholder="Senha da rede selecionada" autocomplete="off">
-      <div class="row"><button class="ghost" id="scan">Procurar redes</button><button id="join" disabled>Conectar</button></div>
+      <div class="row"><button class="ghost" id="scan">Procurar redes</button><button id="join" disabled>Conectar</button><a class="btn ghost" href="/wifi" style="text-decoration:none;background:#1d2330;color:var(--fg)">Redes salvas</a></div>
+      <div class="sub" style="margin-top:10px">Lugar novo: no Dial, Ajustes → Outra rede Wi-Fi mostra um QR code; a câmera do iPhone entra e a página da rede abre sozinha.</div>
     </section>
 
     <section class="card">
@@ -199,7 +200,7 @@ $('#scan').onclick=async()=>{$('#scan').disabled=true;$('#nets').innerHTML='<div
    document.querySelectorAll('.net').forEach(el=>el.onclick=()=>{document.querySelectorAll('.net').forEach(e=>e.classList.remove('sel'));el.classList.add('sel');selSsid=el.dataset.s;$('#join').disabled=false;$('#pass').focus()})}
   catch(e){toast(esc(e.message))}$('#scan').disabled=false};
 $('#join').onclick=async()=>{try{await j('/api/wifi',{method:'POST',body:JSON.stringify({ssid:selSsid,pass:$('#pass').value})});
-  toast(info&&info.ap_mode?`Conectando a <b>${esc(selSsid)}</b>. Volte o iPad para essa rede e abra <b>dialos.local</b>.`:'Conectando…',9000)}catch(e){toast(esc(e.message))}};
+  toast(info&&info.ap_mode?`Conectando a <b>${esc(selSsid)}</b> (fica salva se conectar). Volte o iPad para essa rede e abra <b>dialos.local</b>.`:'Conectando… fica salva se conectar.',9000)}catch(e){toast(esc(e.message))}};
 let dcBusy=false;
 async function dcRefresh(){try{const d=await j('/api/dialcore');
   $('#dc').innerHTML=`<span>Estado</span><span>${d.alive?'<span class="okc">conectado</span>':'<span class="badc">sem resposta</span>'}</span><span>Firmware</span><span>${esc(d.peer||'—')}</span><span>Ida e volta</span><span>${d.rtt_us?(d.rtt_us/1000).toFixed(1)+' ms':'—'}</span>`;

@@ -123,6 +123,13 @@ static void open_cb(lv_event_t *e)
     ui_shell_open(s_apps[s_sel]);
 }
 
+static void status_click_cb(lv_event_t *e)
+{
+    net_state_t n;
+    net_get_state(&n);
+    if (n.ap_mode || !n.connected) ui_wifi_open();
+}
+
 static void status_tick(lv_timer_t *t)
 {
     if (apps_generation() != s_apps_gen) {
@@ -141,8 +148,8 @@ static void status_tick(lv_timer_t *t)
     net_state_t n;
     net_get_state(&n);
     char wifi[96], pwr[32];
-    if (n.ap_mode) {
-        /* Setup mode: no clock (no internet), the network and its password instead. */
+    if (n.ap_mode && !n.connected) {
+        /* Setup mode: no clock (no internet), the network and its password instead (tap: QR code). */
         lv_obj_set_hidden(s_clock, true);
         lv_obj_align(s_status, LV_ALIGN_TOP_MID, 0, 22);
         lv_obj_set_style_text_color(s_status, DIAL_COLOR_WARN, 0);
@@ -174,6 +181,9 @@ void ui_launcher_build(lv_obj_t *scr)
     lv_obj_align(s_clock, LV_ALIGN_TOP_MID, 0, 22);
     s_status = ui_label(scr, &dial_font_16, DIAL_COLOR_MUTED, "");
     lv_obj_align(s_status, LV_ALIGN_TOP_MID, 0, 58);
+    lv_obj_set_clickable(s_status, true);
+    lv_obj_set_ext_click_area(s_status, 16);
+    lv_obj_add_event_cb(s_status, status_click_cb, LV_EVENT_CLICKED, NULL);
 
     /* The hero: everything that slides when the knob turns. */
     s_hero = lv_obj_create(scr);

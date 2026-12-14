@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d12">
+<title>DialOS · Wi-Fi</title>
+<style>
+:root{--bg:#0b0d12;--card:#141821;--line:#232937;--fg:#e8eaee;--dim:#8a93a3;--acc:#4aa3ff;--ok:#3cc86e;--warn:#f0b428;--bad:#f0463c}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",Roboto,sans-serif}
+main{max-width:520px;margin:0 auto;padding:calc(16px + env(safe-area-inset-top)) 16px 40px}
+h1{font-size:24px;margin:4px 0 2px}.sub{color:var(--dim);font-size:14px}
+h2{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.8px;margin:22px 0 8px}
+.st{margin-top:14px;padding:14px 16px;border-radius:16px;background:var(--card);border:1px solid var(--line)}
+.ok{color:var(--ok)}.bad{color:var(--warn)}
+.list{display:flex;flex-direction:column;gap:6px}
+.net{padding:14px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line)}
+.net .t{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.net .n{font-weight:600;word-break:break-word}.net .m{color:var(--dim);font-size:13px;white-space:nowrap}
+.net form{display:none;margin-top:12px;gap:8px}.net.sel{border-color:var(--acc)}.net.sel form{display:flex}
+input{flex:1;min-width:0;padding:13px 14px;border-radius:12px;border:1px solid var(--line);background:#0f131a;color:var(--fg);font:17px inherit;font-family:inherit}
+button{appearance:none;border:0;border-radius:12px;padding:13px 16px;font:600 16px inherit;font-family:inherit;color:#fff;background:var(--acc)}
+button.g{background:#1d2330;color:var(--fg)}button:disabled{opacity:.4}
+.row{display:flex;gap:8px;margin-top:10px}
+.tip{margin-top:22px;padding:14px 16px;border-radius:16px;background:#12202f;color:#bcd6f2;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Wi-Fi do Dial</h1>
+  <div class="sub">Escolha a rede deste lugar. O Dial guarda até 8 redes e entra sozinho na mais forte que conhecer.</div>
+  <div class="st" id="st">…</div>
+
+  <h2>Redes por perto</h2>
+  <div class="list" id="nets"><div class="sub">procurando…</div></div>
+  <div class="row"><button class="g" id="rescan">Procurar de novo</button><button class="g" id="hid">Rede oculta</button></div>
+  <div class="net" id="hform" style="display:none"><form style="display:flex;flex-direction:column" onsubmit="return go(this.s.value,this.p.value)">
+    <input name="s" placeholder="Nome da rede" autocapitalize="off" autocorrect="off">
+    <input name="p" type="password" placeholder="Senha" autocomplete="off"><button>Conectar</button></form></div>
+
+  <h2>Redes salvas</h2>
+  <div class="list" id="saved"></div>
+
+  <div class="tip"><b>Lugar novo sem Wi-Fi?</b> Salve aqui o <b>Acesso Pessoal</b> do iPhone (o nome do iPhone e a senha
+    em Ajustes → Acesso Pessoal) e deixe <b>Maximizar Compatibilidade</b> ligado: o Dial só enxerga 2,4 GHz.
+    Depois disso, é só ligar o Acesso Pessoal que o Dial entra sozinho.</div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function j(u,o){const r=await fetch(u,o);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d}
+let saved=[],waiting='';
+const bars=r=>r>-55?'▂▄▆█':r>-67?'▂▄▆':r>-77?'▂▄':'▂';
+async function status(){try{const w=await j('/api/wifi');saved=w.saved;
+  let h=w.connected?`<span class="ok">● Conectado a <b>${esc(w.ssid)}</b></span>`:'<span class="bad">● Sem rede</span>';
+  if(w.msg)h+=`<div class="sub" style="margin-top:4px">${esc(w.msg)}</div>`;
+  if(waiting&&w.connected&&w.ssid===waiting)h+='<div class="sub" style="margin-top:6px">Pronto! O Dial mostra ✓ e esta rede de configuração fecha sozinha.</div>';
+  $('#st').innerHTML=h;
+  $('#saved').innerHTML=w.saved.map(s=>`<div class="net"><div class="t"><span class="n">${esc(s)}</span><button class="g" data-f="${esc(s)}" style="padding:8px 12px">Esquecer</button></div></div>`).join('')||'<div class="sub">nenhuma ainda</div>';
+  document.querySelectorAll('[data-f]').forEach(b=>b.onclick=async()=>{if(!confirm('Esquecer '+b.dataset.f+'?'))return;await j('/api/wifi/forget',{method:'POST',body:JSON.stringify({ssid:b.dataset.f})}).catch(()=>{});status()});
+}catch(e){}}
+function go(s,p){s=s.trim();if(!s)return false;
+  j('/api/wifi',{method:'POST',body:JSON.stringify({ssid:s,pass:p})}).then(()=>{waiting=s;$('#st').innerHTML=`Conectando a <b>${esc(s)}</b>…<div class="sub">Se a rede for em outro canal, o iPhone pode sair desta página: olhe a tela do Dial.</div>`}).catch(e=>alert(e.message));
+  return false}
+async function scan(){$('#rescan').disabled=true;$('#nets').innerHTML='<div class="sub">procurando…</div>';
+  try{const n=await j('/api/wifi/scan');n.sort((a,b)=>b.rssi-a.rssi);
+    $('#nets').innerHTML=n.map((x,i)=>`<div class="net" data-i="${i}"><div class="t"><span class="n">${esc(x.ssid)}${x.open?'':' 🔒'}</span><span class="m">${x.saved?'salva · ':''}${bars(x.rssi)}</span></div>
+      <form onsubmit="return go(${esc(JSON.stringify(x.ssid))},this.p.value)">${x.open?'':'<input name="p" type="password" placeholder="Senha" autocomplete="off">'}<button>${x.saved?'Usar':'Conectar'}</button></form></div>`).join('')||'<div class="sub">nenhuma rede 2,4 GHz por perto</div>';
+    document.querySelectorAll('.net[data-i]').forEach(el=>el.querySelector('.t').onclick=()=>{document.querySelectorAll('.net').forEach(e=>e!==el&&e.classList.remove('sel'));el.classList.toggle('sel');const i=el.querySelector('input');if(i)i.focus()});
+  }catch(e){$('#nets').innerHTML='<div class="sub">não deu para procurar agora</div>'}
+  $('#rescan').disabled=false}
+$('#rescan').onclick=scan;$('#hid').onclick=()=>{const f=$('#hform');f.style.display=f.style.display?'':'none'};
+status();scan();setInterval(status,2000);
+</script>
+</body>
+</html>

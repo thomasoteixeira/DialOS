@@ -32,6 +32,11 @@ void ui_shell_close(void);  /* close the open app now (its back handler is not a
 const dial_app_t *ui_shell_app(void); /* the open app, or NULL */
 bool ui_shell_busy(void);   /* an update is on screen: keep it awake */
 
+/* Wi-Fi setup screen (QR code for the iPhone), ui_wifi.c */
+void ui_wifi_build(void);
+void ui_wifi_open(void); /* Ajustes > Wi-Fi: open the setup network now */
+bool ui_wifi_visible(void);
+
 /* Helpers shared by apps. */
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text);
 lv_obj_t *ui_button(lv_obj_t *parent, const char *text, lv_color_t bg, lv_event_cb_t cb);
