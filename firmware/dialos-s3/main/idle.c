@@ -1,5 +1,6 @@
 /* Idle policy and the always-on clock (see idle.h). */
 #include "idle.h"
+#include "power.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -180,11 +181,8 @@ static void clock_update(void)
 
     net_state_t n;
     net_get_state(&n);
-    const char *bat = s_usb ? LV_SYMBOL_CHARGE : s_batt > 80 ? LV_SYMBOL_BATTERY_FULL
-                                               : s_batt > 55 ? LV_SYMBOL_BATTERY_3
-                                               : s_batt > 30 ? LV_SYMBOL_BATTERY_2
-                                               : s_batt > 10 ? LV_SYMBOL_BATTERY_1
-                                                             : LV_SYMBOL_BATTERY_EMPTY;
+    power_t pw = {.usb = s_usb, .pct = s_batt};
+    const char *bat = power_icon(&pw);
     if (s_usb) snprintf(b, sizeof(b), "%s   %s", n.connected ? LV_SYMBOL_WIFI : "", bat);
     else snprintf(b, sizeof(b), "%s   %s %d%%", n.connected ? LV_SYMBOL_WIFI : "", bat, s_batt);
     set_if_changed(s_status, b);
@@ -373,10 +371,11 @@ static void tick(lv_timer_t *t)
     }
     if (now - s_batt_t > 5000000 || !s_batt_t) {
         s_batt_t = now;
-        s_usb = dial_power_on_usb();
-        s_batt = dial_power_battery_pct();
-        if (s_usb || s_batt >= 30) s_low_batt = false;
-        else if (s_batt <= 20) s_low_batt = true;
+        power_t p;
+        power_get(&p);
+        s_usb = p.usb;
+        s_batt = p.pct;
+        s_low_batt = p.low;
     }
 
     int64_t last = dial_ui_last_input_us();

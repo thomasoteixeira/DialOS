@@ -1,4 +1,5 @@
 #include "screen.h"
+#include "power.h"
 
 #include "dial_bsp.h"
 #include "settings.h"
@@ -28,9 +29,9 @@ int screen_wanted_mhz(void)
 {
     int m = screen_mode();
     if (m != SCREEN_AUTO) return m;
-    int pct = dial_power_battery_pct(); /* -1 on USB */
-    if (pct < 0 || pct >= 30) s_low = false;
-    else if (pct <= 20) s_low = true;
+    power_t p;
+    power_get(&p);
+    s_low = p.low;
     return s_low ? 40 : 80;
 }
 

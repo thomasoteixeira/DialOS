@@ -99,6 +99,10 @@ uint8_t dial_ui_brightness(void);
 typedef enum { DIAL_WAKE_KNOB, DIAL_WAKE_TOUCH_DOWN, DIAL_WAKE_TOUCH_UP } dial_wake_ev_t;
 typedef void (*dial_wake_cb_t)(dial_wake_ev_t ev, int pulses);
 int64_t dial_ui_last_input_us(void);
+/* Upper limit for the backlight whatever asks (low battery); 100 = none. */
+void dial_ui_set_backlight_cap(uint8_t pct);
+/* Backlight level on the panel right now, 0..100 (fades included). */
+uint8_t dial_ui_backlight_shown(void);
 void dial_ui_set_backlight_override(int pct, bool fade);
 void dial_ui_arm_wake_gate(dial_wake_cb_t cb);
 void dial_ui_disarm_wake_gate(void);

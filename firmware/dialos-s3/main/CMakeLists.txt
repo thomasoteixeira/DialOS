@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "main.c" "net.c" "link.c" "dcota.c" "settings.c" "screen.c"
          "ui_shell.c" "ui_launcher.c" "app_settings.c" "app_soon.c"
-         "ha.c" "app_casa.c" "idle.c" "pin.c" "apps.c" "rt.c" "ui_wifi.c" "metrics.c"
+         "ha.c" "app_casa.c" "idle.c" "pin.c" "apps.c" "rt.c" "ui_wifi.c" "metrics.c" "power.c"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "web/index.html" "web/wifi.html"
     PRIV_REQUIRES dial_bsp dial_ui dialink dialink_node lvgl

@@ -29,6 +29,7 @@
 #include "screen.h"
 #include "settings.h"
 #include "metrics.h"
+#include "power.h"
 #include "ui.h"
 
 /* ------------------------------------------------------------ sensitivity */
@@ -335,9 +336,13 @@ static void tick(void)
     else if (0) lv_label_set_text_fmt(s_vals[R_WIFI], "%s · %d dBm", n.ssid, n.rssi);
     else lv_label_set_text(s_vals[R_WIFI], "conectando...");
     lv_label_set_text_fmt(s_vals[R_IP], "%s", n.connected ? "dialos.local" : n.ip);
-    if (dial_power_on_usb()) lv_label_set_text_fmt(s_vals[R_POWER], "USB · %d mV", mv);
-    else lv_label_set_text_fmt(s_vals[R_POWER], "bateria %d%% · %d.%02d V", dial_power_battery_pct(),
-                               mv / 1000, (mv % 1000) / 10);
+    power_t pw;
+    power_get(&pw);
+    if (pw.usb) lv_label_set_text_fmt(s_vals[R_POWER], "na tomada (USB) · %d mV", mv);
+    else if (pw.minutes_left >= 0)
+        lv_label_set_text_fmt(s_vals[R_POWER], "bateria %d%% · ~%dh%02d · %d.%02d V", pw.pct, pw.minutes_left / 60,
+                              pw.minutes_left % 60, pw.mv / 1000, (pw.mv % 1000) / 10);
+    else lv_label_set_text_fmt(s_vals[R_POWER], "bateria %d%% · %d.%02d V", pw.pct, pw.mv / 1000, (pw.mv % 1000) / 10);
     lv_label_set_text(s_vals[R_CORE], dcota_status_line());
     lv_label_set_text_fmt(s_vals[R_UI], "%u fps · %u ms/quadro · %d MHz", (unsigned)fps, (unsigned)fms,
                           dial_ui_lcd_mhz());

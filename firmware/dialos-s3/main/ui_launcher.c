@@ -10,6 +10,7 @@
 #include "apps.h"
 #include "dial_bsp.h"
 #include "net.h"
+#include "power.h"
 #include "ui.h"
 
 void ui_shell_open(const dial_app_t *app);
@@ -164,14 +165,15 @@ static void status_tick(lv_timer_t *t)
     } else {
         snprintf(wifi, sizeof(wifi), LV_SYMBOL_WIFI " ...");
     }
-    int pct = dial_power_battery_pct();
-    if (pct < 0) {
-        snprintf(pwr, sizeof(pwr), LV_SYMBOL_USB);
+    power_t pw;
+    power_get(&pw);
+    if (pw.usb) {
+        /* plugged in: the bolt breathes (charging or full: the hardware cannot tell) */
+        snprintf(pwr, sizeof(pwr), "%s", (lv_tick_get() / 1000) % 2 ? LV_SYMBOL_CHARGE : LV_SYMBOL_USB);
     } else {
-        const char *b = pct > 80 ? LV_SYMBOL_BATTERY_FULL : pct > 55 ? LV_SYMBOL_BATTERY_3
-                      : pct > 30 ? LV_SYMBOL_BATTERY_2 : pct > 10 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
-        snprintf(pwr, sizeof(pwr), "%s %d%%", b, pct);
+        snprintf(pwr, sizeof(pwr), "%s %d%%", power_icon(&pw), pw.pct);
     }
+    lv_obj_set_style_text_color(s_status, !pw.usb && pw.low ? DIAL_COLOR_BAD : DIAL_COLOR_MUTED, 0);
     lv_label_set_text_fmt(s_status, "%s   %s", wifi, pwr);
 }
 

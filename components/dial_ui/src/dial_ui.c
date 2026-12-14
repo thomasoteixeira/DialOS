@@ -36,6 +36,7 @@ static void (*s_build)(void);
 static uint8_t s_bright = 70;
 static volatile bool s_fading;
 static volatile int s_bl_override = -1; /* -1 = s_bright */
+static volatile uint8_t s_bl_cap = 100;  /* low battery limit */
 static volatile uint8_t s_bl_target, s_bl_shown;
 static volatile int64_t s_last_input_us;
 static volatile bool s_gate;
@@ -118,6 +119,7 @@ void dial_ui_set_backlight_override(int pct, bool fade)
 {
     s_bl_override = pct > 100 ? 100 : pct;
     s_bl_target = s_bl_override >= 0 ? (uint8_t)s_bl_override : s_bright;
+    if (s_bl_target > s_bl_cap) s_bl_target = s_bl_cap;
     if (!s_frame_ok) return; /* the first-frame fade-in will reach the target */
     if (fade) {
         s_fading = true;
@@ -127,6 +129,19 @@ void dial_ui_set_backlight_override(int pct, bool fade)
         s_bl_shown = s_bl_target;
         dial_lcd_backlight(s_bl_shown);
     }
+}
+
+void dial_ui_set_backlight_cap(uint8_t pct)
+{
+    if (pct > 100) pct = 100;
+    if (pct == s_bl_cap) return;
+    s_bl_cap = pct;
+    dial_ui_set_backlight_override(s_bl_override, true);
+}
+
+uint8_t dial_ui_backlight_shown(void)
+{
+    return s_bl_shown;
 }
 
 int64_t dial_ui_last_input_us(void)

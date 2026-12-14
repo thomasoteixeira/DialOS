@@ -82,6 +82,14 @@ bateria / sem bateria detectada, ícone dinâmico na barra de status (nível em 
 ao carregar), estimativa de tempo restante, aviso em 20 % e 10 %, e ações automáticas na bateria fraca
 (tela a 40 MHz já existe; brilho reduzido e, abaixo de 5 %, desligamento seguro). Página Energia em
 Ajustes com histórico curto. Validar em bancada quando a bateria for instalada.
+**v0.11.0 (software pronto, validar com a bateria):** `power.c`, um só amostrador por segundo para
+todos (launcher, relógio, velocidade da tela, Ajustes, WebUI). Na bateria: tensão filtrada, compensada
+pela queda sob o backlight (`SAG_MV_PER_PCT`, a calibrar), curva LiPo de 11 pontos, % que só desce (sobe
+com +3 %), tempo restante pela inclinação dos últimos 30 min. 20 %: aviso, brilho limitado a 50 %, tela
+a 40 MHz, sem relógio sempre ligado (volta em 30 %). 10 %: aviso. 5 % por 30 s: desligamento seguro
+(deep sleep; acorda a cada 5 min e só volta com USB). No USB o raio da barra pisca: o hardware não
+diz se está carregando ou cheia (o trilho esconde a bateria e não há pino de estado conhecido do
+carregador). Limite: o DialCore consome ~50 mA sempre (sem enable), mesmo com o S3 dormindo.
 
 - BSP `dial_bsp` com os resultados da Fase 0 (sem detecção quando já se sabe a resposta).
 - LVGL 9.x fixado, com flush pelas faixas de DMA, tema redondo e fontes pré-renderizadas.

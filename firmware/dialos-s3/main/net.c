@@ -45,6 +45,7 @@
 #include "dcota.h"
 #include "apps.h"
 #include "metrics.h"
+#include "power.h"
 #include "ha.h"
 #include "pin.h"
 #include "link.h"
@@ -251,6 +252,11 @@ static esp_err_t h_info(httpd_req_t *req)
     cJSON_AddStringToObject(r, "ssid", s_state.ssid);
     cJSON_AddBoolToObject(r, "ap_mode", s_state.ap_mode);
     cJSON_AddNumberToObject(r, "battery_mv", dial_power_rail_mv());
+    power_t pw;
+    power_get(&pw);
+    cJSON_AddBoolToObject(r, "usb", pw.usb);
+    cJSON_AddNumberToObject(r, "battery_pct", pw.pct);
+    cJSON_AddNumberToObject(r, "battery_minutes_left", pw.minutes_left);
     cJSON_AddStringToObject(r, "ota_default_url", CONFIG_DIALOS_OTA_DEFAULT_URL);
     cJSON_AddNumberToObject(r, "heap_internal", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(r, "heap_psram", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

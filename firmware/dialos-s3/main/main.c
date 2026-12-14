@@ -18,6 +18,7 @@
 #include "settings.h"
 #include "apps.h"
 #include "metrics.h"
+#include "power.h"
 #include "ui.h"
 
 static const char *TAG = "dialos";
@@ -33,6 +34,7 @@ void app_main(void)
     ESP_LOGI(TAG, "DialOS %s", esp_app_get_description()->version);
 
     dial_power_init();
+    power_boot_check(); /* woke from the empty-battery sleep without USB: back to sleep */
     dial_sd_mount();
 
     dial_ui_cfg_t ui = {.lcd_pclk_mhz = screen_wanted_mhz(), /* Ajustes > Tela */
@@ -43,6 +45,7 @@ void app_main(void)
                         .knob_divisor = (uint8_t)ajustes_knob_divisor(ajustes_knob_level())};
     if (settings_get_u8("rot", 0)) ui.rotate180 = true;
     ESP_ERROR_CHECK(dial_ui_start(&ui, ui_shell_build));
+    power_start(); /* battery %, warnings, low-battery limits */
 
     link_start();
     net_start();
