@@ -1,6 +1,7 @@
 /* Exit measurements (see metrics.h). */
 #include "metrics.h"
 
+#include "esp_attr.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
 #include <string.h>
 
 #include "dial_ui.h"
@@ -88,7 +89,7 @@ void metrics_get(metrics_t *out)
     out->boot_from_power = s_boot_power;
     out->internal_min = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     if (!s_ring) return;
-    static metrics_sample_t v[METRICS_SAMPLES];
+    EXT_RAM_BSS_ATTR static metrics_sample_t v[METRICS_SAMPLES];
     int n = metrics_samples(v, METRICS_SAMPLES);
     out->n = n;
     out->internal_slope = slope(v, n, false, &out->hours);

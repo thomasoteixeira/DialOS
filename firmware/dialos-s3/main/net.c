@@ -37,6 +37,7 @@
  *  after the health check in ota_confirm_if_healthy() (UI drew a frame, web
  *  server up, network reachable), otherwise it rolls back.
  */
+#include "esp_attr.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +63,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
+#include "esp_tls.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -126,7 +128,7 @@ static void saved_store(void);
 /* ------------------------------------------------------------ OTA state */
 static volatile int s_ota_pct = -1; /* -1 idle, 0..100 running */
 static volatile ota_phase_t s_ota_phase = OTA_IDLE;
-static char s_ota_msg[64];
+static char s_ota_msg[128];
 static char s_ota_version[32];
 
 void net_get_state(net_state_t *out)
@@ -362,9 +364,52 @@ fail:
     if (begun) esp_ota_abort(h);
 fail_nobegin:
     httpd_resp_set_status(req, "400 Bad Request");
-    char err[128];
+    char err[176];
     snprintf(err, sizeof(err), "{\"ok\":false,\"error\":\"%s\"}", s_ota_msg);
     return httpd_resp_sendstr(req, err);
+}
+
+/* Why a download did not start: the last HTTP status and TLS error seen, and
+ * the host (GitHub redirects to its CDN). Shown on the screen, since the Dial
+ * has no log to read. */
+static struct {
+    int status, tls;
+    char host[40];
+} s_dg;
+
+static esp_err_t ota_http_ev(esp_http_client_event_t *e)
+{
+    switch (e->event_id) {
+    case HTTP_EVENT_ON_CONNECTED: {
+        char u[96] = "";
+        esp_http_client_get_url(e->client, u, sizeof(u));
+        const char *h = strstr(u, "://");
+        h = h ? h + 3 : u;
+        snprintf(s_dg.host, sizeof(s_dg.host), "%.*s", (int)strcspn(h, "/:?"), h);
+        break;
+    }
+    case HTTP_EVENT_ON_HEADER: s_dg.status = esp_http_client_get_status_code(e->client); break;
+    case HTTP_EVENT_DISCONNECTED: {
+        int tls = 0;
+        if (e->data && esp_tls_get_and_clear_last_error((esp_tls_error_handle_t)e->data, &tls, NULL) != ESP_OK && tls)
+            s_dg.tls = tls;
+        break;
+    }
+    default: break;
+    }
+    return ESP_OK;
+}
+
+static void ota_diag_msg(char *m, size_t n, esp_err_t e)
+{
+    unsigned ram = (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024);
+    if (s_dg.status >= 400)
+        snprintf(m, n, "GitHub respondeu HTTP %d (%.39s)", s_dg.status, s_dg.host);
+    else if (s_dg.tls)
+        snprintf(m, n, "conexão segura falhou: -0x%04x em %.39s · RAM %u KB", (unsigned)-s_dg.tls, s_dg.host, ram);
+    else
+        snprintf(m, n, "não conectou: %.24s%s%.39s · RAM %u KB", esp_err_to_name(e), s_dg.host[0] ? " em " : "",
+                 s_dg.host, ram);
 }
 
 static void url_ota_task(void *arg)
@@ -377,6 +422,7 @@ static void url_ota_task(void *arg)
         .keep_alive_enable = true,
         .buffer_size = 4096,
         .buffer_size_tx = 2048,
+        .event_handler = ota_http_ev,
     };
     esp_https_ota_config_t cfg = {.http_config = &http};
     esp_https_ota_handle_t h = NULL;
@@ -386,14 +432,16 @@ static void url_ota_task(void *arg)
     for (int i = 0; i < 600 && dcota_busy(); i++) vTaskDelay(pdMS_TO_TICKS(500));
     esp_err_t be = ESP_FAIL;
     for (int i = 0; i < 3; i++) { /* TLS/DNS hiccups (often HA connecting at the same time) */
+        memset(&s_dg, 0, sizeof(s_dg));
         be = esp_https_ota_begin(&cfg, &h);
         if (be == ESP_OK) break;
         h = NULL;
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
     if (be != ESP_OK) {
-        char m[64];
-        snprintf(m, sizeof(m), "download não iniciou (%s)", esp_err_to_name(be));
+        char m[128];
+        ota_diag_msg(m, sizeof(m), be);
+        report_line("ota: %s", m);
         ota_set(OTA_FAILED, -1, m);
         goto out;
     }
@@ -725,7 +773,7 @@ static esp_err_t h_ha_get(httpd_req_t *req)
         cJSON_AddBoolToObject(o, "has_token", tok);
         cJSON_AddStringToObject(o, "status", conn[c]);
         cJSON_AddStringToObject(o, "message", msg);
-        static ha_entity_t e[HA_MAX_ENT]; /* httpd task only */
+        EXT_RAM_BSS_ATTR static ha_entity_t e[HA_MAX_ENT]; /* httpd task only */
         int n = ha_entities(i, e, HA_MAX_ENT);
         cJSON_AddNumberToObject(o, "count", n);
         cJSON *list = cJSON_AddArrayToObject(o, "items");
@@ -820,7 +868,7 @@ static esp_err_t h_metrics(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "internal_slope_bph", m.internal_slope);
     cJSON_AddNumberToObject(o, "psram_slope_bph", m.psram_slope);
     cJSON_AddNumberToObject(o, "internal_min", m.internal_min);
-    static metrics_sample_t v[METRICS_SAMPLES];
+    EXT_RAM_BSS_ATTR static metrics_sample_t v[METRICS_SAMPLES];
     int k = metrics_samples(v, METRICS_SAMPLES);
     cJSON *a = cJSON_AddArrayToObject(o, "samples"); /* [min, internal, psram, largest] */
     for (int i = 0; i < k; i++) {

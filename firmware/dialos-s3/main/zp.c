@@ -874,7 +874,8 @@ void zp_start(void)
         s_points = heap_caps_calloc(POINTS_MAX, 32, MALLOC_CAP_SPIRAM);
         s_pt = heap_caps_calloc(POINTS_MAX * 2, sizeof(zp_point_t), MALLOC_CAP_SPIRAM);
         s_mx = xSemaphoreCreateMutex();
-        s_rx = xStreamBufferCreate(8192, 1);
+        /* PSRAM: internal RAM is what TLS (OTA, Home Assistant) runs short of */
+        s_rx = xStreamBufferCreateWithCaps(8192, 1, MALLOC_CAP_SPIRAM);
         if (!z || !s_points || !s_pt || !s_mx || !s_rx) return;
         zp_init(z, 0x238b, 25);
         xTaskCreatePinnedToCore(task, "zprobe", 6144, NULL, 5, &s_task, 0);

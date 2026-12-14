@@ -13,6 +13,7 @@
  * locking and closing are one deliberate tap there; disarming, unlocking and
  * opening also take the Dial PIN, entered with the knob (docs/04 §5).
  */
+#include "esp_attr.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,7 +36,7 @@ static uint32_t s_color;
 static lv_obj_t *s_list, *s_status, *s_dot;
 static lv_obj_t *s_rows[HA_MAX_ENT], *s_icons[HA_MAX_ENT], *s_vals[HA_MAX_ENT];
 static int s_n_rows, s_focus;
-static ha_entity_t s_ent[HA_MAX_ENT];
+EXT_RAM_BSS_ATTR static ha_entity_t s_ent[HA_MAX_ENT];
 static int s_n_ent;
 static uint32_t s_gen;
 static lv_timer_t *s_timer;
@@ -673,7 +674,7 @@ static void refresh(bool force)
                                      : c == HA_UNCONFIGURED ? DIAL_COLOR_MUTED
                                                             : DIAL_COLOR_BAD, 0);
 
-    static ha_entity_t prev[HA_MAX_ENT];
+    EXT_RAM_BSS_ATTR static ha_entity_t prev[HA_MAX_ENT];
     int pn = s_n_ent;
     memcpy(prev, s_ent, sizeof(prev));
     s_n_ent = ha_entities(s_house, s_ent, HA_MAX_ENT);

@@ -13,6 +13,7 @@
  */
 #include "ha.h"
 
+#include "esp_attr.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,7 +86,7 @@ typedef struct {
     int64_t ev_us; /* when the last entity change arrived (event -> pixel) */
 } house_t;
 
-static house_t s_h[HA_HOUSES];
+EXT_RAM_BSS_ATTR static house_t s_h[HA_HOUSES];
 static const char *const s_names[HA_HOUSES] = {"Casa Araruama", "Casa São Paulo"};
 
 /* ------------------------------------------------------------ helpers */

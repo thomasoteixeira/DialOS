@@ -136,7 +136,9 @@ static uint8_t *download(const char *url, size_t *out_len)
         break;
     }
     if (total <= 0 || total > DC_MAX_IMAGE) {
-        if (total == -1 && oe != ESP_OK) snprintf(s_msg, sizeof(s_msg), "download não iniciou (%s)", esp_err_to_name(oe));
+        if (total == -1 && oe != ESP_OK)
+            snprintf(s_msg, sizeof(s_msg), "download não iniciou (%s · RAM %u KB)", esp_err_to_name(oe),
+                     (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
         else if (total == -1) snprintf(s_msg, sizeof(s_msg), "download sem resposta do GitHub");
         else if (total > DC_MAX_IMAGE || total == 0) snprintf(s_msg, sizeof(s_msg), "tamanho inválido");
         goto out;
