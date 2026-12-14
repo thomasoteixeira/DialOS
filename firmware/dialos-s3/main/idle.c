@@ -16,18 +16,24 @@ typedef enum { ST_ACTIVE, ST_DIM, ST_CLOCK, ST_OFF } state_t;
 static const int s_dim_opts[] = {15, 30, 60, 120, 300, 0};     /* seconds, 0 = never */
 static const int s_off_opts[] = {60, 120, 300, 600, 1800, 0};  /* seconds since the last input */
 static const char *const s_clock_names[] = {"sempre", "só no USB", "não"};
+static const char *const s_unlock_names[] = {"leve", "médio", "firme"};
 #define N_DIM (sizeof(s_dim_opts) / sizeof(s_dim_opts[0]))
 #define N_OFF (sizeof(s_off_opts) / sizeof(s_off_opts[0]))
 
 static state_t s_state = ST_ACTIVE;
 static lv_timer_t *s_timer;
 static bool s_keep, s_low_batt, s_wake;
+static int64_t s_active_since; /* last unlock: counts as input */
+/* unlock attempt */
+static bool s_attempt, s_touching, s_unlock_anim;
+static int s_prog, s_touch_from, s_last_quarter; /* progress 0..1000 */
+static int64_t s_knob_t, s_touch_t0;
 static int64_t s_batt_t;
 static bool s_usb = true;
 static int s_batt = 100;
 
 /* clock layer */
-static lv_obj_t *s_clock, *s_time, *s_date, *s_status;
+static lv_obj_t *s_clock, *s_time, *s_date, *s_status, *s_ring;
 static char s_last_time[16];
 
 /* ------------------------------------------------------------ settings */
@@ -48,6 +54,12 @@ static int clock_mode(void)
 {
     uint8_t m = settings_get_u8("aod", 0); /* sempre */
     return m < 3 ? m : 0;
+}
+
+static int unlock_level(void)
+{
+    uint8_t l = settings_get_u8("unlk", 1); /* médio */
+    return l < 3 ? l : 1;
 }
 
 int idle_clock_brightness(void)
@@ -76,6 +88,7 @@ const char *idle_setting_text(int which)
     switch (which) {
     case IDLE_SET_DIM: return secs_text(s_dim_opts[dim_idx()]);
     case IDLE_SET_OFF: return secs_text(s_off_opts[off_idx()]);
+    case IDLE_SET_UNLOCK: return s_unlock_names[unlock_level()];
     default: return s_clock_names[clock_mode()];
     }
 }
@@ -85,6 +98,7 @@ void idle_setting_next(int which)
     switch (which) {
     case IDLE_SET_DIM: settings_set_u8("dim", (uint8_t)((dim_idx() + 1) % N_DIM)); break;
     case IDLE_SET_OFF: settings_set_u8("off", (uint8_t)((off_idx() + 1) % N_OFF)); break;
+    case IDLE_SET_UNLOCK: settings_set_u8("unlk", (uint8_t)((unlock_level() + 1) % 3)); break;
     default: settings_set_u8("aod", (uint8_t)((clock_mode() + 1) % 3)); break;
     }
 }
@@ -121,6 +135,21 @@ static void clock_build(void)
     lv_obj_align(s_status, LV_ALIGN_CENTER, 0, -92);
     s_date = small(s_clock, &dial_font_20, DIAL_COLOR_MUTED);
     lv_obj_align(s_date, LV_ALIGN_CENTER, 0, 88);
+
+    /* Unlock ring along the bezel, filled by the knob or a held finger. */
+    s_ring = lv_arc_create(s_clock);
+    lv_obj_set_size(s_ring, 352, 352);
+    lv_obj_center(s_ring);
+    lv_arc_set_rotation(s_ring, 270);
+    lv_arc_set_bg_angles(s_ring, 0, 360);
+    lv_arc_set_range(s_ring, 0, 1000);
+    lv_obj_remove_style(s_ring, NULL, LV_PART_KNOB);
+    lv_obj_set_clickable(s_ring, false);
+    lv_obj_set_style_arc_width(s_ring, 6, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_ring, 6, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_ring, DIAL_COLOR_SURFACE, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(s_ring, DIAL_COLOR_ACCENT, LV_PART_INDICATOR);
+    lv_obj_set_hidden(s_ring, true);
 }
 
 static void set_if_changed(lv_obj_t *l, const char *t)
@@ -164,21 +193,26 @@ static void clock_update(void)
 
 /* ------------------------------------------------------------ policy */
 
-static void wake_cb(void)
+static bool clock_allowed(void)
 {
-    s_wake = true;
-    if (s_timer) lv_timer_ready(s_timer);
+    int m = clock_mode();
+    if (m == 2) return false;
+    if (m == 1 && !s_usb) return false;
+    return !s_low_batt;
 }
+
+static void wake_cb(dial_wake_ev_t ev, int pulses);
 
 static void enter(state_t st)
 {
     if (st == s_state) return;
     state_t was = s_state;
     s_state = st;
-    lv_obj_set_hidden(s_clock, st != ST_CLOCK);
+    if (!s_unlock_anim) lv_obj_set_hidden(s_clock, st != ST_CLOCK);
     switch (st) {
     case ST_ACTIVE:
         dial_ui_disarm_wake_gate();
+        s_active_since = esp_timer_get_time();
         dial_ui_set_backlight_override(-1, was == ST_DIM); /* from dark: instant */
         break;
     case ST_DIM: {
@@ -200,17 +234,140 @@ static void enter(state_t st)
     }
 }
 
-static bool clock_allowed(void)
+/* ---- unlock: turn the knob or hold a finger; the ring fills and the screen
+ * brightens with it. Letting go before the end fades it back. */
+
+static const int s_unlock_pulses[] = {1, 6, 12};  /* knob pulses (~40 per turn) */
+static const int s_unlock_hold_ms[] = {0, 400, 800};
+
+static int base_backlight(void)
 {
-    int m = clock_mode();
-    if (m == 2) return false;
-    if (m == 1 && !s_usb) return false;
-    return !s_low_batt;
+    return s_state == ST_CLOCK ? idle_clock_brightness() : 0;
+}
+
+static void attempt_start(void)
+{
+    if (s_attempt) return;
+    s_attempt = true;
+    s_prog = 0;
+    s_last_quarter = 0;
+    if (s_state == ST_OFF) {
+        s_last_time[0] = 0;
+        clock_update();
+        lv_obj_set_hidden(s_clock, false); /* from black: show the clock as it lights up */
+    }
+    lv_arc_set_value(s_ring, 0);
+    lv_obj_set_hidden(s_ring, false);
+    lv_timer_set_period(s_timer, 30);
+}
+
+static void attempt_end(void)
+{
+    s_attempt = false;
+    s_touching = false;
+    lv_obj_set_hidden(s_ring, true);
+    lv_timer_set_period(s_timer, 250);
+}
+
+static void fade_exec(void *obj, int32_t v)
+{
+    lv_obj_set_style_opa(obj, (lv_opa_t)v, 0);
+}
+
+static void fade_done(lv_anim_t *a)
+{
+    s_unlock_anim = false;
+    lv_obj_set_hidden(s_clock, s_state != ST_CLOCK);
+    lv_obj_set_style_opa(s_clock, LV_OPA_COVER, 0);
+}
+
+static void unlock(void)
+{
+    attempt_end();
+    dial_haptic_play(DIAL_HAPTIC_CLICK);
+    /* The clock dissolves into the screen underneath, already at full brightness. */
+    s_unlock_anim = true;
+    lv_obj_set_hidden(s_clock, false);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_clock);
+    lv_anim_set_exec_cb(&a, fade_exec);
+    lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+    lv_anim_set_duration(&a, 220);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_completed_cb(&a, fade_done);
+    lv_anim_start(&a);
+    enter(ST_ACTIVE);
+}
+
+static void wake_cb(dial_wake_ev_t ev, int pulses)
+{
+    int64_t now = esp_timer_get_time();
+    int lvl = unlock_level();
+    if (s_state == ST_ACTIVE) return;
+    if (s_state == ST_DIM || lvl == 0) {
+        /* still in use (dim) or "leve": any touch or turn wakes */
+        if (ev != DIAL_WAKE_TOUCH_UP) {
+            s_wake = true;
+            lv_timer_ready(s_timer);
+        }
+        return;
+    }
+    switch (ev) {
+    case DIAL_WAKE_KNOB:
+        attempt_start();
+        s_prog += (pulses < 0 ? -pulses : pulses) * 1000 / s_unlock_pulses[lvl];
+        s_knob_t = now;
+        break;
+    case DIAL_WAKE_TOUCH_DOWN:
+        attempt_start();
+        s_touching = true;
+        s_touch_t0 = now;
+        s_touch_from = s_prog;
+        break;
+    case DIAL_WAKE_TOUCH_UP:
+        s_touching = false;
+        s_knob_t = now; /* a short grace before it fades back */
+        break;
+    }
+    lv_timer_ready(s_timer);
+}
+
+static void attempt_tick(int64_t now)
+{
+    int lvl = unlock_level();
+    if (s_touching) {
+        int p = s_touch_from + (int)((now - s_touch_t0) / 1000 * 1000 / s_unlock_hold_ms[lvl]);
+        if (p > s_prog) s_prog = p;
+    } else if (now - s_knob_t > 500000) {
+        s_prog -= 70; /* back to dark in ~0.4 s */
+    }
+    if (s_prog >= 1000) {
+        unlock();
+        return;
+    }
+    if (s_prog <= 0) {
+        s_prog = 0;
+        attempt_end();
+        if (s_state == ST_OFF) lv_obj_set_hidden(s_clock, true);
+        dial_ui_set_backlight_override(base_backlight(), false);
+        return;
+    }
+    int q = s_prog / 250;
+    if (q > s_last_quarter) dial_haptic_play(DIAL_HAPTIC_TICK);
+    s_last_quarter = q;
+    lv_arc_set_value(s_ring, s_prog);
+    int base = base_backlight(), full = dial_ui_brightness();
+    dial_ui_set_backlight_override(base + (full - base) * s_prog / 1000, false);
 }
 
 static void tick(lv_timer_t *t)
 {
     int64_t now = esp_timer_get_time();
+    if (s_attempt) {
+        attempt_tick(now);
+        return;
+    }
     if (now - s_batt_t > 5000000 || !s_batt_t) {
         s_batt_t = now;
         s_usb = dial_power_on_usb();
@@ -219,11 +376,13 @@ static void tick(lv_timer_t *t)
         else if (s_batt <= 20) s_low_batt = true;
     }
 
-    int64_t idle_s = (now - dial_ui_last_input_us()) / 1000000;
+    int64_t last = dial_ui_last_input_us();
+    if (s_active_since > last) last = s_active_since;
+    int64_t idle_s = (now - last) / 1000000;
     int dim = s_dim_opts[dim_idx()], off = s_off_opts[off_idx()];
     state_t want = ST_ACTIVE;
     if (s_wake) {
-        s_wake = false; /* the input that woke us also reset the idle time */
+        s_wake = false;
     } else if (s_keep || ui_shell_busy()) {
         want = ST_ACTIVE;
     } else if (off && idle_s >= off) {

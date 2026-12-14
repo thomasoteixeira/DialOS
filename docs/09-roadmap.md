@@ -67,6 +67,11 @@ Modos: sempre / só no USB / não; na bateria ≤ 20 % vira tela apagada (volta 
 primeiro toque ou giro só acorda (nunca aciona nada); OTA em andamento mantém a tela acesa. PWM do
 backlight passou a 10 bits para ter degraus finos perto do preto.
 **v0.6.1:** relógio maior e sem o estado do alarme.
+**v0.6.2:** desbloqueio a partir do relógio ou da tela apagada, com esforço ajustável em Ajustes →
+Desbloqueio: leve (qualquer toque/giro), médio (~1/6 de volta ou segurar 0,4 s), firme (~1/3 de volta
+ou 0,8 s). Um anel na borda enche e o backlight sobe junto; ao completar, clique háptico e o relógio se
+dissolve (220 ms) na tela de baixo, já no brilho normal; soltando antes, volta a escurecer. Da tela
+escurecida (ainda em uso) qualquer entrada acorda. Nada do gesto chega ao app.
 **Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: decisão do dono),
 event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
 **Bateria (gestão completa, junto com a Fase 1; hoje o Dial está sem bateria):** curva tensão → %

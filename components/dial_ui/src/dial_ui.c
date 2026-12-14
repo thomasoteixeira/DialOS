@@ -39,8 +39,8 @@ static volatile int s_bl_override = -1; /* -1 = s_bright */
 static volatile uint8_t s_bl_target, s_bl_shown;
 static volatile int64_t s_last_input_us;
 static volatile bool s_gate;
-static void (*volatile s_wake_cb)(void);
-static bool s_touch_block;
+static volatile dial_wake_cb_t s_wake_cb;
+static bool s_touch_block, s_touch_gated;
 static TaskHandle_t s_ui_task;
 static volatile bool s_frame_ok;
 static uint32_t s_fps, s_frame_ms, s_frames_acc, s_ms_acc;
@@ -128,7 +128,7 @@ int64_t dial_ui_last_input_us(void)
     return s_last_input_us;
 }
 
-void dial_ui_arm_wake_gate(void (*cb)(void))
+void dial_ui_arm_wake_gate(dial_wake_cb_t cb)
 {
     s_wake_cb = cb;
     s_gate = true;
@@ -139,13 +139,14 @@ void dial_ui_disarm_wake_gate(void)
     s_gate = false;
 }
 
-/* An input arrived: true = it only woke the screen and must be dropped. */
-static bool input_seen(void)
+/* An input arrived: true = the wake gate took it and the UI must not see it. */
+static bool input_seen(dial_wake_ev_t ev, int pulses)
 {
-    s_last_input_us = esp_timer_get_time();
-    if (!s_gate) return false;
-    s_gate = false;
-    if (s_wake_cb) s_wake_cb();
+    if (!s_gate) {
+        s_last_input_us = esp_timer_get_time();
+        return false;
+    }
+    if (s_wake_cb) s_wake_cb(ev, pulses);
     return true;
 }
 
@@ -257,11 +258,23 @@ static void touch_read_cb(lv_indev_t *in, lv_indev_data_t *data)
     uint16_t x, y;
     if (dial_touch_read(&x, &y)) {
         /* A touch that wakes the screen is ignored until the finger lifts. */
-        if (input_seen()) s_touch_block = true;
+        if (s_gate || s_touch_gated) {
+            if (!s_touch_gated) {
+                s_touch_gated = true;
+                input_seen(DIAL_WAKE_TOUCH_DOWN, 0);
+            }
+            s_touch_block = true;
+        } else if (!s_touch_block) {
+            input_seen(DIAL_WAKE_TOUCH_DOWN, 0);
+        }
         data->point.x = x;
         data->point.y = y;
         data->state = s_touch_block ? LV_INDEV_STATE_RELEASED : LV_INDEV_STATE_PRESSED;
     } else {
+        if (s_touch_gated) {
+            s_touch_gated = false;
+            input_seen(DIAL_WAKE_TOUCH_UP, 0);
+        }
         s_touch_block = false;
         data->state = LV_INDEV_STATE_RELEASED;
     }
@@ -290,7 +303,7 @@ static void ui_task(void *arg)
         int64_t now_us = esp_timer_get_time();
         if (pulses) {
             dial_ui_lock();
-            bool woke = input_seen();
+            bool woke = input_seen(DIAL_WAKE_KNOB, pulses);
             dial_ui_unlock();
             if (woke) pulses = 0, acc = 0;
         }

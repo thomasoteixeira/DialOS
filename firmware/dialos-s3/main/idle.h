@@ -3,8 +3,11 @@
  *
  *   active --(Escurecer)--> dim --(Apagar)--> clock (always-on) or off
  *
- * Any knob turn or touch wakes the screen; that first input is consumed, so
- * a touch on a dark screen never toggles a light. The clock is skipped (screen
+ * From dim, any knob turn or touch wakes the screen. From the clock or a dark
+ * screen it takes an unlock gesture, set in Ajustes (leve: any input; médio:
+ * ~1/6 turn or 0.4 s hold; firme: ~1/3 turn or 0.8 s hold): a ring fills and
+ * the backlight rises with it. Inputs that wake or unlock never reach the
+ * app, so a touch on a dark screen never toggles a light. The clock is skipped (screen
  * off instead) when Ajustes says so, or on battery at 20 % or less (back at
  * 30 % or on USB). An OTA in progress or idle_keep_awake() keeps it active.
  * All functions run in the UI task (LVGL lock held).
@@ -12,7 +15,7 @@
 #pragma once
 #include <stdbool.h>
 
-enum { IDLE_SET_DIM, IDLE_SET_OFF, IDLE_SET_CLOCK };
+enum { IDLE_SET_DIM, IDLE_SET_OFF, IDLE_SET_CLOCK, IDLE_SET_UNLOCK };
 
 void idle_start(void);
 void idle_keep_awake(bool on);

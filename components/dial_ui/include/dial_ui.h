@@ -92,11 +92,15 @@ uint8_t dial_ui_brightness(void);
  *  - last input: time of the last knob pulse or touch press (esp_timer us);
  *  - backlight override: -1 = the user brightness, else 0..100 (dim, clock,
  *    off), faded unless `fade` is false (waking up is instant);
- *  - wake gate: while armed, the next knob turn or touch is consumed (it only
- *    wakes the screen, never acts) and `cb` runs in the UI task. */
+ *  - wake gate: while armed, every knob pulse and touch goes to `cb` (in the
+ *    UI task, lock held) instead of the UI, and does not count as input;
+ *    the app disarms it once the screen is unlocked. A touch held across the
+ *    unlock stays hidden from the UI until the finger lifts. */
+typedef enum { DIAL_WAKE_KNOB, DIAL_WAKE_TOUCH_DOWN, DIAL_WAKE_TOUCH_UP } dial_wake_ev_t;
+typedef void (*dial_wake_cb_t)(dial_wake_ev_t ev, int pulses);
 int64_t dial_ui_last_input_us(void);
 void dial_ui_set_backlight_override(int pct, bool fade);
-void dial_ui_arm_wake_gate(void (*cb)(void));
+void dial_ui_arm_wake_gate(dial_wake_cb_t cb);
 void dial_ui_disarm_wake_gate(void);
 
 /* True once the first frame reached the panel (used by the OTA health check). */

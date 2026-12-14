@@ -8,6 +8,7 @@
  *   Escurecer / Apagar    tap cycles the idle times (idle.c)
  *   Relógio em descanso   sempre / só no USB / não; its brightness in the ring
  *                         editor, shown live on the screen while editing
+ *   Desbloqueio           leve / médio / firme: effort to wake from the clock
  *   status rows           version, network, power, memory, screen, DialCore...
  *   Reiniciar
  */
@@ -51,7 +52,7 @@ static const char *const s_keys[R_N] = {"Versão", "Wi-Fi", "Endereço", "Energi
                                         "Knob até a tela", "RAM interna", "PSRAM", "microSD",
                                         "Partição", "Ligado há"};
 static lv_obj_t *s_list, *s_vals[R_N];
-static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd, *s_v_dim, *s_v_off, *s_v_clock, *s_v_clockb;
+static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd, *s_v_dim, *s_v_off, *s_v_clock, *s_v_clockb, *s_v_unlock;
 
 /* ------------------------------------------------------------ ring editor */
 
@@ -259,6 +260,12 @@ static void clock_cb(lv_event_t *e)
     refresh_rows();
 }
 
+static void unlock_cb(lv_event_t *e)
+{
+    idle_setting_next(IDLE_SET_UNLOCK);
+    refresh_rows();
+}
+
 static void clockb_cb(lv_event_t *e)
 {
     editor_open(lv_obj_get_screen(s_list), &ED_CLOCK, 0x9AA4B5);
@@ -298,6 +305,7 @@ static void refresh_rows(void)
     lv_label_set_text(s_v_off, idle_setting_text(IDLE_SET_OFF));
     lv_label_set_text(s_v_clock, idle_setting_text(IDLE_SET_CLOCK));
     lv_label_set_text_fmt(s_v_clockb, "%d%%", idle_clock_brightness());
+    lv_label_set_text(s_v_unlock, idle_setting_text(IDLE_SET_UNLOCK));
 }
 
 static void tick(void)
@@ -367,6 +375,7 @@ static void open(lv_obj_t *scr)
     s_v_off = setting_row(s_list, "Apagar", off_cb);
     s_v_clock = setting_row(s_list, "Relógio", clock_cb);
     s_v_clockb = setting_row(s_list, "Brilho relógio", clockb_cb);
+    s_v_unlock = setting_row(s_list, "Desbloqueio", unlock_cb);
     refresh_rows();
 
     for (int i = 0; i < R_N; i++) {
