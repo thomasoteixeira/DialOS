@@ -75,8 +75,14 @@ dissolve (220 ms) na tela de baixo, já no brilho normal; soltando antes, volta 
 escurecida (ainda em uso) qualquer entrada acorda. Nada do gesto chega ao app.
 **v0.6.3:** háptico no desbloqueio: oito "dentes" no caminho, cada vez mais firmes (tick 60 % → 80 % →
 100 %), clique duplo ao abrir e um toque suave quando desiste e volta a travar.
-**Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: o dono decidiu adiar, dez/2026),
-event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
+**Decisões do dono (dez/2026):** nada de cifrar o chip: sem NVS cifrado, sem eFuse, sem Secure Boot e sem
+flash encryption (risco de perder a chave e travar o Dial; esse nível de segurança não é necessário).
+Assinatura de imagens e pacotes também fica fora por ora: a origem é o GitHub por HTTPS ou a WebUI local,
+e o firmware confere o nome do projeto e o chip antes de gravar; o cabo USB sempre recupera. O **event
+bus** (melhoria interna) entra junto com a Fase 3. **Bateria:** validar quando for instalada. **Metas de
+saída:** em segundo plano; o desempenho atual está ótimo para o dono, voltam se houver reclamação (os
+medidores da v0.10.0 ficam no Dial).
+**Fase 1: fechada** com essas pendências registradas.
 **Bateria (gestão completa, junto com a Fase 1; hoje o Dial está sem bateria):** curva tensão → %
 calibrada para LiPo (com filtro e compensação da queda sob carga), estado carregando / cheia / na
 bateria / sem bateria detectada, ícone dinâmico na barra de status (nível em degraus, raio animado
@@ -96,10 +102,10 @@ carregador). Limite: o DialCore consome ~50 mA sempre (sem enable), mesmo com o 
 - LVGL 9.x fixado, com flush pelas faixas de DMA, tema redondo e fontes pré-renderizadas.
 - Launcher (knob = carrossel circular, toque = abrir), modelo de app/instância, event bus e
   gerenciador de recursos.
-- Settings + credenciais em `nvs_sec` cifrado (HMAC), bootstrap pelo SD com apagamento.
+- Settings + credenciais no NVS (sem cifra, por decisão), bootstrap pelo SD com apagamento.
 - `factory` = recovery enxuto; a diag vira app.
 - OTA do DialCore via DialLink (nível 3) com confirmação.
-- Imagens assinadas (sem Secure Boot).
+- ~~Imagens assinadas~~ (fora, por decisão; HTTPS + conferência do nome do projeto).
 - **Saída:** boot < 1,5 s, knob → pixel < 25 ms p95, OTA dos níveis 2 e 3 testados.
 
 ## Fase 2: Home Assistant (HA Araruama + HA São Paulo)
@@ -186,6 +192,6 @@ mostra, com Casa ou um pacote aberto) e a RAM livre a cada 5 min por 24 h, com a
 Fase 0 ──► Fase 1 ──► Fase 2
               │  └──► Fase 3 (precisa da UART S3↔DialCore e/ou do USB Host validados na Fase 0)
               └─────► Fase 4 (precisa da UART e do áudio validados na Fase 0)
-Fase 1 ──────────────► Fase 5 (precisa de recovery + imagens assinadas)
+Fase 1 ──────────────► Fase 5 (precisa de recovery; sem Secure Boot, convidados não precisam de assinatura)
 Fase 1 ──────────────► Fase 6 (conversa via HA precisa da Fase 2)
 ```

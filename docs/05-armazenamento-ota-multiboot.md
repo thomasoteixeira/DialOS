@@ -9,7 +9,7 @@ Arquivo: `partitions/dialos-s3-16MB.csv`
 | nvs | data/nvs | 0x9000 | 24 KB | configurações gerais (não secretas) |
 | otadata | data/ota | 0xF000 | 8 KB | slot de boot + estado de rollback |
 | phy_init | data/phy | 0x11000 | 4 KB | calibração RF |
-| nvs_sec | data/nvs | 0x12000 | 56 KB | **credenciais, cifradas** (Wi-Fi, tokens HA, PIN) |
+| nvs_sec | data/nvs | 0x12000 | 56 KB | reservada (era para credenciais cifradas; o dono decidiu não cifrar o chip, dez/2026) |
 | factory | app/factory | 0x20000 | 1,5 MB | **recuperação**: a diag/recovery que nunca é sobrescrita por OTA |
 | ota_0 | app/ota_0 | 0x1A0000 | 5 MB | DialOS A |
 | ota_1 | app/ota_1 | 0x6A0000 | 5 MB | DialOS B |
@@ -38,9 +38,8 @@ A/B com rollback e da confirmação pelo S3. O último recurso é o cabo inverti
 
 | Onde | O que | Proteção |
 |---|---|---|
-| `nvs_sec` | senhas Wi-Fi, tokens HA, hash do PIN, chaves de assinatura públicas | **NVS encryption** com chave derivada do eFuse HMAC (esquema HMAC do S3: a chave nunca sai do chip) |
-| `nvs` | preferências, brilho, última instância aberta | sem cifra (nada secreto) |
-| `sysfs` | apps instalados, cues, cache CBOR | assinatura verificada na instalação |
+| `nvs` | senhas Wi-Fi, tokens HA (namespace `ha`), hash do PIN (`sec`), preferências | sem cifra: **decisão do dono, dez/2026** (nada de eFuse/flash encryption). Segredos nunca vão para o SD, a release ou de volta à WebUI; quem tiver a placa e um cabo consegue ler a flash |
+| `sysfs` | apps instalados (LittleFS) | sha256 conferido contra o índice da release; sem assinatura (decisão) |
 | microSD | relatórios, logs, origem de pacotes, `wifi.txt` de bootstrap | **nada secreto permanece no SD** |
 
 **Bootstrap pelo SD:** `/sdcard/dialos/wifi.txt` (linha 1 = SSID, linha 2 = senha) é lido uma vez, copiado para o
