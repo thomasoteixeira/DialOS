@@ -13,6 +13,7 @@
 #include "link.h"
 #include "net.h"
 #include "nvs_flash.h"
+#include "screen.h"
 #include "settings.h"
 #include "ui.h"
 
@@ -31,7 +32,7 @@ void app_main(void)
     dial_power_init();
     dial_sd_mount();
 
-    dial_ui_cfg_t ui = {.lcd_pclk_mhz = CONFIG_DIALOS_LCD_PCLK_MHZ,
+    dial_ui_cfg_t ui = {.lcd_pclk_mhz = screen_wanted_mhz(), /* Ajustes > Tela */
                         #ifdef CONFIG_DIALOS_ROTATE_180
                         .rotate180 = true,
 #endif

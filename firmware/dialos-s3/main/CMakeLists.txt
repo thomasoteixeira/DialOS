@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "net.c" "link.c" "dcota.c" "settings.c"
+    SRCS "main.c" "net.c" "link.c" "dcota.c" "settings.c" "screen.c"
          "ui_shell.c" "ui_launcher.c" "app_settings.c" "app_soon.c"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "web/index.html"

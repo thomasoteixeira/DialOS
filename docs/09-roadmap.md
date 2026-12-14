@@ -49,6 +49,12 @@ o ISR do knob acorda a task da UI (antes: polling a cada 8 ms) e o quadro é des
 (`lv_refr_now`, sem esperar o período de 16 ms); 2 unidades de desenho (os dois núcleos); buffers de
 40 linhas; cache de sombra; a animação do launcher deixou de usar opacidade (que obrigava a renderizar
 uma camada inteira a cada quadro) e agora só desliza ícone e textos.
+**v0.4.1:** Ajustes → Velocidade da tela: 40 MHz, 80 MHz ou Auto (80, volta a 40 na bateria abaixo
+de 20 %, com histerese até 30 %). A tabela de init sempre vai a 40 MHz; o clock de pixel troca entre
+quadros, recriando o IO do painel. Escolher algo mais rápido é um teste: sem tocar "Manter" em 10 s,
+volta ao anterior (um painel que não aguente 80 MHz nunca deixa a tela ilegível). Nota: o ganho de
+bateria de 40 MHz é pequeno (o envio fica 2× mais longo, com o barramento ocioso no resto); o que
+pesa é o brilho.
 **Falta nesta fase:** credenciais em `nvs_sec` cifrado (exige queimar eFuse: decisão do dono),
 event bus, imagens assinadas (exige chave de assinatura como segredo do CI) e as medidas de saída abaixo.
 

@@ -55,6 +55,10 @@ typedef void (*dial_lcd_done_cb_t)(void *ctx);
 esp_err_t dial_lcd_init(int pclk_mhz, bool rotate180, dial_lcd_done_cb_t done, void *ctx);
 void dial_lcd_backlight(uint8_t pct);
 void dial_lcd_set_rotate180(bool on);
+/* QSPI pixel clock (40 = bench value, 80 = twice the frame rate if the panel
+ * takes it). No transfer may be in flight: dial_ui calls it between frames. */
+esp_err_t dial_lcd_set_pclk(int mhz);
+int dial_lcd_pclk(void);
 /* Queues full-width rows [y0, y1) from `px` (RGB565, byte-swapped, internal DMA
  * memory). y0 must be even and y1 - y0 even. Returns immediately; `done` fires
  * when the transfer is finished and `px` may be reused. */

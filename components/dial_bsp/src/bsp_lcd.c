@@ -22,10 +22,13 @@
 
 static const char *TAG = "bsp_lcd";
 
+
 /* Largest single transfer: LVGL draw buffers are at most this many rows. */
 #define MAX_ROWS 60
 
 static esp_lcd_panel_io_handle_t s_io;
+static esp_lcd_panel_io_spi_config_t s_io_cfg;
+static int s_pclk_mhz;
 static dial_lcd_done_cb_t s_done;
 static void *s_ctx;
 
@@ -71,17 +74,21 @@ esp_err_t dial_lcd_init(int pclk_mhz, bool rotate180, dial_lcd_done_cb_t done, v
     };
     ESP_RETURN_ON_ERROR(spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO), TAG, "bus");
 
+    /* The init table always goes out at 40 MHz (the bench value); the pixel
+     * clock asked for is applied afterwards. */
     esp_lcd_panel_io_spi_config_t io = {
         .cs_gpio_num = DIAL_PIN_LCD_CS,
         .dc_gpio_num = -1,
         .spi_mode = 0,
-        .pclk_hz = pclk_mhz * 1000 * 1000,
+        .pclk_hz = 40 * 1000 * 1000,
         .trans_queue_depth = 4,
         .on_color_trans_done = on_color_done,
         .lcd_cmd_bits = 32,
         .lcd_param_bits = 8,
         .flags = {.quad_mode = 1},
     };
+    s_io_cfg = io;
+    s_pclk_mhz = 40;
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)SPI2_HOST, &io, &s_io),
                         TAG, "io");
 
@@ -101,8 +108,32 @@ esp_err_t dial_lcd_init(int pclk_mhz, bool rotate180, dial_lcd_done_cb_t done, v
     wr_reg(0x36, &madctl, 1);
     uint8_t colmod = 0x55; /* RGB565 */
     wr_reg(0x3A, &colmod, 1);
-    ESP_LOGI(TAG, "ST77916 ready, QSPI %d MHz", pclk_mhz);
+    if (pclk_mhz != 40) dial_lcd_set_pclk(pclk_mhz);
+    ESP_LOGI(TAG, "ST77916 ready, QSPI %d MHz", s_pclk_mhz);
     return ESP_OK;
+}
+
+esp_err_t dial_lcd_set_pclk(int mhz)
+{
+    if (mhz == s_pclk_mhz) return ESP_OK;
+    /* The SPI device clock is fixed at creation: re-create the panel IO.
+     * Caller guarantees no pixel transfer is in flight. */
+    esp_lcd_panel_io_del(s_io);
+    s_io_cfg.pclk_hz = mhz * 1000 * 1000;
+    esp_err_t e = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)SPI2_HOST, &s_io_cfg, &s_io);
+    if (e != ESP_OK) {
+        s_io_cfg.pclk_hz = s_pclk_mhz * 1000 * 1000;
+        esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)SPI2_HOST, &s_io_cfg, &s_io);
+        return e;
+    }
+    s_pclk_mhz = mhz;
+    ESP_LOGI(TAG, "QSPI now %d MHz", mhz);
+    return ESP_OK;
+}
+
+int dial_lcd_pclk(void)
+{
+    return s_pclk_mhz;
 }
 
 void dial_lcd_set_rotate180(bool on)

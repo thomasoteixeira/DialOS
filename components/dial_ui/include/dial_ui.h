@@ -72,6 +72,9 @@ void dial_ui_set_brightness(uint8_t pct);
 void dial_ui_set_knob_divisor(int pulses_per_step);
 /* Turn display and touch upside down (applied before the next frame). */
 void dial_ui_set_rotate180(bool on);
+/* LCD pixel clock, 40 or 80 MHz, switched between frames. */
+void dial_ui_set_lcd_mhz(int mhz);
+int dial_ui_lcd_mhz(void);
 bool dial_ui_rotate180(void);
 uint8_t dial_ui_brightness(void);
 

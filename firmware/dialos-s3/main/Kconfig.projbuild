@@ -1,12 +1,5 @@
 menu "DialOS"
 
-config DIALOS_LCD_PCLK_MHZ
-    int "LCD QSPI clock (MHz)"
-    default 40
-    range 10 80
-    help
-        40 MHz is what Phase 0 measured on the bench (21.6 ms per full frame).
-
 config DIALOS_ROTATE_180
     bool "Rotate display and touch by 180 degrees"
     default n

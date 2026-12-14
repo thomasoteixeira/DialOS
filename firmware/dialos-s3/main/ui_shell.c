@@ -7,6 +7,7 @@
 #include "dcota.h"
 #include "dial_bsp.h"
 #include "net.h"
+#include "screen.h"
 #include "ui.h"
 
 static lv_obj_t *s_launcher;
@@ -273,5 +274,6 @@ void ui_shell_build(void)
     ui_launcher_build(s_launcher);
     ota_overlay_build();
     lv_timer_create(ota_overlay_tick, 150, NULL);
+    screen_policy_start();
     dial_ui_set_knob_cb(knob_router);
 }

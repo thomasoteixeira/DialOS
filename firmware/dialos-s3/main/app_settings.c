@@ -21,6 +21,7 @@
 #include "esp_wifi.h"
 #include "link.h"
 #include "net.h"
+#include "screen.h"
 #include "settings.h"
 #include "ui.h"
 
@@ -46,7 +47,7 @@ static const char *const s_keys[R_N] = {"Versão", "Wi-Fi", "Endereço", "Energi
                                         "Knob até a tela", "RAM interna", "PSRAM", "microSD",
                                         "Partição", "Ligado há"};
 static lv_obj_t *s_list, *s_vals[R_N];
-static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot;
+static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd;
 
 /* ------------------------------------------------------------ ring editor */
 
@@ -208,6 +209,14 @@ static void rot_cb(lv_event_t *e)
     refresh_rows();
 }
 
+static void lcd_cb(lv_event_t *e)
+{
+    /* 40 -> 80 -> Auto -> 40 */
+    int m = screen_mode();
+    screen_set_mode(m == SCREEN_40 ? SCREEN_80 : m == SCREEN_80 ? SCREEN_AUTO : SCREEN_40);
+    refresh_rows();
+}
+
 static void reboot_cb(lv_event_t *e)
 {
     esp_restart();
@@ -236,6 +245,7 @@ static void refresh_rows(void)
     lv_label_set_text_fmt(s_v_bright, "%u%%", dial_ui_brightness());
     lv_label_set_text_fmt(s_v_sens, "%u", ajustes_knob_level());
     lv_label_set_text(s_v_rot, dial_ui_rotate180() ? "180°" : "0°");
+    lv_label_set_text(s_v_lcd, screen_mode_name(screen_mode()));
 }
 
 static void tick(void)
@@ -261,7 +271,9 @@ static void tick(void)
     else lv_label_set_text_fmt(s_vals[R_POWER], "bateria %d%% · %d.%02d V", dial_power_battery_pct(),
                                mv / 1000, (mv % 1000) / 10);
     lv_label_set_text(s_vals[R_CORE], dcota_status_line());
-    lv_label_set_text_fmt(s_vals[R_UI], "%u fps · %u ms/quadro", (unsigned)fps, (unsigned)fms);
+    lv_label_set_text_fmt(s_vals[R_UI], "%u fps · %u ms/quadro · %d MHz", (unsigned)fps, (unsigned)fms,
+                          dial_ui_lcd_mhz());
+    refresh_rows(); /* Auto may have switched speed */
     if (dial_ui_knob_latency(&p50, &p95)) {
         lv_label_set_text_fmt(s_vals[R_LAT], "%u ms típico · %u ms p95", (unsigned)(p50 / 1000),
                               (unsigned)(p95 / 1000));
@@ -298,6 +310,7 @@ static void open(lv_obj_t *scr)
     s_v_bright = setting_row(s_list, "Brilho", bright_cb);
     s_v_sens = setting_row(s_list, "Sensibilidade", sens_cb);
     s_v_rot = setting_row(s_list, "Girar a tela", rot_cb);
+    s_v_lcd = setting_row(s_list, "Velocidade", lcd_cb);
     refresh_rows();
 
     for (int i = 0; i < R_N; i++) {

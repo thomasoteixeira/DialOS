@@ -31,6 +31,7 @@ static SemaphoreHandle_t s_flush_sem;
 static volatile dial_knob_cb_t s_knob_cb;
 static volatile int s_knob_div = 1; /* knob pulses per UI step */
 static volatile bool s_rot180, s_rot_pending;
+static volatile int s_mhz_pending; /* 0 = no change asked */
 static void (*s_build)(void);
 static uint8_t s_bright = 70;
 static volatile bool s_fading;
@@ -67,6 +68,16 @@ void dial_ui_set_knob_cb(dial_knob_cb_t cb)
 void dial_ui_set_knob_divisor(int pulses_per_step)
 {
     s_knob_div = pulses_per_step < 1 ? 1 : pulses_per_step;
+}
+
+void dial_ui_set_lcd_mhz(int mhz)
+{
+    s_mhz_pending = mhz; /* applied by the UI task with no transfer in flight */
+}
+
+int dial_ui_lcd_mhz(void)
+{
+    return s_mhz_pending ? s_mhz_pending : dial_lcd_pclk();
 }
 
 void dial_ui_set_rotate180(bool on)
@@ -230,6 +241,17 @@ static void ui_task(void *arg)
         int steps = acc / s_knob_div;
         acc -= steps * s_knob_div;
         lv_lock();
+        if (s_mhz_pending) {
+            int mhz = s_mhz_pending;
+            /* The last frame's transfers may still be going out. */
+            for (int i = 0; i < 100 && s_xfer_done != s_xfer_queued; i++) vTaskDelay(1);
+            if (mhz != dial_lcd_pclk()) {
+                dial_lcd_set_pclk(mhz);
+                lv_obj_invalidate(lv_screen_active());
+                lv_obj_invalidate(lv_layer_top());
+            }
+            s_mhz_pending = 0;
+        }
         if (s_rot_pending) {
             s_rot_pending = false;
             dial_lcd_set_rotate180(s_rot180);
