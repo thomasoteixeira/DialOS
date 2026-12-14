@@ -28,9 +28,5 @@ static void soon_open(lv_obj_t *scr, const dial_app_t *a, const soon_t *s)
                            .open = id##_open};                                         \
     static void id##_open(lv_obj_t *scr) { soon_open(scr, &id, &id##_soon); }
 
-SOON_APP(app_zprobe, "ZProbe", "Zigbee sniffer", DIAL_ICON_PROBE, 0x8B5CF6,
-         "Em breve - Fase 3", "O ZigProbe do Cardputer, no Dial, via ESP-NOW.")
-SOON_APP(app_survey, "Dual Survey", "com o Cardputer", DIAL_ICON_CHART, 0xEC4899,
-         "Em breve - Fase 4", "Varredura de RF em dupla com o Cardputer.")
 SOON_APP(app_thnow, "TH-NOW", "sensores ESP-NOW", DIAL_ICON_THERMO, 0x06B6D4,
          "Em breve - Fase 4", "Temperatura e umidade dos sensores ESP-NOW.")

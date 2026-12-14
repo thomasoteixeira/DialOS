@@ -155,6 +155,10 @@ metas de saída em segundo plano, com os medidores no Dial, revistas só se houv
 
 ## Fase 3: ZProbe (o ZigProbe do Cardputer, versão Dial)
 
+**v0.12.0 (falta testar no hardware):** relay ESP-NOW + monitor Wi-Fi no DialCore, núcleo `zprobe`
+com testes de host, app ZProbe com Ao vivo, Medir ponto, Fase e Link (ver `06`). Próximos: Interferência,
+Router, SCAN automático do canal, BLE no survey e o barramento de eventos.
+
 - No repositório zigbee-probe: extrair o núcleo portátil `core/` (parser `*XX`, `ZF2`, modelo, notas, CSV)
   do app do Cardputer, sem mudar o comportamento dele. Opcional: o `c6-probe` também aceita comandos pelo USB.
 - DialCore: relay ESP-NOW genérico + monitor Wi-Fi do canal sobreposto (serviço `ESPNOW`).

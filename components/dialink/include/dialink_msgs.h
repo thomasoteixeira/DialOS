@@ -68,6 +68,22 @@ enum {
     DL_AUDIO_CUE = DL_TYPE(DL_SVC_AUDIO, 0x03),   /* u16 cue id (sound stored on DialCore)   */
 };
 
+/* ------------------------------------------------------------- ESPNOW (DialCore radio relay)
+ * DialCore is a "dumb" radio: it joins no AP, sends what the S3 asks and
+ * forwards every ESP-NOW packet that starts with the magic. The protocol on
+ * top (ZProbe ZF2, TH-NOW) runs on the S3. The Wi-Fi monitor sniffs the same
+ * channel and reports once per second. */
+enum {
+    DL_ESPNOW_START = DL_TYPE(DL_SVC_ESPNOW, 0x01),       /* dl_espnow_start_t -> result          */
+    DL_ESPNOW_STOP = DL_TYPE(DL_SVC_ESPNOW, 0x02),        /* -> result (radio off)                */
+    DL_ESPNOW_SET_CHANNEL = DL_TYPE(DL_SVC_ESPNOW, 0x03), /* u8 1..13 -> result                   */
+    DL_ESPNOW_TX = DL_TYPE(DL_SVC_ESPNOW, 0x04),          /* u8 mac[6] + bytes (fire and forget)  */
+    DL_ESPNOW_RX = DL_TYPE(DL_SVC_ESPNOW, 0x05),          /* event: dl_espnow_rx_t + bytes        */
+    DL_WIFI_MON_START = DL_TYPE(DL_SVC_ESPNOW, 0x06),     /* dl_wifi_mon_start_t -> result        */
+    DL_WIFI_MON_STOP = DL_TYPE(DL_SVC_ESPNOW, 0x07),      /* -> result                            */
+    DL_WIFI_MON_SUMMARY = DL_TYPE(DL_SVC_ESPNOW, 0x08),   /* event, 1 s while ESP-NOW is on      */
+};
+
 /* ------------------------------------------------------------- OTA (peer update) */
 enum {
     DL_OTA_BEGIN = DL_TYPE(DL_SVC_OTA, 0x01), /* dl_ota_begin_t -> dl_result_t              */
@@ -214,6 +230,34 @@ typedef struct DL_PACKED {
     uint8_t lqi_avg;
     uint16_t drops; /* frames the radio saw but could not forward */
 } dl_zb_summary_t;
+
+typedef struct DL_PACKED {
+    uint8_t channel;   /* Wi-Fi 1..13                                  */
+    uint8_t magic_len; /* 0 = forward everything                       */
+    uint8_t magic[4];  /* e.g. "ZF2"                                    */
+} dl_espnow_start_t;
+
+typedef struct DL_PACKED {
+    uint8_t mac[6];
+    int8_t rssi;
+    uint8_t channel;
+    /* followed by the packet bytes */
+} dl_espnow_rx_t;
+
+typedef struct DL_PACKED {
+    uint8_t ignore_mac[6]; /* packets from this sender are counted apart (all 0 = none) */
+} dl_wifi_mon_start_t;
+
+typedef struct DL_PACKED {
+    uint8_t channel;
+    uint8_t mon;       /* 1 = monitor on (pps/bps/rssi_max valid)        */
+    uint16_t pps;      /* packets in the last second (without ignore_mac) */
+    uint32_t bps;      /* bytes in the last second                       */
+    int8_t rssi_max;   /* strongest packet, -127 = none                  */
+    uint16_t own;      /* packets from ignore_mac                        */
+    uint32_t enow_rx;  /* ESP-NOW packets forwarded since START          */
+    uint32_t enow_drop;/* ESP-NOW packets dropped (queue full)           */
+} dl_wifi_mon_t;
 
 #ifdef __cplusplus
 }

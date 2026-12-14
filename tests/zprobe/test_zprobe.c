@@ -1,0 +1,130 @@
+/* Host tests for the ZProbe core: real line formats from the c6-probe and
+ * the Cardputer rules (score 60 + 40, interference, CSV columns). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "zp_core.h"
+
+static int fails;
+#define CHECK(c)                                                         \
+    do {                                                                 \
+        if (!(c)) {                                                      \
+            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); \
+            fails++;                                                     \
+        }                                                                \
+    } while (0)
+
+static zp_core_t z;
+
+static char feed(const char *txt, uint32_t now)
+{
+    char ck[200], buf[200];
+    zp_with_ck(txt, ck, sizeof(ck));
+    snprintf(buf, sizeof(buf), "%s", ck);
+    return zp_line(&z, buf, now);
+}
+
+static int commas(const char *s)
+{
+    int n = 0;
+    for (; *s; s++) n += *s == ',';
+    return n;
+}
+
+static void emit_count(const char *row, void *ctx)
+{
+    CHECK(commas(row) == commas(ZP_DETAIL_HDR));
+    (*(int *)ctx)++;
+}
+
+int main(void)
+{
+    zp_init(&z, 0x238b, 25);
+    CHECK(z.wifi_ch == 13);
+    CHECK(zp_wifi_ch_for_zigbee(11) == 1);
+    CHECK(zp_wifi_ch_for_zigbee(15) == 4);
+
+    CHECK(zp_reg_add_csv(&z, "0x7cc6b6fffec9d607,0000,C,COORDENADOR,Coordenador (Sonoff)"));
+    CHECK(zp_reg_add_csv(&z, "0xa4c1388ca44d58b5,d1d5,R,Escrit Int,[Escritorio] Interruptor"));
+    CHECK(zp_reg_add_csv(&z, "0xa4c1385c12366035,1bc9,R,Cozinha mmW,[Cozinha] Sensor Presenca"));
+    CHECK(zp_reg_add_csv(&z, "0xa4c13800000000aa,-,E,Porta Fundos\r"));
+    CHECK(z.nreg == 4 && z.reg[3].nwk == 0xffff && !strcmp(z.reg[3].label, "Porta Fundos"));
+
+    /* checksum: good passes and is stripped, bad is counted, none passes */
+    char l1[64] = "PING*00";
+    CHECK(!zp_check_ck(l1));
+    char ck[64];
+    zp_with_ck("OK,PONG 0.7.1", ck, sizeof(ck));
+    CHECK(zp_check_ck(ck) && !strcmp(ck, "OK,PONG 0.7.1"));
+    char bad[64];
+    zp_with_ck("H,0.7.1,25,10,0,1,5,13,1000", bad, sizeof(bad));
+    bad[2] = '9';
+    CHECK(zp_line(&z, bad, 0) == 0 && z.ck_bad == 1);
+
+    CHECK(feed("H,0.7.1,25,100,0,3,40,13,12000", 1000) == 'H');
+    CHECK(!strcmp(z.probe_ver, "0.7.1") && z.fps == 40 && z.c6_wch == 13 && z.last_hb_ms == 1000);
+
+    /* other PAN is ignored */
+    CHECK(feed("R,25,1234,1111,3,-50,-48,200,2,0,90", 1000) == 0);
+
+    zp_walk_start(&z, 2000);
+    for (int s = 0; s < 30; s++) {
+        uint32_t t = 2000 + s * 1000;
+        CHECK(feed("R,25,0000,238b,2,-60,-58,180,2,7cc6b6fffec9d607,80", t) == 'R');
+        CHECK(feed("R,25,d1d5,238b,1,-75,-74,120,1,0,40", t) == 'R');
+        CHECK(feed("R,25,1bc9,238b,5,-85,-82,60,2,a4c1385c12366035,300", t) == 'R');
+        CHECK(feed("O,25,1bc9,238b,5", t) == 'O');
+        CHECK(feed("O,25,d1d5,238b,1", t) == 'O');
+        CHECK(feed("H,0.7.1,25,100,0,3,40,13,20000", t) == 'H');
+        zp_walk_wifi(&z, 50, -70);
+    }
+    for (int k = 0; k < 4; k++) CHECK(feed("I,25,40,-88,-90,-80,-75,5", 30000) == 'I');
+
+    int idx[ZP_MAXH], routers = 0;
+    int n = zp_live(&z, 33000, idx, ZP_MAXH, &routers);
+    CHECK(n == 3 && routers == 3); /* the mmW sensors are routers in devices.csv */
+    CHECK(z.h[idx[0]].a == 0x0000 && z.h[idx[2]].a == 0x1bc9);
+
+    zp_result_t r;
+    zp_walk_finish(&z, &r);
+    /* best -60: link = 35*60/45 = 46; routers >= -80: coordinator + d1d5 = 2 -> 20 (the mmW at -85 is not) */
+    CHECK(r.best == -60 && r.second == -75 && r.coord == -60);
+    CHECK(r.routers_heard == 3 && r.routers_ok == 2 && r.routers_good == 1);
+    CHECK(r.score == 66 && !strcmp(zp_score_text(r.score), "OK"));
+    CHECK(!strcmp(r.best_lab, "COORDENADOR") && !strcmp(r.second_lab, "Escrit Int"));
+    /* the mmW sensor originates 5 of every 6 data frames */
+    CHECK(r.org_total == 180 && r.mmw_org_pct > 83.2f && r.mmw_org_pct < 83.4f);
+    CHECK(r.talk_n == 2 && z.h[r.talk_idx[0]].a == 0x1bc9);
+    /* ED p50 -90 -> 20; Wi-Fi -70 at 50 pps -> 42 * 50 / 100 = 21 */
+    CHECK(r.ed_p50 == -90 && r.interf == 21 && !strcmp(zp_interf_text(r.interf), "baixa"));
+    CHECK(r.secs == 30 && r.fps > 39.9f && r.air_pct > 1.99f && r.air_pct < 2.01f);
+    CHECK(zp_interf_score(-80, -127, 0, false) == 60);
+    CHECK(zp_interf_score(-128, -40, 500, true) == 100);
+
+    char row[400];
+    zp_summary_csv(&z, &r, 3, 7, "Cozinha", 123456, true, "dial", row, sizeof(row));
+    CHECK(commas(row) == commas(ZP_SUMMARY_HDR));
+    CHECK(!strncmp(row, "3,7,Cozinha,123456,baseline,dial,66,3,2,1,-60,COORDENADOR,-75,Escrit Int,-60,", 76));
+    int rows = 0;
+    zp_detail_csv(&z, 3, 7, "Cozinha", emit_count, &rows);
+    CHECK(rows == 3);
+
+    /* unknown device gets a label; beacon makes it a router */
+    CHECK(feed("B,25,-70,150,238b,abcd,1,1,1,1122334455667788,26", 40000) == 'B');
+    char buf[24];
+    zp_heard_t *h = NULL;
+    for (int i = 0; i < z.nh; i++)
+        if (z.h[i].a == 0xabcd) h = &z.h[i];
+    CHECK(h && zp_type(&z, h) == 'R' && !strcmp(zp_label(&z, h, buf), "desconhecido abcd"));
+
+    CHECK(feed("OK,APP sonda 0.7.1 slot router: vazio", 40000) == 'O');
+    CHECK(!strncmp(z.c6_app, "sonda 0.7.1", 11));
+
+    if (fails) {
+        fprintf(stderr, "%d failure(s)\n", fails);
+        return 1;
+    }
+    printf("zprobe core: all checks passed\n");
+    return 0;
+}

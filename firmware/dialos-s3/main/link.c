@@ -21,6 +21,8 @@ static volatile uint32_t s_knob2;
 static volatile int32_t s_knob2_pos;
 static char s_peer[40];
 static char s_peer_ver[16];
+static const link_espnow_cb_t *volatile s_enow_cb;
+static volatile uint32_t s_peer_gen;
 
 /* One outstanding request at a time (used by the DialCore OTA). */
 static SemaphoreHandle_t s_req_mutex, s_req_done;
@@ -39,6 +41,7 @@ static bool wr(const uint8_t *d, size_t n, void *ctx)
 
 static void on_peer(dl_node_t *n, const dl_hello_t *p, bool rebooted, void *ctx)
 {
+    s_peer_gen++;
     snprintf(s_peer, sizeof(s_peer), "%.16s %.12s", p->fw_name, p->fw_version);
     snprintf(s_peer_ver, sizeof(s_peer_ver), "%.15s", p->fw_version);
     ESP_LOGI(TAG, "DialCore HELLO: %s%s", s_peer, rebooted ? " (rebooted)" : "");
@@ -54,6 +57,16 @@ static void on_frame(dl_node_t *n, const dl_frame_t *f, void *ctx)
         s_res.msg[sizeof(s_res.msg) - 1] = 0;
         s_res_ref = f->hdr.ref;
         xSemaphoreGive(s_req_done);
+        return;
+    }
+    const link_espnow_cb_t *cb = s_enow_cb;
+    if (cb && f->hdr.type == DL_ESPNOW_RX && f->len > sizeof(dl_espnow_rx_t)) {
+        const dl_espnow_rx_t *h = (const dl_espnow_rx_t *)f->payload;
+        if (cb->rx) cb->rx(h->mac, h->rssi, h->channel, f->payload + sizeof(*h), f->len - sizeof(*h));
+        return;
+    }
+    if (cb && f->hdr.type == DL_WIFI_MON_SUMMARY && f->len >= sizeof(dl_wifi_mon_t)) {
+        if (cb->mon) cb->mon(f->payload);
         return;
     }
     if (f->hdr.type == DL_INPUT_KNOB2 && f->len >= 1) {
@@ -147,4 +160,67 @@ void link_tone(uint16_t freq_hz, uint16_t ms)
     if (!s_node) return;
     dl_tone_t t = {.freq_hz = freq_hz, .duration_ms = ms, .volume_pct = 30};
     dl_node_send(s_node, DL_AUDIO_TONE, 0, DL_PRIO_HIGH, &t, sizeof(t), true, NULL);
+}
+
+/* ------------------------------------------------------------ ESP-NOW relay */
+
+void link_espnow_set_cb(const link_espnow_cb_t *cb)
+{
+    s_enow_cb = cb;
+}
+
+uint32_t link_peer_gen(void)
+{
+    return s_peer_gen;
+}
+
+bool link_alive(void)
+{
+    return s_node && dl_node_peer_alive(s_node);
+}
+
+int link_espnow_start(uint8_t channel, const char *magic)
+{
+    dl_espnow_start_t c = {.channel = channel};
+    size_t n = magic ? strlen(magic) : 0;
+    c.magic_len = n > 4 ? 4 : (uint8_t)n;
+    memcpy(c.magic, magic, c.magic_len);
+    return link_request(DL_ESPNOW_START, &c, sizeof(c), 3000, NULL, 0);
+}
+
+int link_espnow_stop(void)
+{
+    return link_request(DL_ESPNOW_STOP, NULL, 0, 2000, NULL, 0);
+}
+
+/* Channel and monitor changes do not wait for the answer (reliable frames:
+ * DialLink resends them), so the caller never blocks on the UART. */
+int link_espnow_channel(uint8_t channel)
+{
+    if (!s_node) return -107;
+    return dl_node_send(s_node, DL_ESPNOW_SET_CHANNEL, 0, DL_PRIO_HIGH, &channel, 1, true, NULL) == DL_OK ? 0 : -105;
+}
+
+bool link_espnow_tx(const uint8_t mac[6], const void *data, size_t len)
+{
+    if (!s_node || len > 250) return false;
+    uint8_t b[6 + 250];
+    if (mac) memcpy(b, mac, 6);
+    else memset(b, 0xff, 6);
+    memcpy(b + 6, data, len);
+    return dl_node_send(s_node, DL_ESPNOW_TX, 0, DL_PRIO_HIGH, b, 6 + len, false, NULL) == DL_OK;
+}
+
+int link_wifi_mon(bool on, const uint8_t ignore_mac[6])
+{
+    if (!s_node) return -107;
+    dl_err_t e;
+    if (!on) {
+        e = dl_node_send(s_node, DL_WIFI_MON_STOP, 0, DL_PRIO_HIGH, NULL, 0, true, NULL);
+    } else {
+        dl_wifi_mon_start_t m = {0};
+        if (ignore_mac) memcpy(m.ignore_mac, ignore_mac, 6);
+        e = dl_node_send(s_node, DL_WIFI_MON_START, 0, DL_PRIO_HIGH, &m, sizeof(m), true, NULL);
+    }
+    return e == DL_OK ? 0 : -105;
 }

@@ -9,6 +9,7 @@
  *     LRCK IO27                                                  -> DL_AUDIO_TONE
  *   - rollback: the image stays "pending verify" until DialOS confirms it
  *   - OTA over DialLink (ota.c): DialOS downloads the image and streams it here
+ *   - ESP-NOW relay + Wi-Fi channel monitor for the ZProbe app (espnow.c)
  *
  * WARNING: flashing this replaces Waveshare's factory Bluetooth-audio firmware.
  * Back the 4 MB flash up first (docs/01-hardware.md, "Backup antes de gravar").
@@ -30,6 +31,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "ota.h"
+#include "espnow.h"
 
 static const char *TAG = "dialcore";
 #define FW_VERSION (esp_app_get_description()->version)
@@ -202,7 +204,7 @@ static void on_frame(dl_node_t *node, const dl_frame_t *f, void *ctx)
     if (f->hdr.flags & DL_F_RESPONSE) {
         return;
     }
-    if (dc_ota_frame(node, f)) {
+    if (dc_ota_frame(node, f) || espnow_on_frame(node, f)) {
         return;
     }
     switch (f->hdr.type) {
@@ -237,6 +239,14 @@ static void on_peer(dl_node_t *node, const dl_hello_t *peer, bool rebooted, void
     (void)ctx;
     ESP_LOGI(TAG, "DialOS peer: %.*s %.*s%s", (int)sizeof(peer->fw_name), peer->fw_name,
              (int)sizeof(peer->fw_version), peer->fw_version, rebooted ? " (rebooted)" : "");
+    if (rebooted) espnow_peer_lost(); /* a fresh DialOS asks for the radio again */
+}
+
+static void on_lost(dl_node_t *node, void *ctx)
+{
+    (void)node;
+    (void)ctx;
+    espnow_peer_lost();
 }
 
 static void log_chip(void)
@@ -279,6 +289,7 @@ void app_main(void)
         {.service = DL_SVC_INPUT, .version = 1, .state = 1},
         {.service = DL_SVC_AUDIO, .version = 1, .state = 1, .flags = 0x01 /* tone only */},
         {.service = DL_SVC_OTA, .version = 1, .state = 1},
+        {.service = DL_SVC_ESPNOW, .version = 1, .state = 1},
     };
     dl_node_cfg_t cfg = {
         .fw_name = "dialcore-diag",
@@ -288,6 +299,7 @@ void app_main(void)
         .write = uart_wr,
         .on_frame = on_frame,
         .on_peer = on_peer,
+        .on_peer_lost = on_lost,
         .caps = caps,
         .n_caps = sizeof(caps) / sizeof(caps[0]),
         .heartbeat_ms = 500,
@@ -295,6 +307,7 @@ void app_main(void)
     };
     dl_node_t *node = dl_node_start(&cfg);
     dc_ota_init(node);
+    espnow_init(node);
     xTaskCreate(knob_task, "knob2", 3072, node, 9, NULL);
     xTaskCreate(tone_task, "tone", 4096, NULL, 6, NULL);
 

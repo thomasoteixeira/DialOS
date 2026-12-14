@@ -24,7 +24,7 @@ S3↔DialCore. O `zprobe-c6-usb-test` deste repositório fica só como teste de 
 
 | Transporte | Como | Estado |
 |---|---|---|
-| **ESP-NOW pelo DialCore** (preferido) | o rádio do ESP32 clássico fala `ZF2` com o C6 e repassa os pacotes ao S3 por DialLink; pode ir ao canal 13 como o Cardputer, e **o monitor de Wi-Fi do canal sobreposto também roda no DialCore** | a fazer; depende da UART S3↔DialCore validada (H1) |
+| **ESP-NOW pelo DialCore** (preferido) | o rádio do ESP32 clássico fala `ZF2` com o C6 e repassa os pacotes ao S3 por DialLink; pode ir ao canal 13 como o Cardputer, e **o monitor de Wi-Fi do canal sobreposto também roda no DialCore** | **feito na v0.12.0** (falta testar no hardware) |
 | **ESP-NOW no S3** (fallback) | o S3 fala `ZF2` direto. Conectado a um AP, ele fica preso ao canal do AP: manda `WCH <canal do AP>` ao C6, e o monitor do canal 13 não fica disponível. Em AP próprio/desconectado, ele pode usar o 13 | a fazer |
 | **USB** (S3 USB Host) | o `c6-probe` já espelha todas as linhas do cabo (inclusive `D`/`C`/`B` por quadro) no USB-Serial-JTAG quando há um host. **Hoje só recebe:** comandos (`CH`, `SURVEY`, `BEACON`, `ED`…) chegam ao C6 só pela UART D6/D7 ou por ESP-NOW | escuta pronta na diag; comandos dependem de um patch pequeno no `c6-probe` (abaixo) |
 | UART D6/D7 | o Dial não tem pinos livres sem solda | — |
@@ -39,14 +39,18 @@ de canal.
 O DialCore é um rádio "burro": a lógica `ZF2` (sequência, reenvio de comandos a cada 70 ms, `KA` a cada
 3 s, busca alternando 1↔13) roda no S3, no app ZProbe. O mesmo relay serve depois ao TH-NOW.
 
-| Mensagem | Payload |
-|---|---|
-| `ESPNOW_START` | canal, filtro de magic (ex.: `ZF2`) |
-| `ESPNOW_SET_CHANNEL` | canal Wi-Fi |
-| `ESPNOW_TX` | MAC destino (ou broadcast) + bytes |
-| `ESPNOW_RX` (evento) | MAC origem, RSSI, bytes |
-| `WIFI_MON_START` | canal, MAC a ignorar (o do C6) |
-| `WIFI_MON_SUMMARY` (evento, 1 s) | pacotes/s, RSSI máximo, APs vistos no canal |
+| Tipo | Mensagem | Payload |
+|---|---|---|
+| 0x0601 | `ESPNOW_START` | `dl_espnow_start_t`: canal, filtro de magic (`ZF2`) → result |
+| 0x0602 | `ESPNOW_STOP` | rádio desligado → result |
+| 0x0603 | `ESPNOW_SET_CHANNEL` | `u8` canal Wi-Fi 1..13 |
+| 0x0604 | `ESPNOW_TX` | MAC destino (FF… = broadcast) + bytes; sem resposta |
+| 0x0605 | `ESPNOW_RX` (evento) | `dl_espnow_rx_t` (MAC origem, RSSI, canal) + bytes |
+| 0x0606 / 0x0607 | `WIFI_MON_START` / `STOP` | MAC a ignorar (o do C6) |
+| 0x0608 | `WIFI_MON_SUMMARY` (evento, 1 s) | `dl_wifi_mon_t`: pacotes/s, bytes/s, RSSI máximo, pacotes do C6, contadores do relay |
+
+O rádio do DialCore só liga com o app ZProbe aberto (Wi-Fi em RX gasta ~100 mA) e desliga ao sair,
+quando o DialOS reinicia ou quando o enlace cai.
 
 Banda: os resumos `R`/`O` saem 1×/s por dispositivo (~73 dispositivos × ~60 B ≈ 4–5 KB/s). Isso cabe com
 folga na UART de 921600 (~90 KB/s).
@@ -57,6 +61,25 @@ Para o USB virar um transporte completo, o `cmd_task` do `c6-probe` também lê 
 USB-Serial-JTAG (além da UART e da fila ESP-NOW), com o mesmo tratamento do cabo (o primeiro comando
 desliga o ESP-NOW). São ~15 linhas, e o Cardputer não é afetado. Com isso, o Dial controla o C6 pelo cabo
 USB e também grava o C6 por ele (ROM pelo USB-Serial-JTAG, via esp-serial-flasher no USB Host).
+
+## Como está no Dial (v0.12.0)
+
+- **Núcleo** `components/zprobe` (`zp_core.c`, C puro): parser das linhas com `*XX`, tabela de
+  dispositivos, nota do ponto (60 + 40), interferência, airtime/mmWave e as mesmas colunas dos CSVs. Os
+  testes de host (`tests/zprobe`) rodam no CI com linhas reais do `c6-probe`. Fica pronto para virar o
+  `core/` do zigbee-probe (é uma cópia).
+- **Motor** `zp.c`: ZF2 (reenvio a cada 70 ms até o `A`, KA a cada 3 s), encontro no canal 1 e ida para
+  o 13, alternando 1↔13 a cada 2 s na busca (igual ao `enowLinkTick`), conflito monitor × ESP-NOW,
+  medição de 30 s (4 BEACON + 4 `ED 40`). Na primeira conversa manda `CH <canal>`, `ENOW WIN 2000 150`
+  e `APP`, como o Cardputer.
+- **Arquivos** em `/zigbee` no microSD (sem cartão, na memória interna `/sys/zigbee`). Se faltar
+  `devices.csv`, `points.txt` ou `config.txt`, o Dial baixa os do repositório zigbee-probe. O canal vem
+  do `config.txt` (`channel=`); sem ele, canal 25 (o Dial ainda não faz o SCAN automático). As medições
+  do Dial saem no `walk_summary.csv` com `transport` = `dial`.
+- **App ZProbe**: Ao vivo, Medir ponto (lista do `points.txt` com antes/depois, anel de 30 s,
+  resultado com nota, interferência, melhor router e quem gera tráfego), Fase (toque duas vezes) e
+  Link (perda de pacotes e Wi-Fi do canal). A tela fica acesa durante a medição.
+- Ainda não: Interferência (survey 11–26), Router, SCAN do canal, notas digitadas (WebUI).
 
 ## Código compartilhado
 

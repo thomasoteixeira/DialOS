@@ -1,0 +1,68 @@
+/*
+ * ZProbe engine on the S3: talks ZF2 with the c6-probe through DialCore's
+ * radio (ESP-NOW relay, link.c), feeds the lines to the shared core
+ * (components/zprobe) and keeps the /zigbee files, like the Cardputer.
+ * Runs while the ZProbe app is open (zp_start / zp_stop).
+ */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "zp_core.h"
+
+typedef enum {
+    ZP_OFF = 0,
+    ZP_NO_CORE,  /* DialCore does not answer, or its firmware has no ESP-NOW yet */
+    ZP_HUNT,     /* listening on 1 and the work channel, waiting for the probe */
+    ZP_MIG,      /* asked the probe to move to the work channel */
+    ZP_VERIFY,   /* moved, waiting to hear it there */
+    ZP_OK,
+    ZP_STAY1,    /* the probe did not move: working on channel 1, no Wi-Fi monitor */
+} zp_link_t;
+
+typedef struct {
+    zp_link_t link;
+    int enow_ch, work_ch, zb_ch;
+    char probe_ver[16], c6_app[32];
+    uint32_t fps;
+    float air_pct;
+    int live_n, routers;
+    bool mon_on, mon_disabled;
+    int wifi_pps, wifi_max;
+    uint32_t enow_pk, enow_lost, cmd_ok, cmd_fail, ck_bad;
+    uint32_t hb_age_ms; /* since the last heartbeat (H) */
+    bool walking;
+    int walk_pct;       /* 0..100 */
+    bool baseline;
+    bool sd;            /* files on the microSD (else internal memory) */
+    int n_points, n_reg;
+    uint32_t session;
+    char msg[64];       /* last notice ("C6 sumiu, procurando...") */
+    uint32_t msg_gen;
+} zp_status_t;
+
+typedef struct {
+    char label[24];
+    char type;
+    int median, age_s;
+    bool mmw;
+} zp_live_row_t;
+
+typedef struct {
+    char loc[32];
+    int b_score, b_interf, a_score, a_interf; /* -1 = not measured */
+} zp_point_t;
+
+void zp_start(void);
+void zp_stop(void);
+bool zp_busy(void); /* measuring a point: keep the screen on */
+void zp_status(zp_status_t *out);
+int zp_live_rows(zp_live_row_t *rows, int max);
+
+int zp_points(zp_point_t *out, int max);
+bool zp_walk_begin(const char *loc);
+void zp_walk_cancel(void);
+/* The last result (true once a measurement finished since zp_start). */
+bool zp_last_result(zp_result_t *r, char loc[32], zp_live_row_t talk[8]);
+void zp_set_phase(bool baseline);
+void zp_beacon(void); /* BEACON now (Ao vivo: everyone in range answers) */

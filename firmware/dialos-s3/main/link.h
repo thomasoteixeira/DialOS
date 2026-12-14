@@ -21,3 +21,19 @@ void link_tone(uint16_t freq_hz, uint16_t ms);
  * result code (0 ok, <0 error; -110 timeout, -107 no DialCore). */
 int link_request(uint16_t type, const void *payload, size_t len, uint32_t timeout_ms, char *msg, size_t msg_len);
 const char *link_peer_version(void);
+
+/* ESP-NOW through DialCore's radio (DialLink service ESPNOW). The callbacks
+ * run in the DialLink task: copy what you need and return. */
+typedef struct {
+    void (*rx)(const uint8_t mac[6], int8_t rssi, uint8_t ch, const uint8_t *data, size_t len);
+    void (*mon)(const void *summary /* dl_wifi_mon_t */);
+} link_espnow_cb_t;
+
+void link_espnow_set_cb(const link_espnow_cb_t *cb); /* NULL = none */
+int link_espnow_start(uint8_t channel, const char *magic); /* 0 ok, <0 error */
+int link_espnow_stop(void);
+int link_espnow_channel(uint8_t channel);
+bool link_espnow_tx(const uint8_t mac[6], const void *data, size_t len); /* NULL mac = broadcast */
+int link_wifi_mon(bool on, const uint8_t ignore_mac[6]);
+bool link_alive(void);
+uint32_t link_peer_gen(void); /* bumped on every DialCore HELLO (it rebooted: radio state lost) */

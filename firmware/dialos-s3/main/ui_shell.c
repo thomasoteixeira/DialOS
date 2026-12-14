@@ -10,6 +10,7 @@
 #include "screen.h"
 #include "idle.h"
 #include "ui.h"
+#include "zp.h"
 
 static lv_obj_t *s_launcher;
 static const dial_app_t *s_app;
@@ -277,7 +278,7 @@ static void ota_overlay_tick(lv_timer_t *t)
 
 bool ui_shell_busy(void)
 {
-    return (s_ota && !lv_obj_is_hidden(s_ota)) || ui_wifi_visible();
+    return (s_ota && !lv_obj_is_hidden(s_ota)) || ui_wifi_visible() || zp_busy();
 }
 
 void ui_shell_build(void)
