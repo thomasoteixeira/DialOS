@@ -5,6 +5,9 @@
  *   Brilho                tap -> ring editor, knob changes it
  *   Sensibilidade do knob tap -> ring editor, 1 (lenta) .. 5 (rápida)
  *   Girar a tela          tap toggles 0° / 180°
+ *   Escurecer / Apagar    tap cycles the idle times (idle.c)
+ *   Relógio em descanso   sempre / só no USB / não; its brightness in the ring
+ *                         editor, shown live on the screen while editing
  *   status rows           version, network, power, memory, screen, DialCore...
  *   Reiniciar
  */
@@ -19,6 +22,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "idle.h"
 #include "link.h"
 #include "net.h"
 #include "screen.h"
@@ -47,7 +51,7 @@ static const char *const s_keys[R_N] = {"Versão", "Wi-Fi", "Endereço", "Energi
                                         "Knob até a tela", "RAM interna", "PSRAM", "microSD",
                                         "Partição", "Ligado há"};
 static lv_obj_t *s_list, *s_vals[R_N];
-static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd;
+static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd, *s_v_dim, *s_v_off, *s_v_clock, *s_v_clockb;
 
 /* ------------------------------------------------------------ ring editor */
 
@@ -72,9 +76,12 @@ static void editor_show(void)
     lv_label_set_text(s_ed_word, s_ed->word ? s_ed->word(v) : "gire o knob");
 }
 
+static const editor_t ED_CLOCK;
+
 static void editor_close(void)
 {
     if (!s_ed_box) return;
+    if (s_ed == &ED_CLOCK) dial_ui_set_backlight_override(-1, false);
     lv_obj_delete(s_ed_box);
     s_ed_box = NULL;
     s_ed = NULL;
@@ -156,7 +163,24 @@ static const char *sens_word(int v)
     return s_sens_name[v];
 }
 
+static int clockb_get(void)
+{
+    return idle_clock_brightness();
+}
+
+static void clockb_set(int v)
+{
+    idle_set_clock_brightness(v);
+    dial_ui_set_backlight_override(v, false); /* see it while choosing */
+}
+
+static const char *clockb_word(int v)
+{
+    return "assim fica o relógio";
+}
+
 static const editor_t ED_BRIGHT = {"Brilho", 3, 100, 3, bright_get, bright_set, NULL};
+static const editor_t ED_CLOCK = {"Brilho do relógio", 1, 20, 1, clockb_get, clockb_set, clockb_word};
 static const editor_t ED_SENS = {"Sensibilidade do knob", 1, 5, 1, sens_get, sens_set, sens_word};
 
 /* ------------------------------------------------------------ actions */
@@ -217,6 +241,30 @@ static void lcd_cb(lv_event_t *e)
     refresh_rows();
 }
 
+static void dim_cb(lv_event_t *e)
+{
+    idle_setting_next(IDLE_SET_DIM);
+    refresh_rows();
+}
+
+static void off_cb(lv_event_t *e)
+{
+    idle_setting_next(IDLE_SET_OFF);
+    refresh_rows();
+}
+
+static void clock_cb(lv_event_t *e)
+{
+    idle_setting_next(IDLE_SET_CLOCK);
+    refresh_rows();
+}
+
+static void clockb_cb(lv_event_t *e)
+{
+    editor_open(lv_obj_get_screen(s_list), &ED_CLOCK, 0x9AA4B5);
+    dial_ui_set_backlight_override(idle_clock_brightness(), false);
+}
+
 static void reboot_cb(lv_event_t *e)
 {
     esp_restart();
@@ -246,6 +294,10 @@ static void refresh_rows(void)
     lv_label_set_text_fmt(s_v_sens, "%u", ajustes_knob_level());
     lv_label_set_text(s_v_rot, dial_ui_rotate180() ? "180°" : "0°");
     lv_label_set_text(s_v_lcd, screen_mode_name(screen_mode()));
+    lv_label_set_text(s_v_dim, idle_setting_text(IDLE_SET_DIM));
+    lv_label_set_text(s_v_off, idle_setting_text(IDLE_SET_OFF));
+    lv_label_set_text(s_v_clock, idle_setting_text(IDLE_SET_CLOCK));
+    lv_label_set_text_fmt(s_v_clockb, "%d%%", idle_clock_brightness());
 }
 
 static void tick(void)
@@ -311,6 +363,10 @@ static void open(lv_obj_t *scr)
     s_v_sens = setting_row(s_list, "Sensibilidade", sens_cb);
     s_v_rot = setting_row(s_list, "Girar a tela", rot_cb);
     s_v_lcd = setting_row(s_list, "Velocidade", lcd_cb);
+    s_v_dim = setting_row(s_list, "Escurecer", dim_cb);
+    s_v_off = setting_row(s_list, "Apagar", off_cb);
+    s_v_clock = setting_row(s_list, "Relógio", clock_cb);
+    s_v_clockb = setting_row(s_list, "Brilho relógio", clockb_cb);
     refresh_rows();
 
     for (int i = 0; i < R_N; i++) {

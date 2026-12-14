@@ -87,6 +87,17 @@ int dial_ui_lcd_mhz(void);
 bool dial_ui_rotate180(void);
 uint8_t dial_ui_brightness(void);
 
+/* Idle handling (the policy lives in the app):
+ *  - last input: time of the last knob pulse or touch press (esp_timer us);
+ *  - backlight override: -1 = the user brightness, else 0..100 (dim, clock,
+ *    off), faded unless `fade` is false (waking up is instant);
+ *  - wake gate: while armed, the next knob turn or touch is consumed (it only
+ *    wakes the screen, never acts) and `cb` runs in the UI task. */
+int64_t dial_ui_last_input_us(void);
+void dial_ui_set_backlight_override(int pct, bool fade);
+void dial_ui_arm_wake_gate(void (*cb)(void));
+void dial_ui_disarm_wake_gate(void);
+
 /* True once the first frame reached the panel (used by the OTA health check). */
 bool dial_ui_frame_ok(void);
 /* Frames flushed and average render+flush time of the last second. */

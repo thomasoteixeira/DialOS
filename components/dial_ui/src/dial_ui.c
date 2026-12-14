@@ -35,6 +35,13 @@ static volatile int s_mhz_pending; /* 0 = no change asked */
 static void (*s_build)(void);
 static uint8_t s_bright = 70;
 static volatile bool s_fading;
+static volatile int s_bl_override = -1; /* -1 = s_bright */
+static volatile uint8_t s_bl_target, s_bl_shown;
+static volatile int64_t s_last_input_us;
+static volatile bool s_gate;
+static void (*volatile s_wake_cb)(void);
+static bool s_touch_block;
+static TaskHandle_t s_ui_task;
 static volatile bool s_frame_ok;
 static uint32_t s_fps, s_frame_ms, s_frames_acc, s_ms_acc;
 static int64_t s_render_t0, s_perf_t0;
@@ -98,7 +105,48 @@ bool dial_ui_rotate180(void)
 void dial_ui_set_brightness(uint8_t pct)
 {
     s_bright = pct > 100 ? 100 : pct;
-    if (s_frame_ok && !s_fading) dial_lcd_backlight(s_bright);
+    if (s_bl_override < 0) dial_ui_set_backlight_override(-1, false);
+}
+
+void dial_ui_set_backlight_override(int pct, bool fade)
+{
+    s_bl_override = pct > 100 ? 100 : pct;
+    s_bl_target = s_bl_override >= 0 ? (uint8_t)s_bl_override : s_bright;
+    if (!s_frame_ok) return; /* the first-frame fade-in will reach the target */
+    if (fade) {
+        s_fading = true;
+        if (s_ui_task) xTaskNotifyGive(s_ui_task);
+    } else {
+        s_fading = false;
+        s_bl_shown = s_bl_target;
+        dial_lcd_backlight(s_bl_shown);
+    }
+}
+
+int64_t dial_ui_last_input_us(void)
+{
+    return s_last_input_us;
+}
+
+void dial_ui_arm_wake_gate(void (*cb)(void))
+{
+    s_wake_cb = cb;
+    s_gate = true;
+}
+
+void dial_ui_disarm_wake_gate(void)
+{
+    s_gate = false;
+}
+
+/* An input arrived: true = it only woke the screen and must be dropped. */
+static bool input_seen(void)
+{
+    s_last_input_us = esp_timer_get_time();
+    if (!s_gate) return false;
+    s_gate = false;
+    if (s_wake_cb) s_wake_cb();
+    return true;
 }
 
 uint8_t dial_ui_brightness(void)
@@ -208,10 +256,13 @@ static void touch_read_cb(lv_indev_t *in, lv_indev_data_t *data)
 {
     uint16_t x, y;
     if (dial_touch_read(&x, &y)) {
+        /* A touch that wakes the screen is ignored until the finger lifts. */
+        if (input_seen()) s_touch_block = true;
         data->point.x = x;
         data->point.y = y;
-        data->state = LV_INDEV_STATE_PRESSED;
+        data->state = s_touch_block ? LV_INDEV_STATE_RELEASED : LV_INDEV_STATE_PRESSED;
     } else {
+        s_touch_block = false;
         data->state = LV_INDEV_STATE_RELEASED;
     }
 }
@@ -225,11 +276,11 @@ static uint32_t tick_cb(void)
 
 static void ui_task(void *arg)
 {
+    s_ui_task = xTaskGetCurrentTaskHandle();
     dial_knob_set_notify(xTaskGetCurrentTaskHandle());
     dial_ui_lock();
     if (s_build) s_build();
     dial_ui_unlock();
-    uint8_t shown = 0;
     int acc = 0;
     int64_t acc_t = 0;
     for (;;) {
@@ -237,6 +288,12 @@ static void ui_task(void *arg)
          * the knob never "remembers" a nudge from long ago. */
         int pulses = dial_knob_take();
         int64_t now_us = esp_timer_get_time();
+        if (pulses) {
+            dial_ui_lock();
+            bool woke = input_seen();
+            dial_ui_unlock();
+            if (woke) pulses = 0, acc = 0;
+        }
         if (pulses) {
             if ((acc > 0) != (pulses > 0) || now_us - acc_t > 600000) acc = 0;
             acc += pulses;
@@ -276,10 +333,12 @@ static void ui_task(void *arg)
             frame_done(s_frame_end_us);
         }
         if (s_fading) {
-            /* ~250 ms fade-in after the first frame. */
-            shown = shown + 4 < s_bright ? shown + 4 : s_bright;
-            dial_lcd_backlight(shown);
-            if (shown >= s_bright) s_fading = false;
+            /* Fades: in after the first frame (~250 ms), down to dim / clock / off. */
+            uint8_t t = s_bl_target, v = s_bl_shown;
+            v = v < t ? (v + 4 < t ? v + 4 : t) : (v > t + 2 ? v - 2 : t);
+            s_bl_shown = v;
+            dial_lcd_backlight(v);
+            if (v == t) s_fading = false;
         }
         /* Sleep until LVGL needs us or the knob ISR wakes us. */
         if (wait > 50) wait = 50;
@@ -293,6 +352,8 @@ esp_err_t dial_ui_start(const dial_ui_cfg_t *cfg, void (*build)(void))
 {
     s_build = build;
     s_bright = cfg->brightness ? cfg->brightness : 70;
+    s_bl_target = s_bright;
+    s_last_input_us = esp_timer_get_time();
     s_rot180 = cfg->rotate180;
     s_knob_div = cfg->knob_divisor ? cfg->knob_divisor : 1;
     s_flush_sem = xSemaphoreCreateBinary();

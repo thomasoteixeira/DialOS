@@ -46,8 +46,9 @@ static esp_err_t wr_reg(uint8_t reg, const uint8_t *data, size_t len)
 void dial_lcd_backlight(uint8_t pct)
 {
     if (pct > 100) pct = 100;
-    /* Perceptual curve: low settings stay usable at night. */
-    uint32_t duty = (uint32_t)pct * pct * 255 / 10000;
+    /* Perceptual curve: low settings stay usable at night. 10-bit PWM so the
+     * always-on clock (1..20 %) still has fine steps near black. */
+    uint32_t duty = (uint32_t)pct * pct * 1023 / 10000;
     if (pct && duty == 0) duty = 1;
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
@@ -57,7 +58,7 @@ esp_err_t dial_lcd_init(int pclk_mhz, bool rotate180, dial_lcd_done_cb_t done, v
 {
     s_done = done;
     s_ctx = ctx;
-    ledc_timer_config_t t = {.speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_8_BIT,
+    ledc_timer_config_t t = {.speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT,
                              .timer_num = LEDC_TIMER_0, .freq_hz = 20000, .clk_cfg = LEDC_AUTO_CLK};
     ESP_RETURN_ON_ERROR(ledc_timer_config(&t), TAG, "ledc timer");
     ledc_channel_config_t c = {.gpio_num = DIAL_PIN_LCD_BL, .speed_mode = LEDC_LOW_SPEED_MODE,

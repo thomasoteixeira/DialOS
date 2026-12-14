@@ -8,6 +8,7 @@
 #include "dial_bsp.h"
 #include "net.h"
 #include "screen.h"
+#include "idle.h"
 #include "ui.h"
 
 static lv_obj_t *s_launcher;
@@ -266,6 +267,11 @@ static void ota_overlay_tick(lv_timer_t *t)
 
 /* ------------------------------------------------------------ boot */
 
+bool ui_shell_busy(void)
+{
+    return s_ota && !lv_obj_is_hidden(s_ota);
+}
+
 void ui_shell_build(void)
 {
     s_launcher = lv_screen_active();
@@ -275,5 +281,6 @@ void ui_shell_build(void)
     ota_overlay_build();
     lv_timer_create(ota_overlay_tick, 150, NULL);
     screen_policy_start();
+    idle_start();
     dial_ui_set_knob_cb(knob_router);
 }

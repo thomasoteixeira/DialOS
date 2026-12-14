@@ -28,6 +28,7 @@ int ajustes_knob_divisor(uint8_t level);
 
 void ui_shell_build(void);  /* creates the launcher (dial_ui_start build hook) */
 void ui_shell_back(void);   /* close the open app, back to the launcher */
+bool ui_shell_busy(void);   /* an update is on screen: keep it awake */
 
 /* Helpers shared by apps. */
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text);
