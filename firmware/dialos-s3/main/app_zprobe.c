@@ -1,11 +1,14 @@
 /*
  * ZProbe: the Cardputer's TH Zigbee Field Analyzer on the Dial (docs/06).
  *
+ * Every view is a ring (ui_ring.c): the choices or the data as segments around
+ * the border, the focused one in the centre.
+ *
  *   main       Ao vivo · Medir ponto · Interferência · Rede · Fase · Link
  *              knob = focus, tap = open
- *   Ao vivo    devices heard, strongest first           knob = scroll, tap = BEACON
- *   Medir      the points of points.txt with before/after scores
- *              tap = measure 30 s (ring), then the result page
+ *   Ao vivo    the 16 strongest devices, one per segment  knob = device, tap = BEACON
+ *   Medir      the points of points.txt, coloured by score
+ *              knob = point, tap = measure 30 s (ring), then the result page
  *   Interf.    energy on Zigbee 11..26 around the circle (C6 SURVEY) and the
  *              Wi-Fi reaching each channel (S3 scan)   knob = channel, tap = again
  *   Rede       SCAN: find the network (PAN) and follow its channel
@@ -34,23 +37,30 @@ enum { M_LIVE, M_POINTS, M_INTERF, M_NET, M_PHASE, M_LINK, M_N };
 
 static lv_obj_t *s_scr, *s_view;
 static view_t s_v;
-static int s_focus, s_n;
-static lv_obj_t *s_rows[PTS_MAX];
 
 /* main */
-static lv_obj_t *s_dot, *s_status, *s_sub[M_N];
+static ui_ring_menu_t s_menu;
+static int s_main_focus;
 static int64_t s_phase_tap_us;
 static bus_sub_t s_notice_sub; /* ZProbe notices, while the app is open */
+static const ui_ring_item_t s_items[M_N] = {
+    {DIAL_I56_LIST, "Ao vivo", 0x3DDC97},       {DIAL_I56_PIN, "Medir ponto", 0x4AA3FF},
+    {DIAL_I56_BOLT, "Interferência", 0xFFB547}, {DIAL_I56_SEARCH, "Rede Zigbee", C_ACCENT},
+    {DIAL_ICON_SYNC, "Fase", 0xF472B6},         {DIAL_ICON_WIFI, "Link", 0x22D3EE},
+};
 
-/* live */
-static lv_obj_t *s_live_hdr, *s_live_lbl[LIVE_MAX], *s_live_val[LIVE_MAX];
+/* live: one segment per device */
+#define LIVE_SEG 16
+static lv_obj_t *s_live_seg[LIVE_SEG], *s_live_hdr, *s_live_name, *s_live_rssi, *s_live_info;
 static zp_live_row_t s_live[LIVE_MAX];
-static int s_live_top;
+static int s_live_sel;
 
 /* points / capture / result */
+#define PTS_SEG UI_RING_MAX
 static zp_point_t *s_pts;
-static int s_npts, s_sel;
+static int s_npts, s_sel, s_pts_page;
 static char s_loc[32];
+static lv_obj_t *s_pts_seg[PTS_SEG], *s_pts_phase, *s_pts_name, *s_pts_score, *s_pts_ba;
 static lv_obj_t *s_arc, *s_cap_sec, *s_cap_info;
 static bool s_cap_done_seen;
 
@@ -111,9 +121,7 @@ static lv_obj_t *new_view(void)
     lv_obj_center(s_view);
     lv_obj_move_to_index(s_view, 0); /* under the back button */
     lv_obj_set_scrollable(s_view, false);
-    s_n = 0;
-    s_focus = 0;
-    memset(s_rows, 0, sizeof(s_rows));
+    memset(&s_menu, 0, sizeof(s_menu));
     return s_view;
 }
 
@@ -139,255 +147,236 @@ static void list_pad(lv_obj_t *l)
     lv_obj_set_size(pad, 10, 110);
 }
 
-static void focus(int i, bool scroll)
-{
-    if (!s_n) return;
-    if (i < 0) i = 0;
-    if (i >= s_n) i = s_n - 1;
-    if (s_focus >= 0 && s_focus < PTS_MAX && s_rows[s_focus]) lv_obj_set_style_outline_width(s_rows[s_focus], 0, 0);
-    s_focus = i;
-    lv_obj_t *r = s_rows[i];
-    lv_obj_set_style_outline_width(r, 2, 0);
-    if (scroll) {
-        lv_obj_t *l = lv_obj_get_parent(r);
-        int32_t target = lv_obj_get_y(r) + lv_obj_get_height(r) / 2 - lv_obj_get_height(l) / 2;
-        lv_obj_scroll_by_bounded(l, 0, lv_obj_get_scroll_y(l) - target, LV_ANIM_ON);
-    }
-}
-
 static void act(int i);
 
-static void row_cb(lv_event_t *e)
+static int live_width(int rssi)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    focus(i, false);
-    act(i);
-}
-
-/* A pill row like the Casa panel: icon, title, value line. */
-static lv_obj_t *pill(lv_obj_t *list, const char *icon, const char *title, lv_obj_t **val)
-{
-    int i = s_n++;
-    lv_obj_t *b = lv_button_create(list);
-    lv_obj_set_size(b, 252, 60);
-    lv_obj_set_style_bg_color(b, DIAL_COLOR_SURFACE, 0);
-    lv_obj_set_style_radius(b, 29, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_set_style_outline_color(b, lv_color_hex(C_ACCENT), 0);
-    lv_obj_set_style_outline_width(b, 0, 0);
-    lv_obj_set_style_pad_hor(b, 16, 0);
-    lv_obj_set_style_pad_ver(b, 8, 0);
-    lv_obj_add_event_cb(b, row_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
-    s_rows[i] = b;
-    lv_obj_t *ic = ui_label(b, &dial_font_20, lv_color_hex(C_ACCENT), icon);
-    lv_obj_set_width(ic, 26);
-    lv_obj_align(ic, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *t = ui_label(b, &dial_font_16, DIAL_COLOR_TEXT, title);
-    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_size(t, 196, 20);
-    lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(t, LV_ALIGN_TOP_LEFT, 34, 0);
-    lv_obj_t *v = ui_label(b, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_size(v, 196, 20);
-    lv_label_set_long_mode(v, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(v, LV_ALIGN_BOTTOM_LEFT, 34, 0);
-    if (val) *val = v;
-    return b;
-}
-
-static void status_line(lv_obj_t *list)
-{
-    lv_obj_t *st = lv_obj_create(list);
-    lv_obj_remove_style_all(st);
-    lv_obj_set_size(st, 250, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(st, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(st, 8, 0);
-    s_dot = lv_obj_create(st);
-    lv_obj_remove_style_all(s_dot);
-    lv_obj_set_size(s_dot, 10, 10);
-    lv_obj_set_style_radius(s_dot, 5, 0);
-    lv_obj_set_style_bg_opa(s_dot, LV_OPA_COVER, 0);
-    s_status = ui_label(st, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_set_style_max_width(s_status, 220, 0);
-    lv_label_set_long_mode(s_status, LV_LABEL_LONG_MODE_WRAP);
-}
-
-static void update_status(const zp_status_t *s)
-{
-    if (!s_status) return;
-    char b[64];
-    lv_label_set_text(s_status, link_text(s, b, sizeof(b)));
-    bool ok = s->link == ZP_OK || s->link == ZP_STAY1;
-    lv_obj_set_style_bg_color(s_dot, ok ? DIAL_COLOR_OK : s->link == ZP_NO_CORE ? DIAL_COLOR_BAD : DIAL_COLOR_WARN, 0);
+    int h = rssi <= -100 ? 6 : 6 + (rssi + 100) * (36 - 6) / 60; /* thinner than Interferência: text inside */
+    return h > 36 ? 36 : h;
 }
 
 /* ------------------------------------------------------------ main */
 
+static void main_open(int i)
+{
+    s_main_focus = i;
+    act(i);
+}
+
 static void build_main(void)
 {
-    lv_obj_t *l = new_list(new_view(), 8);
-    lv_obj_t *t = ui_label(l, &dial_font_28, DIAL_COLOR_TEXT, "ZProbe");
-    (void)t;
-    status_line(l);
-    pill(l, LV_SYMBOL_LIST, "Ao vivo", &s_sub[M_LIVE]);
-    pill(l, LV_SYMBOL_GPS, "Medir ponto", &s_sub[M_POINTS]);
-    pill(l, LV_SYMBOL_CHARGE, "Interferência", &s_sub[M_INTERF]);
-    pill(l, LV_SYMBOL_REFRESH, "Rede Zigbee", &s_sub[M_NET]);
-    pill(l, LV_SYMBOL_LOOP, "Fase", &s_sub[M_PHASE]);
-    pill(l, LV_SYMBOL_WIFI, "Link", &s_sub[M_LINK]);
-    list_pad(l);
-    focus(0, false);
+    ui_ring_menu(&s_menu, new_view(), s_items, M_N, s_main_focus, main_open, NULL);
 }
 
 static void update_main(const zp_status_t *s)
 {
-    char b[64];
-    snprintf(b, sizeof(b), "%d ouvidos · %d routers", s->live_n, s->routers);
-    lv_label_set_text(s_sub[M_LIVE], b);
-    snprintf(b, sizeof(b), "%d pontos · %s", s->n_points, s->sd ? "microSD" : "sem microSD");
-    lv_label_set_text(s_sub[M_POINTS], b);
-    zp_survey_t sv;
-    zp_survey_get(&sv);
-    if (s->op == 1) snprintf(b, sizeof(b), "medindo os canais...");
-    else if (sv.have && sv.cleanest >= 0)
-        snprintf(b, sizeof(b), "rede %d · limpo %d", sv.ed[sv.channel - 11], sv.cleanest);
-    else snprintf(b, sizeof(b), "canais 11 a 26 e Wi-Fi");
-    lv_label_set_text(s_sub[M_INTERF], b);
-    if (s->op == 2) snprintf(b, sizeof(b), "procurando a rede...");
-    else snprintf(b, sizeof(b), "canal %d · PAN %04x%s", s->zb_ch, s->pan,
-                  s->ch_auto ? (s->scanned ? " · achada" : " · a procurar") : "");
-    lv_label_set_text(s_sub[M_NET], b);
-    if (s_phase_tap_us && esp_timer_get_time() - s_phase_tap_us < 3000000)
-        snprintf(b, sizeof(b), "toque de novo: %s", s->baseline ? "DEPOIS" : "BASELINE");
-    else
-        snprintf(b, sizeof(b), "%s", s->baseline ? "baseline (antes)" : "depois");
-    lv_label_set_text(s_sub[M_PHASE], b);
-    if (s->link == ZP_OK || s->link == ZP_STAY1) {
-        uint32_t tot = s->enow_pk + s->enow_lost;
-        unsigned loss = tot ? (unsigned)(s->enow_lost * 100 / tot) : 0;
-        if (s->mon_on)
-            snprintf(b, sizeof(b), "perda %u%% · Wi-Fi %d: %d p/s %d", loss, s->work_ch, s->wifi_pps, s->wifi_max);
-        else
-            snprintf(b, sizeof(b), "perda %u%% · canal %d · monitor %s", loss, s->enow_ch,
-                     s->mon_disabled ? "em conflito" : "desligado");
-    } else {
-        snprintf(b, sizeof(b), "ESP-NOW pelo DialCore");
+    if (!s_menu.root) return;
+    char b[64], l[64];
+    lv_color_t c = DIAL_COLOR_MUTED;
+    switch (s_menu.focus) {
+    case M_LIVE: snprintf(b, sizeof(b), "%d ouvidos · %d routers", s->live_n, s->routers); break;
+    case M_POINTS: snprintf(b, sizeof(b), "%d pontos · %s", s->n_points, s->sd ? "microSD" : "sem microSD"); break;
+    case M_INTERF: {
+        zp_survey_t sv;
+        zp_survey_get(&sv);
+        if (s->op == 1) snprintf(b, sizeof(b), "medindo os canais...");
+        else if (sv.have && sv.cleanest >= 0)
+            snprintf(b, sizeof(b), "rede %d · limpo %d", sv.ed[sv.channel - 11], sv.cleanest);
+        else snprintf(b, sizeof(b), "canais 11 a 26 e Wi-Fi");
+        break;
     }
-    lv_label_set_text(s_sub[M_LINK], b);
+    case M_NET:
+        if (s->op == 2) snprintf(b, sizeof(b), "procurando a rede...");
+        else snprintf(b, sizeof(b), "canal %d · PAN %04x%s", s->zb_ch, s->pan,
+                      s->ch_auto ? (s->scanned ? " · achada" : " · a procurar") : "");
+        break;
+    case M_PHASE:
+        if (s_phase_tap_us && esp_timer_get_time() - s_phase_tap_us < 3000000) {
+            snprintf(b, sizeof(b), "toque de novo: %s", s->baseline ? "DEPOIS" : "BASELINE");
+            c = DIAL_COLOR_WARN;
+        } else {
+            snprintf(b, sizeof(b), "%s", s->baseline ? "baseline (antes)" : "depois");
+        }
+        break;
+    default:
+        if (s->link == ZP_OK || s->link == ZP_STAY1) {
+            uint32_t tot = s->enow_pk + s->enow_lost;
+            unsigned loss = tot ? (unsigned)(s->enow_lost * 100 / tot) : 0;
+            if (s->mon_on) snprintf(b, sizeof(b), "perda %u%% · Wi-Fi %d p/s", loss, s->wifi_pps);
+            else snprintf(b, sizeof(b), "perda %u%% · canal %d", loss, s->enow_ch);
+        } else {
+            snprintf(b, sizeof(b), "ESP-NOW pelo DialCore");
+        }
+        break;
+    }
+    ui_ring_menu_sub(&s_menu, b, c);
+    bool ok = s->link == ZP_OK || s->link == ZP_STAY1;
+    const char *lt = l;
+    if (ok) snprintf(l, sizeof(l), "C6 · Zigbee %d · %u f/s", s->zb_ch, (unsigned)s->fps);
+    else if (s->link == ZP_NO_CORE) lt = "DialCore não responde";
+    else if (s->link == ZP_HUNT) lt = "procurando o C6";
+    else lt = link_text(s, l, sizeof(l));
+    ui_ring_menu_status(&s_menu, ok ? DIAL_COLOR_OK : s->link == ZP_NO_CORE ? DIAL_COLOR_BAD : DIAL_COLOR_WARN, lt);
 }
 
 /* ------------------------------------------------------------ Ao vivo */
 
+static void tap_act0(lv_event_t *e)
+{
+    act(0);
+}
+
+static lv_obj_t *centre_label(lv_obj_t *v, const lv_font_t *f, lv_color_t c, int y)
+{
+    lv_obj_t *l = ui_label(v, f, c, "");
+    lv_obj_set_width(l, 236);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, y);
+    return l;
+}
+
 static void build_live(void)
 {
     lv_obj_t *v = new_view();
-    lv_obj_t *t = ui_label(v, &dial_font_20, DIAL_COLOR_TEXT, "Ao vivo");
-    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 62);
-    s_live_hdr = ui_label(v, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_align(s_live_hdr, LV_ALIGN_TOP_MID, 0, 88);
-    for (int i = 0; i < 7; i++) {
-        int y = 116 + i * 30;
-        s_live_val[i] = ui_label(v, &dial_font_16, DIAL_COLOR_MUTED, "");
-        lv_obj_set_width(s_live_val[i], 44);
-        lv_obj_set_style_text_align(s_live_val[i], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_pos(s_live_val[i], 48, y);
-        s_live_lbl[i] = ui_label(v, &dial_font_16, DIAL_COLOR_TEXT, "");
-        lv_obj_set_width(s_live_lbl[i], 220);
-        lv_obj_set_style_text_align(s_live_lbl[i], LV_TEXT_ALIGN_LEFT, 0);
-        lv_label_set_long_mode(s_live_lbl[i], LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_pos(s_live_lbl[i], 100, y);
-    }
+    for (int i = 0; i < LIVE_SEG; i++) s_live_seg[i] = ui_ring_seg(v, i, LIVE_SEG, 6, DIAL_COLOR_SURFACE, LV_OPA_COVER);
+    s_live_hdr = centre_label(v, &dial_font_16, DIAL_COLOR_MUTED, -80);
+    lv_obj_set_width(s_live_hdr, 180);
+    s_live_name = centre_label(v, &dial_font_20, DIAL_COLOR_TEXT, -44);
+    s_live_rssi = centre_label(v, &dial_font_56, DIAL_COLOR_TEXT, 6);
+    s_live_info = centre_label(v, &dial_font_16, DIAL_COLOR_MUTED, 50);
     lv_obj_t *hint = ui_label(v, &dial_font_16, DIAL_COLOR_MUTED, "toque: beacon");
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -22);
+    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 86);
     lv_obj_set_clickable(v, true);
-    lv_obj_add_event_cb(v, row_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)0);
-    s_live_top = 0;
+    lv_obj_add_event_cb(v, tap_act0, LV_EVENT_SHORT_CLICKED, NULL);
+    s_live_sel = 0;
 }
 
 static void update_live(const zp_status_t *s)
 {
     int n = zp_live_rows(s_live, LIVE_MAX);
-    if (s_live_top > n - 7) s_live_top = n > 7 ? n - 7 : 0;
+    int shown = n < LIVE_SEG ? n : LIVE_SEG;
+    if (s_live_sel >= shown) s_live_sel = shown ? shown - 1 : 0;
     char b[64];
-    if (s->mon_on)
-        snprintf(b, sizeof(b), "%dd %dr · %u f/s · Wi-Fi %d p/s", n, s->routers, (unsigned)s->fps, s->wifi_pps);
-    else
-        snprintf(b, sizeof(b), "%d disp. · %d routers · %u f/s", n, s->routers, (unsigned)s->fps);
+    snprintf(b, sizeof(b), "%d disp. · %u f/s", n, (unsigned)s->fps);
     lv_label_set_text(s_live_hdr, b);
-    for (int i = 0; i < 7; i++) {
-        int k = s_live_top + i;
-        if (k >= n) {
-            lv_label_set_text(s_live_val[i], "");
-            lv_label_set_text(s_live_lbl[i], i == 0 && !n ? "nada ouvido ainda" : "");
-            lv_obj_set_style_text_color(s_live_lbl[i], DIAL_COLOR_MUTED, 0);
+    for (int i = 0; i < LIVE_SEG; i++) { /* the strongest first, clockwise */
+        if (i >= shown) {
+            ui_ring_seg_style(s_live_seg[i], 6, DIAL_COLOR_SURFACE, LV_OPA_COVER);
             continue;
         }
-        const zp_live_row_t *r = &s_live[k];
-        lv_label_set_text_fmt(s_live_val[i], "%d", r->median);
-        lv_obj_set_style_text_color(s_live_val[i], rssi_color(r->median), 0);
-        lv_label_set_text_fmt(s_live_lbl[i], "%c %s", r->type, r->label);
-        lv_obj_set_style_text_color(s_live_lbl[i], r->mmw ? C_ORANGE
-                                                   : (r->type == 'R' || r->type == 'C') ? DIAL_COLOR_TEXT
-                                                                                         : DIAL_COLOR_MUTED, 0);
+        const zp_live_row_t *r = &s_live[i];
+        lv_color_t c = r->mmw ? C_ORANGE : rssi_color(r->median);
+        ui_ring_seg_style(s_live_seg[i], live_width(r->median), c, i == s_live_sel ? LV_OPA_COVER : LV_OPA_50);
     }
+    if (!shown) {
+        lv_label_set_text(s_live_name, "nada ouvido ainda");
+        lv_label_set_text(s_live_rssi, "");
+        lv_label_set_text(s_live_info, "");
+        return;
+    }
+    const zp_live_row_t *r = &s_live[s_live_sel];
+    lv_label_set_text(s_live_name, r->label);
+    lv_label_set_text_fmt(s_live_rssi, "%d", r->median);
+    lv_obj_set_style_text_color(s_live_rssi, rssi_color(r->median), 0);
+    const char *type = r->type == 'C' ? "coordenador" : r->type == 'R' ? "router" : r->type == 'E' ? "dispositivo"
+                                                                                                   : "outro";
+    snprintf(b, sizeof(b), "%s%s · há %ds", type, r->mmw ? " · mmWave" : "", r->age_s);
+    lv_label_set_text(s_live_info, b);
 }
 
 /* ------------------------------------------------------------ Medir ponto */
+
+static void points_tap(lv_event_t *e)
+{
+    int n = s_npts - s_pts_page * PTS_SEG;
+    if (n > PTS_SEG) n = PTS_SEG;
+    int i = ui_ring_hit(s_view, n);
+    if (i >= 0) s_sel = s_pts_page * PTS_SEG + i; /* a segment: that point */
+    act(s_sel);
+}
+
+static void update_points(void)
+{
+    if (!s_pts_name) return;
+    zp_status_t st;
+    zp_status(&st);
+    if (s_sel >= s_npts) s_sel = s_npts - 1;
+    if (s_sel < 0) s_sel = 0;
+    s_pts_page = s_sel / PTS_SEG;
+    int base = s_pts_page * PTS_SEG, n = s_npts - base;
+    if (n > PTS_SEG) n = PTS_SEG;
+    for (int i = 0; i < PTS_SEG; i++) {
+        if (!s_pts_seg[i]) continue;
+        lv_obj_set_hidden(s_pts_seg[i], i >= n);
+        if (i >= n) continue;
+        const zp_point_t *p = &s_pts[base + i];
+        int sc = st.baseline ? p->b_score : p->a_score;
+        int w = sc < 0 ? 6 : 8 + sc * 22 / 100;
+        lv_color_t c = sc < 0 ? DIAL_COLOR_MUTED : score_color(sc);
+        ui_ring_seg_style(s_pts_seg[i], base + i == s_sel ? w + 8 : w, c,
+                          base + i == s_sel ? LV_OPA_COVER : LV_OPA_50);
+    }
+    const zp_point_t *p = &s_pts[s_sel];
+    lv_label_set_text(s_pts_name, p->loc);
+    int sc = st.baseline ? p->b_score : p->a_score;
+    if (sc < 0) lv_label_set_text(s_pts_score, "-");
+    else lv_label_set_text_fmt(s_pts_score, "%d", sc);
+    lv_obj_set_style_text_color(s_pts_score, score_color(sc), 0);
+    char b[48];
+    if (p->b_score < 0 && p->a_score < 0) snprintf(b, sizeof(b), "não medido");
+    else if (p->a_score < 0) snprintf(b, sizeof(b), "antes %d", p->b_score);
+    else if (p->b_score < 0) snprintf(b, sizeof(b), "depois %d", p->a_score);
+    else snprintf(b, sizeof(b), "antes %d → depois %d", p->b_score, p->a_score);
+    lv_label_set_text(s_pts_ba, b);
+    if (s_npts > PTS_SEG)
+        lv_label_set_text_fmt(s_pts_phase, "%s · %d/%d", st.baseline ? "baseline" : "depois", s_sel + 1, s_npts);
+    else lv_label_set_text(s_pts_phase, st.baseline ? "baseline" : "depois");
+}
 
 static void build_points(void)
 {
     if (!s_pts) s_pts = heap_caps_malloc(sizeof(zp_point_t) * PTS_MAX, MALLOC_CAP_SPIRAM);
     if (!s_pts) return;
-    s_npts = s_pts ? zp_points(s_pts, PTS_MAX) : 0;
-    lv_obj_t *l = new_list(new_view(), 6);
-    zp_status_t st;
-    zp_status(&st);
-    lv_obj_t *t = ui_label(l, &dial_font_20, DIAL_COLOR_TEXT, st.baseline ? "Medir · baseline" : "Medir · depois");
-    (void)t;
-    if (!s_npts) {
-        lv_obj_t *e = ui_label(l, &dial_font_16, DIAL_COLOR_MUTED,
-                               "Sem pontos. Ponha o points.txt do Cardputer em /zigbee no microSD.");
-        lv_obj_set_width(e, 240);
-        lv_label_set_long_mode(e, LV_LABEL_LONG_MODE_WRAP);
-        /* still allow one generic point */
+    s_npts = zp_points(s_pts, PTS_MAX);
+    lv_obj_t *v = new_view();
+    memset(s_pts_seg, 0, sizeof(s_pts_seg));
+    bool none = !s_npts;
+    if (none) { /* still allow one generic point */
         snprintf(s_pts[0].loc, sizeof(s_pts[0].loc), "Ponto");
         s_pts[0].b_score = s_pts[0].a_score = s_pts[0].b_interf = s_pts[0].a_interf = -1;
         s_npts = 1;
     }
-    for (int i = 0; i < s_npts && i < PTS_MAX; i++) {
-        lv_obj_t *val;
-        pill(l, LV_SYMBOL_GPS, s_pts[i].loc, &val);
-        char b[48];
-        const zp_point_t *p = &s_pts[i];
-        if (p->b_score < 0 && p->a_score < 0) snprintf(b, sizeof(b), "não medido");
-        else if (p->a_score < 0) snprintf(b, sizeof(b), "antes %d", p->b_score);
-        else if (p->b_score < 0) snprintf(b, sizeof(b), "depois %d", p->a_score);
-        else snprintf(b, sizeof(b), "antes %d → depois %d", p->b_score, p->a_score);
-        lv_label_set_text(val, b);
-        lv_obj_set_style_text_color(val, score_color(st.baseline ? p->b_score : p->a_score), 0);
-    }
-    list_pad(l);
-    focus(s_sel < s_n ? s_sel : 0, true);
+    int n = s_npts < PTS_SEG ? s_npts : PTS_SEG;
+    for (int i = 0; i < n; i++) s_pts_seg[i] = ui_ring_seg(v, i, n, 6, DIAL_COLOR_MUTED, LV_OPA_50);
+    s_pts_phase = centre_label(v, &dial_font_16, lv_color_hex(0x4AA3FF), -80);
+    s_pts_name = centre_label(v, &dial_font_20, DIAL_COLOR_TEXT, -48);
+    s_pts_score = centre_label(v, &dial_font_56, DIAL_COLOR_TEXT, 2);
+    s_pts_ba = centre_label(v, &dial_font_16, DIAL_COLOR_MUTED, 46);
+    lv_obj_t *hint = ui_label(v, &dial_font_16, DIAL_COLOR_MUTED,
+                              none ? "sem points.txt em /zigbee" : "toque: medir 30 s");
+    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 86);
+    lv_obj_set_clickable(v, true);
+    lv_obj_add_event_cb(v, points_tap, LV_EVENT_SHORT_CLICKED, NULL);
+    update_points();
 }
 
 static void build_capture(void)
 {
     lv_obj_t *v = new_view();
     s_arc = lv_arc_create(v);
-    lv_obj_set_size(s_arc, 300, 300);
+    lv_obj_set_size(s_arc, UI_RING_SIZE, UI_RING_SIZE);
     lv_obj_center(s_arc);
-    lv_arc_set_bg_angles(s_arc, 0, 360);
-    lv_arc_set_rotation(s_arc, 270);
+    lv_arc_set_bg_angles(s_arc, UI_RING_START, (UI_RING_START + UI_RING_SPAN) % 360);
     lv_arc_set_range(s_arc, 0, 100);
     lv_arc_set_value(s_arc, 0);
     lv_obj_remove_style(s_arc, NULL, LV_PART_KNOB);
     lv_obj_set_clickable(s_arc, false);
-    lv_obj_set_style_arc_width(s_arc, 14, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(s_arc, 14, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(s_arc, 8, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_arc, 8, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(s_arc, false, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(s_arc, false, LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(s_arc, DIAL_COLOR_SURFACE, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(s_arc, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_arc, lv_color_hex(0x4AA3FF), LV_PART_INDICATOR);
     lv_obj_t *l = ui_label(v, &dial_font_20, DIAL_COLOR_TEXT, s_loc);
     lv_obj_set_width(l, 220);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
@@ -431,6 +420,14 @@ static void build_result(void)
     if (!zp_last_result(&r, loc, talk)) {
         show(V_POINTS);
         return;
+    }
+    /* the score around the ring, like the capture's progress */
+    ui_ring_seg(v, 0, 1, 8, DIAL_COLOR_SURFACE, LV_OPA_COVER);
+    if (r.score > 0) {
+        lv_obj_t *sa = ui_ring_seg(v, 0, 1, 8, score_color(r.score), LV_OPA_COVER);
+        int a0, a1;
+        ui_ring_angles(0, 1, &a0, &a1);
+        lv_arc_set_bg_angles(sa, a0, (a0 + (UI_RING_SPAN - 4) * (r.score > 100 ? 100 : r.score) / 100) % 360);
     }
     lv_obj_t *l = new_list(v, 4);
     lv_obj_t *t = ui_label(l, &dial_font_20, DIAL_COLOR_TEXT, loc);
@@ -484,9 +481,9 @@ static void build_result(void)
     (void)ok;
     list_pad(l);
     lv_obj_set_clickable(l, true);
-    lv_obj_add_event_cb(l, row_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)0);
+    lv_obj_add_event_cb(l, tap_act0, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_set_clickable(v, true);
-    lv_obj_add_event_cb(v, row_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)0);
+    lv_obj_add_event_cb(v, tap_act0, LV_EVENT_SHORT_CLICKED, NULL);
 }
 
 /* ------------------------------------------------------------ navigation */
@@ -634,7 +631,7 @@ static void update_interf(void)
 static void show(view_t v)
 {
     s_v = v;
-    s_status = NULL;
+    s_pts_name = NULL;
     switch (v) {
     case V_MAIN: build_main(); break;
     case V_LIVE: build_live(); break;
@@ -646,7 +643,6 @@ static void show(view_t v)
     zp_status_t s;
     zp_status(&s);
     if (v == V_MAIN) {
-        update_status(&s);
         update_main(&s);
     } else if (v == V_LIVE) {
         update_live(&s);
@@ -732,6 +728,7 @@ static void zp_open(lv_obj_t *scr)
     s_view = NULL;
     s_phase_tap_us = 0;
     s_if_sel = -1;
+    s_main_focus = 0;
     zp_start();
     s_notice_sub = bus_on_ui(BUS_ZP, BUS_ZP_NOTICE, on_notice, NULL);
     show(V_MAIN);
@@ -742,10 +739,7 @@ static void zp_tick(void)
     zp_status_t s;
     zp_status(&s);
     switch (s_v) {
-    case V_MAIN:
-        update_status(&s);
-        update_main(&s);
-        break;
+    case V_MAIN: update_main(&s); break;
     case V_LIVE: update_live(&s); break;
     case V_CAPTURE: update_capture(&s); break;
     case V_INTERF: update_interf(); break;
@@ -755,11 +749,21 @@ static void zp_tick(void)
 
 static void zp_knob(int steps)
 {
+    if (s_v == V_MAIN) {
+        if (ui_ring_menu_knob(&s_menu, steps)) {
+            s_main_focus = s_menu.focus;
+            zp_status_t s;
+            zp_status(&s);
+            update_main(&s);
+        }
+        return;
+    }
     if (s_v == V_LIVE) {
-        int top = s_live_top + steps;
-        if (top < 0) top = 0;
-        if (top != s_live_top) {
-            s_live_top = top;
+        int sel = s_live_sel + steps;
+        if (sel < 0) sel = 0;
+        if (sel > LIVE_SEG - 1) sel = LIVE_SEG - 1;
+        if (sel != s_live_sel) {
+            s_live_sel = sel;
             dial_haptic_play(DIAL_HAPTIC_TICK);
             zp_status_t s;
             zp_status(&s);
@@ -785,12 +789,15 @@ static void zp_knob(int steps)
         }
         return;
     }
-    int f = s_focus + steps;
-    if (f < 0) f = 0;
-    if (f >= s_n) f = s_n - 1;
-    if (f != s_focus) {
-        dial_haptic_play(DIAL_HAPTIC_TICK);
-        focus(f, true);
+    if (s_v == V_POINTS) {
+        int sel = s_sel + steps;
+        if (sel < 0) sel = 0;
+        if (sel >= s_npts) sel = s_npts - 1;
+        if (sel != s_sel) {
+            s_sel = sel;
+            dial_haptic_play(DIAL_HAPTIC_TICK);
+            update_points();
+        }
     }
 }
 
@@ -812,8 +819,8 @@ static void zp_close(void)
     bus_off(&s_notice_sub);
     zp_stop();
     s_view = NULL;
-    s_status = NULL;
-    s_n = 0;
+    s_pts_name = NULL;
+    memset(&s_menu, 0, sizeof(s_menu));
     if (s_pts) {
         heap_caps_free(s_pts);
         s_pts = NULL;

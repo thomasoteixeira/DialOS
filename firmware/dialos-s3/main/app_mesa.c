@@ -3,17 +3,18 @@
  * (BLE HID on DialCore, comp.c / link.c). No app on the iPad: it sees a
  * mouse, a keyboard and media keys called "Dial".
  *
- *   mode (tap the name to change)   knob                     tap in the middle
- *   Rolar                           scroll wheel             -
- *   Volume                          volume - / +             play / pause
- *   Faixas                          previous / next track    play / pause
- *   Slides                          ← / →                    →
- *   Apps                            ⌘Tab / ⌘⇧Tab (⌘ held)    choose (release ⌘)
- *   Desfazer                        ⌘Z / ⇧⌘Z                 -
+ * Home: the modes as segments around the ring (ui_ring.c); knob = focus,
+ * tap = open the mode in full screen; the gear pill opens the options.
  *
- * The status line at the bottom opens the options: Bluetooth on/off, the
- * knob feel (dentado: a tick per step; liso: none while scrolling) and
- * forgetting the paired devices.
+ *   mode       knob                     taps
+ *   Rolar      scroll wheel             -
+ *   Mídia      volume - / +             play/pausa (centre) · faixa ◀ ▶
+ *   Slides     ← / →                    → (centre) · ←
+ *   Apps       ⌘Tab / ⌘⇧Tab (⌘ held)    choose (release ⌘)
+ *   Desfazer   ⌘Z / ⇧⌘Z                 desfaz (centre) · refaz
+ *
+ * Options (also a ring): Bluetooth on/off, the knob feel (dentado: a tick
+ * per step; liso: none while scrolling) and forgetting the paired devices.
  */
 #include <stdio.h>
 #include <string.h>
@@ -27,15 +28,17 @@
 
 #define C_MESA 0x38BDF8
 
-enum { M_SCROLL, M_VOLUME, M_TRACKS, M_SLIDES, M_APPS, M_UNDO, M_N };
-static const char *const s_mode_name[M_N] = {"Rolar", "Volume", "Faixas", "Slides", "Apps", "Desfazer"};
-static const char *const s_mode_hint[M_N] = {
-    "gire para rolar",
-    "gire: volume\ntoque: play/pausa",
-    "gire: faixa\ntoque: play/pausa",
-    "gire: ← →\ntoque: próximo",
-    "gire: trocar de app\ntoque: escolher",
-    "gire ←: desfaz\ngire →: refaz",
+enum { M_SCROLL, M_MEDIA, M_SLIDES, M_APPS, M_UNDO, M_N };
+static const ui_ring_item_t s_modes[M_N] = {
+    {DIAL_I56_SCROLL, "Rolar", 0x38BDF8},  {DIAL_I56_MUSIC, "Mídia", 0x34D399},
+    {DIAL_I56_SLIDES, "Slides", 0xFBBF24}, {DIAL_I56_APPS, "Apps", 0xA78BFA},
+    {DIAL_I56_UNDO, "Desfazer", 0xFB923C},
+};
+enum { O_BT, O_FEEL, O_FORGET, O_N };
+static const ui_ring_item_t s_opts_items[O_N] = {
+    {DIAL_I56_BT, "Bluetooth", 0x38BDF8},
+    {DIAL_I56_SLIDERS, "Knob", 0xA78BFA},
+    {DIAL_I56_TRASH, "Esquecer", 0xFF5D6C},
 };
 
 /* HID usages */
@@ -51,14 +54,20 @@ static const char *const s_mode_hint[M_N] = {
 #define CC_VOL_UP 0x00E9
 #define CC_VOL_DOWN 0x00EA
 
-static lv_obj_t *s_scr, *s_main, *s_opts;
-static lv_obj_t *s_mode, *s_title, *s_hint, *s_status, *s_status_dot;
-static lv_obj_t *s_v_bt, *s_v_feel;
+typedef enum { V_HOME, V_MODE, V_OPTS } view_t;
+
+static lv_obj_t *s_scr, *s_view;
+static view_t s_v;
+static ui_ring_menu_t s_menu;              /* home and options */
+static lv_obj_t *s_hint, *s_mstat, *s_mdot; /* mode screen */
 static int s_m;
 static bool s_smooth;
 static int64_t s_cmd_t; /* Apps: last ⌘Tab, ⌘ is released after a pause */
 static bool s_cmd_held;
+static int64_t s_forget_t; /* Esquecer: tap twice */
 static bus_sub_t s_sub;
+
+static void show(view_t v);
 
 static void release_cmd(void)
 {
@@ -72,32 +81,43 @@ static bool ready(void)
     return comp_enabled() && link_hid_state().state == DL_HID_READY;
 }
 
+static const char *state_text(lv_color_t *c)
+{
+    dl_hid_state_t st = link_hid_state();
+    if (!link_alive()) return *c = DIAL_COLOR_BAD, "DialCore não responde";
+    if (!comp_enabled()) return *c = DIAL_COLOR_MUTED, "Bluetooth desligado";
+    if (st.state == DL_HID_READY) return *c = DIAL_COLOR_OK, "conectado";
+    if (st.state == DL_HID_CONNECTED) return *c = DIAL_COLOR_WARN, "pareando...";
+    if (st.bonds) return *c = DIAL_COLOR_WARN, "aguardando o iPad";
+    return *c = DIAL_COLOR_WARN, "no iPad: Bluetooth > Dial";
+}
+
 static void refresh(void)
 {
-    if (!s_main) return;
-    lv_label_set_text_fmt(s_mode, "%s  " LV_SYMBOL_RIGHT, s_mode_name[s_m]);
-    lv_label_set_text(s_title, s_mode_name[s_m]);
-    lv_label_set_text(s_hint, s_mode_hint[s_m]);
-    dl_hid_state_t st = link_hid_state();
-    const char *t;
+    if (!s_view) return;
     lv_color_t c;
-    if (!link_alive()) {
-        t = "DialCore não responde", c = DIAL_COLOR_BAD;
-    } else if (!comp_enabled()) {
-        t = "Bluetooth desligado: toque", c = DIAL_COLOR_MUTED;
-    } else if (st.state == DL_HID_READY) {
-        t = "Conectado", c = DIAL_COLOR_OK;
-    } else if (st.state == DL_HID_CONNECTED) {
-        t = "Pareando...", c = DIAL_COLOR_WARN;
-    } else if (st.bonds) {
-        t = "Esperando o iPad/iPhone", c = DIAL_COLOR_WARN;
+    const char *t = state_text(&c);
+    if (s_v == V_HOME) {
+        ui_ring_menu_status(&s_menu, c, t);
+    } else if (s_v == V_MODE) {
+        bool ok = ready();
+        lv_obj_set_hidden(s_hint, !ok);
+        lv_obj_set_hidden(lv_obj_get_parent(s_mstat), ok);
+        lv_label_set_text(s_mstat, t);
+        lv_obj_set_style_bg_color(s_mdot, c, 0);
     } else {
-        t = "No iPad: Bluetooth > \"Dial\"", c = DIAL_COLOR_WARN;
+        switch (s_menu.focus) {
+        case O_BT: ui_ring_menu_sub(&s_menu, comp_enabled() ? "ligado" : "desligado", DIAL_COLOR_MUTED); break;
+        case O_FEEL: ui_ring_menu_sub(&s_menu, s_smooth ? "liso" : "dentado", DIAL_COLOR_MUTED); break;
+        default:
+            if (s_forget_t && esp_timer_get_time() - s_forget_t < 3000000)
+                ui_ring_menu_sub(&s_menu, "toque de novo para apagar", DIAL_COLOR_BAD);
+            else
+                ui_ring_menu_sub(&s_menu, "apagar pareamentos", DIAL_COLOR_MUTED);
+            break;
+        }
+        ui_ring_menu_status(&s_menu, c, t);
     }
-    lv_label_set_text(s_status, t);
-    lv_obj_set_style_bg_color(s_status_dot, c, 0);
-    if (s_v_bt) lv_label_set_text(s_v_bt, comp_enabled() ? "ligado" : "desligado");
-    if (s_v_feel) lv_label_set_text(s_v_feel, s_smooth ? "liso" : "dentado");
 }
 
 static void tick_haptic(void)
@@ -106,15 +126,18 @@ static void tick_haptic(void)
     dial_haptic_play(DIAL_HAPTIC_TICK_60);
 }
 
+static bool need_ready(void)
+{
+    if (ready()) return true;
+    ui_toast(comp_enabled() ? "iPad/iPhone não conectado" : "Bluetooth desligado");
+    return false;
+}
+
 /* ------------------------------------------------------------ input */
 
-static void mesa_knob(int steps)
+static void mode_knob(int steps)
 {
-    if (s_opts || !steps) return;
-    if (!ready()) {
-        ui_toast(comp_enabled() ? "iPad/iPhone não conectado" : "Bluetooth desligado");
-        return;
-    }
+    if (!need_ready()) return;
     int dir = steps > 0 ? 1 : -1;
     int n = steps * dir;
     switch (s_m) {
@@ -126,10 +149,9 @@ static void mesa_knob(int steps)
         link_hid_mouse((int8_t)-w, 0);
         break;
     }
-    case M_VOLUME:
+    case M_MEDIA:
         for (int i = 0; i < n && i < 4; i++) link_hid_consumer(dir > 0 ? CC_VOL_UP : CC_VOL_DOWN);
         break;
-    case M_TRACKS: link_hid_consumer(dir > 0 ? CC_NEXT : CC_PREV); break;
     case M_SLIDES: link_hid_key(0, dir > 0 ? K_RIGHT : K_LEFT, false); break;
     case M_APPS:
         for (int i = 0; i < n && i < 3; i++) link_hid_key(MOD_GUI | (dir < 0 ? MOD_SHIFT : 0), K_TAB, true);
@@ -142,165 +164,181 @@ static void mesa_knob(int steps)
     tick_haptic();
 }
 
-static void center_tap(lv_event_t *e)
+static void mesa_knob(int steps)
 {
-    if (!ready()) return;
-    switch (s_m) {
-    case M_VOLUME:
-    case M_TRACKS: link_hid_consumer(CC_PLAY); break;
-    case M_SLIDES: link_hid_key(0, K_RIGHT, false); break;
-    case M_APPS: release_cmd(); break;
-    default: return;
+    if (!steps) return;
+    if (s_v == V_MODE) {
+        mode_knob(steps);
+    } else if (ui_ring_menu_knob(&s_menu, steps)) {
+        refresh();
+    }
+}
+
+/* taps on the mode screen: user data = what */
+enum { T_MAIN, T_PREV, T_NEXT, T_LEFT, T_REDO };
+
+static void tap_cb(lv_event_t *e)
+{
+    int what = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!need_ready()) return;
+    switch (what) {
+    case T_MAIN:
+        switch (s_m) {
+        case M_MEDIA: link_hid_consumer(CC_PLAY); break;
+        case M_SLIDES: link_hid_key(0, K_RIGHT, false); break;
+        case M_APPS: release_cmd(); break;
+        case M_UNDO: link_hid_key(MOD_GUI, K_Z, false); break;
+        default: return;
+        }
+        break;
+    case T_PREV: link_hid_consumer(CC_PREV); break;
+    case T_NEXT: link_hid_consumer(CC_NEXT); break;
+    case T_LEFT: link_hid_key(0, K_LEFT, false); break;
+    case T_REDO: link_hid_key(MOD_GUI | MOD_SHIFT, K_Z, false); break;
     }
     dial_haptic_play(DIAL_HAPTIC_CLICK);
 }
 
-static void mode_tap(lv_event_t *e)
+/* ------------------------------------------------------------ views */
+
+static lv_obj_t *new_view(void)
+{
+    if (s_view) lv_obj_delete(s_view);
+    s_view = lv_obj_create(s_scr);
+    lv_obj_remove_style_all(s_view);
+    lv_obj_set_size(s_view, 360, 360);
+    lv_obj_center(s_view);
+    lv_obj_move_to_index(s_view, 0); /* under the back button */
+    lv_obj_set_scrollable(s_view, false);
+    memset(&s_menu, 0, sizeof(s_menu));
+    s_hint = s_mstat = s_mdot = NULL;
+    return s_view;
+}
+
+static void home_open(int i)
 {
     release_cmd();
-    s_m = (s_m + 1) % M_N;
-    settings_set_u8("mesam", (uint8_t)s_m);
-    dial_haptic_play(DIAL_HAPTIC_TICK);
-    refresh();
+    s_m = i;
+    settings_set_u8("mesam", (uint8_t)i);
+    show(V_MODE);
 }
 
-/* ------------------------------------------------------------ options */
-
-static void build_main(void);
-
-static void opts_close(void)
+static void home_gear(void)
 {
-    if (s_opts) {
-        lv_obj_delete(s_opts);
-        s_opts = NULL;
-        s_v_bt = s_v_feel = NULL;
+    show(V_OPTS);
+}
+
+static void opts_open(int i)
+{
+    switch (i) {
+    case O_BT: comp_set(!comp_enabled()); break;
+    case O_FEEL:
+        s_smooth = !s_smooth;
+        settings_set_u8("mesal", s_smooth);
+        break;
+    default:
+        if (s_forget_t && esp_timer_get_time() - s_forget_t < 3000000) {
+            s_forget_t = 0;
+            comp_forget();
+            ui_toast("Pareamentos apagados. No iPad: Esquecer \"Dial\"");
+        } else {
+            s_forget_t = esp_timer_get_time();
+        }
+        break;
     }
-    lv_obj_set_hidden(s_main, false);
     refresh();
 }
 
-static void bt_cb(lv_event_t *e)
+static lv_obj_t *side_button(lv_obj_t *p, int size, const lv_font_t *f, const char *icon, int x, int y, int what)
 {
-    comp_set(!comp_enabled());
-    refresh();
+    lv_obj_t *b = ui_round_button(p, size, f, icon);
+    lv_obj_align(b, LV_ALIGN_CENTER, x, y);
+    lv_obj_add_event_cb(b, tap_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)what);
+    return b;
 }
 
-static void feel_cb(lv_event_t *e)
+static void build_mode(void)
 {
-    s_smooth = !s_smooth;
-    settings_set_u8("mesal", s_smooth);
-    refresh();
-}
-
-static void forget_cb(lv_event_t *e)
-{
-    comp_forget();
-    ui_toast("Pareamentos apagados. No iPad: Esquecer \"Dial\"");
-}
-
-static void back_cb(lv_event_t *e)
-{
-    opts_close();
-}
-
-static lv_obj_t *opt_row(lv_obj_t *p, const char *key, lv_event_cb_t cb)
-{
-    lv_obj_t *b = lv_button_create(p);
-    lv_obj_set_size(b, 250, 50);
-    lv_obj_set_style_bg_color(b, DIAL_COLOR_SURFACE, 0);
-    lv_obj_set_style_radius(b, 25, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_set_style_pad_hor(b, 18, 0);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *k = ui_label(b, &dial_font_16, DIAL_COLOR_TEXT, key);
-    lv_obj_align(k, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *v = ui_label(b, &dial_font_16, lv_color_hex(C_MESA), "");
-    lv_obj_align(v, LV_ALIGN_RIGHT_MID, 0, 0);
-    return v;
-}
-
-static void status_tap(lv_event_t *e)
-{
-    if (!comp_enabled()) { /* off: the tap turns it on */
-        comp_set(true);
-        refresh();
-        return;
+    lv_obj_t *v = new_view();
+    const ui_ring_item_t *it = &s_modes[s_m];
+    /* the ring keeps the home's places: this mode's segment lit */
+    for (int k = 0; k < M_N; k++)
+        ui_ring_seg(v, k, M_N, k == s_m ? 8 : 4, k == s_m ? lv_color_hex(it->color) : DIAL_COLOR_SURFACE,
+                    LV_OPA_COVER);
+    const int y = -14;
+    lv_obj_t *h;
+    switch (s_m) {
+    case M_MEDIA:
+        h = ui_hero(v, 136, it->color, &dial_icons_56, DIAL_I56_PLAY);
+        lv_obj_align(h, LV_ALIGN_CENTER, 0, y);
+        side_button(v, 60, &dial_font_28, LV_SYMBOL_PREV, -112, y, T_PREV);
+        side_button(v, 60, &dial_font_28, LV_SYMBOL_NEXT, 112, y, T_NEXT);
+        break;
+    case M_SLIDES:
+        h = ui_hero(v, 136, it->color, &dial_icons_56, DIAL_I56_RIGHT);
+        lv_obj_align(h, LV_ALIGN_CENTER, 18, y);
+        side_button(v, 60, &dial_font_28, LV_SYMBOL_LEFT, -100, y, T_LEFT);
+        break;
+    case M_APPS:
+        h = ui_hero(v, 136, it->color, &dial_icons_56, DIAL_ICON_OK);
+        lv_obj_align(h, LV_ALIGN_CENTER, 0, y);
+        break;
+    case M_UNDO:
+        h = ui_hero(v, 110, it->color, &dial_icons_56, DIAL_I56_UNDO);
+        lv_obj_align(h, LV_ALIGN_CENTER, -62, y);
+        side_button(v, 110, &dial_icons_56, DIAL_I56_REDO, 62, y, T_REDO);
+        break;
+    default:
+        h = ui_hero(v, 136, it->color, &dial_icons_56, DIAL_I56_SCROLL);
+        lv_obj_align(h, LV_ALIGN_CENTER, 0, y);
+        break;
     }
-    lv_obj_set_hidden(s_main, true);
-    s_opts = lv_obj_create(s_scr);
-    lv_obj_remove_style_all(s_opts);
-    lv_obj_set_size(s_opts, 360, 360);
-    lv_obj_center(s_opts);
-    lv_obj_move_to_index(s_opts, 0);
-    lv_obj_set_flex_flow(s_opts, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_opts, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(s_opts, 10, 0);
-    s_v_bt = opt_row(s_opts, "Bluetooth", bt_cb);
-    s_v_feel = opt_row(s_opts, "Knob", feel_cb);
-    opt_row(s_opts, "Esquecer aparelhos", forget_cb);
-    opt_row(s_opts, LV_SYMBOL_LEFT "  Voltar", back_cb);
-    refresh();
+    if (s_m != M_SCROLL) {
+        lv_obj_set_clickable(h, true);
+        lv_obj_set_style_transform_scale(h, 240, LV_STATE_PRESSED);
+        lv_obj_set_style_transform_pivot_x(h, LV_PCT(50), 0);
+        lv_obj_set_style_transform_pivot_y(h, LV_PCT(50), 0);
+        lv_obj_add_event_cb(h, tap_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)T_MAIN);
+    }
+    /* what the knob does: ccw icon · loop · cw icon */
+    static const char *const lo[M_N] = {LV_SYMBOL_UP, LV_SYMBOL_VOLUME_MID, LV_SYMBOL_LEFT, LV_SYMBOL_LEFT,
+                                        LV_SYMBOL_LEFT};
+    static const char *const hi[M_N] = {LV_SYMBOL_DOWN, LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_RIGHT, LV_SYMBOL_RIGHT,
+                                        LV_SYMBOL_RIGHT};
+    s_hint = lv_obj_create(v);
+    lv_obj_remove_style_all(s_hint);
+    lv_obj_set_size(s_hint, 160, 30);
+    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 96);
+    lv_obj_set_flex_flow(s_hint, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_hint, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_hint, 14, 0);
+    ui_label(s_hint, &dial_font_20, DIAL_COLOR_MUTED, lo[s_m]);
+    ui_label(s_hint, &dial_font_16, lv_color_hex(0x3A4352), LV_SYMBOL_LOOP);
+    ui_label(s_hint, &dial_font_20, DIAL_COLOR_MUTED, hi[s_m]);
+    /* or, while not connected, the state */
+    lv_obj_t *st = lv_obj_create(v);
+    lv_obj_remove_style_all(st);
+    lv_obj_set_size(st, 240, 24);
+    lv_obj_align(st, LV_ALIGN_CENTER, 0, 96);
+    lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(st, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(st, 8, 0);
+    s_mdot = lv_obj_create(st);
+    lv_obj_remove_style_all(s_mdot);
+    lv_obj_set_size(s_mdot, 10, 10);
+    lv_obj_set_style_radius(s_mdot, 5, 0);
+    lv_obj_set_style_bg_opa(s_mdot, LV_OPA_COVER, 0);
+    s_mstat = ui_label(st, &dial_font_16, DIAL_COLOR_MUTED, "");
 }
 
-/* ------------------------------------------------------------ screen */
-
-static void build_main(void)
+static void show(view_t v)
 {
-    s_main = lv_obj_create(s_scr);
-    lv_obj_remove_style_all(s_main);
-    lv_obj_set_size(s_main, 360, 360);
-    lv_obj_center(s_main);
-    lv_obj_move_to_index(s_main, 0); /* under the back button */
-    lv_obj_set_scrollable(s_main, false);
-
-    /* the middle: a big round pad for the tap action */
-    lv_obj_t *pad = lv_button_create(s_main);
-    lv_obj_set_size(pad, 190, 190);
-    lv_obj_align(pad, LV_ALIGN_CENTER, 0, 16);
-    lv_obj_set_style_radius(pad, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(pad, DIAL_COLOR_SURFACE, 0);
-    lv_obj_set_style_shadow_width(pad, 0, 0);
-    lv_obj_set_style_border_color(pad, lv_color_hex(C_MESA), 0);
-    lv_obj_set_style_border_width(pad, 2, 0);
-    lv_obj_set_style_border_opa(pad, LV_OPA_40, 0);
-    lv_obj_add_event_cb(pad, center_tap, LV_EVENT_CLICKED, NULL);
-    s_title = ui_label(pad, &dial_font_28, DIAL_COLOR_TEXT, "");
-    lv_obj_align(s_title, LV_ALIGN_CENTER, 0, -16);
-    s_hint = ui_label(pad, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_set_width(s_hint, 170);
-    lv_obj_set_style_text_align(s_hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(s_hint, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 26);
-
-    /* mode pill on top (under the back button row) */
-    lv_obj_t *mb = lv_button_create(s_main);
-    lv_obj_set_size(mb, LV_SIZE_CONTENT, 36);
-    lv_obj_set_style_pad_hor(mb, 16, 0);
-    lv_obj_set_style_radius(mb, 18, 0);
-    lv_obj_set_style_bg_color(mb, lv_color_hex(C_MESA), 0);
-    lv_obj_set_style_shadow_width(mb, 0, 0);
-    lv_obj_align(mb, LV_ALIGN_TOP_MID, 0, 62);
-    lv_obj_add_event_cb(mb, mode_tap, LV_EVENT_CLICKED, NULL);
-    s_mode = ui_label(mb, &dial_font_16, DIAL_COLOR_BG, "");
-    lv_obj_center(s_mode);
-
-    /* status at the bottom: tap = options (or turn Bluetooth on) */
-    lv_obj_t *sb = lv_button_create(s_main);
-    lv_obj_set_size(sb, 250, 36);
-    lv_obj_set_style_radius(sb, 18, 0);
-    lv_obj_set_style_bg_opa(sb, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_shadow_width(sb, 0, 0);
-    lv_obj_align(sb, LV_ALIGN_BOTTOM_MID, 0, -30);
-    lv_obj_add_event_cb(sb, status_tap, LV_EVENT_CLICKED, NULL);
-    s_status_dot = lv_obj_create(sb);
-    lv_obj_remove_style_all(s_status_dot);
-    lv_obj_set_size(s_status_dot, 10, 10);
-    lv_obj_set_style_radius(s_status_dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_opa(s_status_dot, LV_OPA_COVER, 0);
-    s_status = ui_label(sb, &dial_font_16, DIAL_COLOR_TEXT, "");
-    lv_obj_set_flex_flow(sb, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(sb, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(sb, 8, 0);
+    s_v = v;
+    lv_obj_t *p = new_view();
+    if (v == V_HOME) ui_ring_menu(&s_menu, p, s_modes, M_N, s_m, home_open, home_gear);
+    else if (v == V_OPTS) ui_ring_menu(&s_menu, p, s_opts_items, O_N, O_BT, opts_open, NULL);
+    else build_mode();
+    refresh();
 }
 
 static void on_hid(uint8_t d, uint8_t id, const void *data, size_t len, void *arg)
@@ -311,14 +349,13 @@ static void on_hid(uint8_t d, uint8_t id, const void *data, size_t len, void *ar
 static void mesa_open(lv_obj_t *scr)
 {
     s_scr = scr;
+    s_view = NULL;
     uint8_t m = settings_get_u8("mesam", M_SCROLL);
     s_m = m < M_N ? m : M_SCROLL;
     s_smooth = settings_get_u8("mesal", 0);
-    s_opts = NULL;
-    s_v_bt = s_v_feel = NULL;
-    build_main();
+    s_forget_t = 0;
+    show(V_HOME);
     s_sub = bus_on_ui(BUS_LINK, 0, on_hid, NULL);
-    refresh();
 }
 
 static void mesa_tick(void)
@@ -330,8 +367,9 @@ static void mesa_tick(void)
 
 static bool mesa_back(void)
 {
-    if (!s_opts) return false;
-    opts_close();
+    if (s_v == V_HOME) return false;
+    release_cmd();
+    show(V_HOME);
     return true;
 }
 
@@ -339,8 +377,7 @@ static void mesa_close(void)
 {
     release_cmd();
     bus_off(&s_sub);
-    s_main = s_opts = NULL;
-    s_v_bt = s_v_feel = NULL;
+    s_view = NULL;
 }
 
 const dial_app_t app_mesa = {.name = "Mesa",

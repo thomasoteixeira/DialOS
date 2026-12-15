@@ -101,10 +101,14 @@ dois aparelhos.
 
 ## A UI no Dial (sem teclado)
 
+Todas as telas seguem o padrão em anel (ver `02`, "Menus em anel"): os dados ficam nas barras da
+borda, e as informações e as ações no centro.
+
 | Tela | Knob | Toque |
 |---|---|---|
-| Ao vivo | rola a lista por RSSI (R/E/C, mmWave em laranja) | detalhes do dispositivo |
-| Medir ponto | escolhe o ponto do `points.txt` | mede (30 s, 4 BEACON + 4 ED, anel de progresso) |
+| Menu | escolhe entre Ao vivo, Medir, Interferência, Rede, Fase e Link (barras coloridas) | abre |
+| Ao vivo | escolhe o aparelho: os 16 mais fortes, um por barra (altura = RSSI, mmWave em laranja); nome, RSSI e tipo ficam no centro | BEACON |
+| Medir ponto | escolhe o ponto do `points.txt` (uma barra por ponto, colorida pela nota da fase) | mede (30 s, 4 BEACON + 4 ED, anel de progresso) |
 | Interferência | gira o espectro 11–26 desenhado **ao redor do círculo** | survey |
 | Router | rola os vizinhos do ZigRouter | pede vizinhos |
 | Fase | BASELINE ↔ DEPOIS | confirma (toque duplo) |

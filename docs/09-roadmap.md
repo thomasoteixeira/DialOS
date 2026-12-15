@@ -243,6 +243,11 @@ consumo com a bateria instalada.
   Desfazer (⌘Z / ⇧⌘Z). Knob dentado (vibra a cada passo) ou liso; esquecer pareamentos. O Bluetooth fica
   ligado até ser desligado no app (sobrevive a reinícios do DialCore). Com ele ligado, o DialCore não
   entra em baixo consumo (o controlador BLE não deixa).
+  **v0.17.0:** navegação nova em anel (ver `02`, "Menus em anel"). O Mesa tem os modos como barras na
+  borda; tocar abre o modo em tela cheia. Volume e Faixas viraram um modo só, **Mídia**: knob = volume,
+  centro = play/pausa, laterais = faixa. Os ajustes (Bluetooth, knob, esquecer com dois toques) ficam
+  na engrenagem. O ZProbe foi refeito no mesmo padrão: menu em anel, Ao vivo com um aparelho por
+  barra e Medir ponto com um ponto por barra, colorido pelo score.
 - Restrição: uma conexão BLE de cada vez como periférico HID, e o BLE convive com o ESP-NOW do ZProbe
   no mesmo rádio do DialCore; durante uma medição do ZProbe o modo companion pausa.
 
