@@ -307,8 +307,13 @@ static void clean_name(const ha_entity_t *e, char *out, size_t n)
 
 static void dec1(float v, char *out, size_t n)
 {
+    char b[24];
     int t = (int)lroundf(v * 10);
-    snprintf(out, n, "%d,%d", t / 10, abs(t % 10));
+    snprintf(b, sizeof(b), "%d,%d", t / 10, abs(t % 10));
+    size_t l = strlen(b); /* copied by hand: callers pass small fields and the value always fits */
+    if (l >= n) l = n - 1;
+    memcpy(out, b, l);
+    out[l] = 0;
 }
 
 /* 380 -> "380" + "W"; 2400 -> "2,4" + "kW" (dial_font_56 has digits and the comma only) */
