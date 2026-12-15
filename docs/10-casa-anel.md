@@ -22,11 +22,11 @@ igualmente bons. Substitui a lista única de entidades do app Casa (`app_casa.c`
 
 - **Duas formas de anel:**
   - *Fatias* (≤ 10 itens): cunhas de r 116 a 172, ícone + valor vivo dentro; a fatia em foco cresce e
-    fica cheia. Usadas no Início, Segurança, Cenas, Utilidades, opções do alarme e PIN.
+    fica cheia. Usadas no Início, Segurança, Utilidades, opções do alarme e PIN.
   - *Barrinhas* (muitos itens, como o Interferência do ZProbe): um segmento por item, a altura codifica
     o estado (fração acesa, intensidade, temperatura), marcador branco na borda externa do item em foco.
     Grupos (andar, tipo de câmera) separados por um vão maior (0,7 de um item).
-- **Editor em anel** (intensidade, temperatura, volume): arco de 210° a 510° (r 158, 16 px), knob
+- **Editor em anel** (intensidade, temperatura, volume): arco de 32° a 328° (330 px, 16 px), knob
   ajusta, chamada sai 400 ms depois do knob parar (como hoje). Toque no centro liga/desliga.
 - **Categoria com 1 item abre direto no item** (Mídia hoje).
 - **Posições fixas** no Início (memória muscular), não ordenadas por uso.
@@ -34,7 +34,7 @@ igualmente bons. Substitui a lista única de entidades do app Casa (`app_casa.c`
 ## 2. Árvore de telas
 
 ```
-Início (8 fatias)
+Início (uma fatia por categoria que a casa tem; hoje 5, Câmeras e Energia entram depois)
 ├─ Luzes ─ cômodos (barrinhas; Casa toda + Térreo | Superior | Externo)
 │    toque = acende/apaga o cômodo (grupo "Todas as Luzes") · segurar = luz por luz
 │    └─ luzes do cômodo (barrinhas = intensidade) · toque = liga/desliga · segurar = intensidade
@@ -45,21 +45,22 @@ Início (8 fatias)
 │    └─ editor: knob ±0,5° (16–30), traço branco = temperatura ambiente, pílula = modo
 │       (Frio → Seco → Ventilar → Quente → Auto), toque no centro = liga/desliga
 ├─ Câmeras ─ anel de câmeras (Interfones | Muro | Casa | Interno), snapshot no centro
-│    knob = próxima câmera · toque = tela cheia (knob continua trocando) · segurar (interfone) = abrir portão + PIN
+│    knob = próxima câmera · toque = tela cheia (knob continua trocando) · segurar (interfone) = abrir portão
 ├─ Energia ─ 5 páginas no anel: Agora (fluxo solar/casa/bateria/rede, setas no sentido real),
 │    Bateria, Hoje (gerado/consumo/exportado/importado), Fases (L1–L3), Cargas (boiler)
 ├─ Segurança ─ fatias: Alarme, Portão Frente, Portão Fundo
-│    Alarme → Armar casa / Armar fora (um toque) / Desarmar (PIN) · portão → PIN → pulso no PGM
+│    Alarme → Armar casa / Armar fora (um toque) / Desarmar (PIN)
+│    portão/fechadura fechado: segurar = abrir (sem PIN) · aberto: toque = fechar · andando: toque = parar
 ├─ Mídia ─ direto no player: knob = volume, toque = play/pausa
-├─ Cenas ─ fatias, toque roda
-└─ Utilidades ─ fatias: Boiler, Irrigação (toque liga/desliga)
+└─ Utilidades ─ fatias: tudo o mais com o rótulo dial (toque liga/desliga ou roda, segurar = ajustar)
 
 PIN: os 10 dígitos são o anel (telefone de disco). Knob escolhe + toque no centro confirma, ou toque
-direto no número. Mesmas regras do PIN atual (`pin.c`: hash, 3 erros = 5 min).
+direto no número; ‹ apaga um dígito. Mesmas regras do PIN atual (`pin.c`: hash, 3 erros = 5 min).
+O PIN só é pedido para desarmar o alarme, ou quando o próprio HA exige um código (`code_format`).
 ```
 
 Cores por categoria (fixas): Luzes `#FFC24A`, Clima `#4AA3FF`, Câmeras `#B49BFF`, Energia `#3DDC97`,
-Segurança `#FF5D6C`, Mídia `#FF7EC2`, Cenas `#5BD1D7`, Utilidades `#C9D36A`.
+Segurança `#FF5D6C`, Mídia `#FF7EC2`, Utilidades `#C9D36A`.
 
 ## 3. O que muda no motor HA (`ha.c`)
 
@@ -92,13 +93,12 @@ Segurança `#FF5D6C`, Mídia `#FF7EC2`, Cenas `#5BD1D7`, Utilidades `#C9D36A`.
 ## 5. Decisões em aberto (padrão da POC até decidir)
 
 1. Toque = ação no cômodo e segurar = entrar (padrão) ou o inverso.
-2. Cenas: Araruama não tem nenhuma; criar no HA (Chegar, Sair, Jantar, Cinema, Dormir, Bom dia) ou
-   tirar a fatia até existirem.
+2. ~~Cenas~~: fatia retirada (dez/2026); cenas e scripts com o rótulo caem em Utilidades.
 3. Canais sem nome ("Interruptor L5", "Escada Inferior L2"): esconder ou renomear no HA.
 4. Clima: aparelho por aparelho (padrão) ou um item por cômodo (Sala = 4).
 5. Fatia "Favoritos/Agora" (9ª) e troca Araruama ↔ São Paulo pelo topo do Início.
 6. Energia: quais cargas além do boiler; fases do Shelly do muro ou do inversor.
-7. PIN sempre, ou só fora do carregador.
+7. ~~PIN para abrir portões~~: retirado (dez/2026); abrir = segurar 400 ms. PIN só no desarme.
 
 ## 6. Saída
 

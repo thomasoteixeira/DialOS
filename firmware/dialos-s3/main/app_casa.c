@@ -1,28 +1,123 @@
 /*
- * Casa Araruama / Casa São Paulo: one Home Assistant panel per house.
+ * Casa Araruama / Casa São Paulo: one Home Assistant app per house, in rings
+ * (docs/10-casa-anel.md).
  *
- *   knob        moves the focus through the entities
- *   tap         acts on the entity: toggle (light, switch, fan...), run
- *               (scene, script, button), play/pause (media); climate opens
- *               the ring editor
- *   long press  ring editor for the entity's value: brightness, position,
- *               fan speed, target temperature, volume (knob changes it,
- *               sent 400 ms after the knob stops)
+ *   Início      slices: Luzes, Clima, Segurança, Mídia, Utilidades (only the
+ *               ones the house has), each with a live number
+ *   Luzes       rooms (bars by floor: share of lights on), then the lights of
+ *               one room (bars: brightness), then the brightness ring
+ *   Clima       air conditioners (bars by floor), then the temperature ring
+ *   Segurança   alarm (arm: one tap; disarm: Dial PIN), gates and locks (hold
+ *               to open, no PIN unless HA asks for a code)
+ *   Mídia       players; one player opens straight in the volume ring
+ *   Utilidades  everything else labelled "dial"
  *
- * Alarm, locks and gates/garage doors open a sheet of actions: arming,
- * locking and closing are one deliberate tap there; disarming, unlocking and
- * opening also take the Dial PIN, entered with the knob (docs/04 §5).
+ * Same gestures everywhere: knob = focus, tap on the centre = the item's main
+ * action, hold the centre = go deeper (an editor or a sub-ring), tap on a
+ * segment = focus it (on slices: act on it), ‹ / swipe = one level up.
  */
 #include "esp_attr.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "casa_ring.h"
 #include "esp_timer.h"
 #include "ha.h"
 #include "pin.h"
 #include "ui.h"
 
+/* ------------------------------------------------------------ categories */
+
+typedef enum { CAT_LUZ, CAT_CLIMA, CAT_SEG, CAT_MIDIA, CAT_UTIL, CAT_N } cat_t;
+
+static const struct {
+    const char *name;
+    const char *icon;
+    uint32_t color;
+} CATS[CAT_N] = {
+    [CAT_LUZ] = {"Luzes", DIAL_SYM_BULB, 0xFFC24A},
+    [CAT_CLIMA] = {"Clima", DIAL_SYM_THERMO, 0x4AA3FF},
+    [CAT_SEG] = {"Segurança", DIAL_SYM_SHIELD, 0xFF5D6C},
+    [CAT_MIDIA] = {"Mídia", LV_SYMBOL_AUDIO, 0xFF7EC2},
+    [CAT_UTIL] = {"Utilidades", DIAL_SYM_PLUG, 0xC9D36A},
+};
+
+#define C_OFF 0x3A4352
+#define C_OK 0x3DDC97
+#define C_WARN 0xFFB547
+#define C_BAD 0xFF5D6C
+
+/* ------------------------------------------------------------ state */
+
+typedef enum { V_HOME, V_ROOMS, V_LIGHTS, V_CLIMA, V_SEC, V_ALARM, V_PIN, V_MEDIA, V_UTIL, V_EDIT } view_t;
+
+typedef struct {
+    view_t v;
+    int sel;
+    int room;    /* V_LIGHTS: index in s_rooms, -1 = every light that is on */
+    char id[64]; /* V_EDIT, V_ALARM: the entity */
+} level_t;
+
+#define DEPTH 6
+static level_t s_st[DEPTH];
+static int s_depth;
+
+typedef struct {
+    char name[32];
+    char floor[24];
+    const char *ids[2]; /* area ids (into s_ha_rooms): the room and its bathroom */
+    int nids;
+    int n, on;
+    uint8_t group;
+} room_t;
+
+static int s_house;
+EXT_RAM_BSS_ATTR static ha_entity_t s_ent[HA_MAX_ENT];
+static int s_n_ent;
+static ha_room_t s_ha_rooms[HA_MAX_ROOMS];
+static room_t s_rooms[HA_MAX_ROOMS];
+static int s_n_rooms;
+static char s_floors[6][24]; /* floor order, from the rooms template */
+static int s_n_floors;
+static uint32_t s_gen;
+
+/* what the ring shows now */
+typedef enum { R_CAT, R_ALL, R_ROOM, R_ENT, R_OPT, R_DIGIT } ref_kind_t;
+typedef struct {
+    uint8_t kind;
+    int16_t idx;
+} ref_t;
+static ring_item_t s_items[RING_MAX];
+static ref_t s_refs[RING_MAX];
+static int s_n_items;
+
+/* widgets */
+static lv_obj_t *s_ring, *s_arc, *s_hold, *s_col, *s_kick, *s_title, *s_big, *s_bigt, *s_sub, *s_sub2, *s_chip,
+    *s_chip_lbl, *s_hint;
+static lv_timer_t *s_timer;
+static int s_press_hit;
+
+/* alarm options and the action waiting for the PIN */
+typedef struct {
+    const char *label;
+    const char *service;
+    bool pin;
+} sec_action_t;
+static sec_action_t s_opts[4];
+static int s_n_opts;
+static struct {
+    char id[64];
+    char domain[24];
+    char service[32];
+    char label[32];
+    bool code; /* HA wants the code with the call */
+} s_pend;
+static char s_pin_buf[8];
+static int s_pin_len;
+
+/* editor */
 typedef struct {
     float min, max, step;
     const char *service;
@@ -30,23 +125,9 @@ typedef struct {
     const char *unit;
     float scale; /* value sent = shown * scale */
 } edit_kind_t;
-
-static int s_house;
-static uint32_t s_color;
-static lv_obj_t *s_list, *s_status, *s_dot;
-static lv_obj_t *s_rows[HA_MAX_ENT], *s_icons[HA_MAX_ENT], *s_vals[HA_MAX_ENT];
-static int s_n_rows, s_focus;
-EXT_RAM_BSS_ATTR static ha_entity_t s_ent[HA_MAX_ENT];
-static int s_n_ent;
-static uint32_t s_gen;
-static lv_timer_t *s_timer;
-
-/* editor */
-static lv_obj_t *s_ed_box, *s_ed_arc, *s_ed_val, *s_ed_unit;
 static const edit_kind_t *s_ed_kind;
-static char s_ed_entity[64], s_ed_domain[24];
 static float s_ed_v;
-static int64_t s_ed_dirty_us; /* 0 = nothing to send */
+static int64_t s_ed_dirty_us, s_ed_sent_us; /* dirty: 0 = nothing to send */
 
 /* ------------------------------------------------------------ helpers */
 
@@ -64,11 +145,26 @@ static bool is(const char *d, const char *x)
     return strcmp(d, x) == 0;
 }
 
-static bool is_secure(const ha_entity_t *e, const char *d)
+static bool dom_is(const ha_entity_t *e, const char *d)
 {
-    if (is(d, "alarm_control_panel") || is(d, "lock")) return true;
-    if (is(d, "cover")) return is(e->dclass, "garage") || is(e->dclass, "gate") || is(e->dclass, "door");
+    size_t l = strlen(d);
+    return !strncmp(e->id, d, l) && e->id[l] == '.';
+}
+
+static bool is_secure(const ha_entity_t *e)
+{
+    if (dom_is(e, "alarm_control_panel") || dom_is(e, "lock")) return true;
+    if (dom_is(e, "cover")) return is(e->dclass, "garage") || is(e->dclass, "gate") || is(e->dclass, "door");
     return false;
+}
+
+static cat_t cat_of(const ha_entity_t *e)
+{
+    if (dom_is(e, "light")) return CAT_LUZ;
+    if (dom_is(e, "climate") || dom_is(e, "water_heater")) return CAT_CLIMA;
+    if (is_secure(e)) return CAT_SEG;
+    if (dom_is(e, "media_player")) return CAT_MIDIA;
+    return CAT_UTIL;
 }
 
 static bool is_active(const ha_entity_t *e)
@@ -81,8 +177,10 @@ static bool is_active(const ha_entity_t *e)
     return false;
 }
 
-static const char *icon_for(const ha_entity_t *e, const char *d)
+static const char *icon_for(const ha_entity_t *e)
 {
+    char d[24];
+    domain_of(e->id, d, sizeof(d));
     if (is(d, "light")) return DIAL_SYM_BULB;
     if (is(d, "switch") || is(d, "input_boolean")) return DIAL_SYM_PLUG;
     if (is(d, "climate") || is(d, "water_heater")) return DIAL_SYM_THERMO;
@@ -96,6 +194,7 @@ static const char *icon_for(const ha_entity_t *e, const char *d)
     if (is(d, "button") || is(d, "input_button")) return LV_SYMBOL_OK;
     if (is(d, "sensor") && (is(e->dclass, "temperature") || is(e->unit, "°C"))) return DIAL_SYM_THERMO;
     if (is(d, "sensor") && is(e->dclass, "battery")) return LV_SYMBOL_BATTERY_2;
+    if (is(d, "sensor") && (is(e->dclass, "power") || is(e->dclass, "energy"))) return LV_SYMBOL_CHARGE;
     if (is(d, "binary_sensor")) return LV_SYMBOL_EYE_OPEN;
     return LV_SYMBOL_LIST;
 }
@@ -111,9 +210,9 @@ static const char *state_word(const char *s)
         {"armed_home", "armado casa"}, {"armed_night", "armado noite"}, {"armed_vacation", "armado férias"},
         {"arming", "armando"},     {"pending", "aguardando"},   {"triggered", "DISPARADO"},
         {"playing", "tocando"},    {"paused", "pausado"},       {"idle", "parado"},
-        {"standby", "em espera"},  {"heat", "aquecer"},         {"cool", "resfriar"},
-        {"heat_cool", "auto"},     {"auto", "auto"},            {"dry", "secar"},
-        {"fan_only", "ventilar"},  {"home", "em casa"},         {"not_home", "fora"},
+        {"standby", "em espera"},  {"heat", "Quente"},          {"cool", "Frio"},
+        {"heat_cool", "Auto"},     {"auto", "Auto"},            {"dry", "Seco"},
+        {"fan_only", "Ventilar"},  {"home", "em casa"},         {"not_home", "fora"},
         {"cleaning", "limpando"},  {"docked", "na base"},       {"", "…"},
     };
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
@@ -122,14 +221,10 @@ static const char *state_word(const char *s)
     return s;
 }
 
-static void fmt_value(const ha_entity_t *e, const char *d, char *out, size_t n)
+static void fmt_value(const ha_entity_t *e, char *out, size_t n)
 {
-    if ((is(d, "climate") || is(d, "water_heater")) && (e->has_n1 || e->has_n2)) {
-        if (e->has_n1 && e->has_n2 && !is(e->state, "off")) snprintf(out, n, "%.1f° → %.1f°", e->n1, e->n2);
-        else if (e->has_n1) snprintf(out, n, "%.1f° · %s", e->n1, state_word(e->state));
-        else snprintf(out, n, "%s", state_word(e->state));
-        return;
-    }
+    char d[24];
+    domain_of(e->id, d, sizeof(d));
     if (is(e->state, "on") && e->has_n1 && (is(d, "light") || is(d, "fan"))) {
         snprintf(out, n, "%d%%", (int)lroundf(e->n1));
         return;
@@ -164,246 +259,887 @@ static void fmt_value(const ha_entity_t *e, const char *d, char *out, size_t n)
     snprintf(out, n, "%s", state_word(e->state));
 }
 
+/* "[Sala] Spots Mesa" or "Sala Spots Mesa" in the room Sala -> "Spots Mesa" */
+static void clean_name(const ha_entity_t *e, char *out, size_t n)
+{
+    const char *s = e->name;
+    if (s[0] == '[') {
+        const char *c = strchr(s, ']');
+        if (c) s = c + 1;
+    }
+    size_t al = strlen(e->area);
+    if (al && !strncmp(s, e->area, al) && s[al] == ' ' && s[al + 1]) s += al + 1;
+    while (*s == ' ') s++;
+    snprintf(out, n, "%s", *s ? s : e->name);
+}
+
+static void dec1(float v, char *out, size_t n)
+{
+    int t = (int)lroundf(v * 10);
+    snprintf(out, n, "%d,%d", t / 10, abs(t % 10));
+}
+
+static ha_entity_t *ent(const char *id)
+{
+    for (int i = 0; i < s_n_ent; i++) {
+        if (!strcmp(s_ent[i].id, id)) return &s_ent[i];
+    }
+    return NULL;
+}
+
+static level_t *top(void)
+{
+    return &s_st[s_depth - 1];
+}
+
+static bool call(const char *domain, const char *service, const char *id, const char *data)
+{
+    esp_err_t r = ha_call(s_house, domain, service, id, data);
+    if (r == ESP_OK) {
+        dial_haptic_play(DIAL_HAPTIC_CLICK);
+        return true;
+    }
+    ui_toast("Fila cheia, tente de novo");
+    return false;
+}
+
+static bool call_ent(const ha_entity_t *e, const char *service, const char *data)
+{
+    char d[24];
+    domain_of(e->id, d, sizeof(d));
+    if (is(e->state, "unavailable")) {
+        ui_toast("Indisponível no HA");
+        return false;
+    }
+    return call(d, service, e->id, data);
+}
+
+static bool call_areas(const char *domain, const char *service, const char *const *areas, int n)
+{
+    esp_err_t r = ha_call_target(s_house, domain, service, "area_id", areas, n, "");
+    if (r == ESP_OK) {
+        dial_haptic_play(DIAL_HAPTIC_CLICK);
+        return true;
+    }
+    ui_toast("Fila cheia, tente de novo");
+    return false;
+}
+
+/* ------------------------------------------------------------ model */
+
+static int floor_index(const char *f)
+{
+    for (int i = 0; i < s_n_floors; i++) {
+        if (!strcmp(s_floors[i], f)) return i;
+    }
+    return s_n_floors; /* areas without a floor go last */
+}
+
+/* Rooms: the HA areas with lights; "Banheiro X" joins "X" when X exists. */
+static void build_rooms(void)
+{
+    int n = ha_rooms(s_house, s_ha_rooms, HA_MAX_ROOMS);
+    s_n_floors = 0;
+    for (int i = 0; i < n; i++) {
+        if (!s_ha_rooms[i].floor[0]) continue;
+        bool known = false;
+        for (int k = 0; k < s_n_floors && !known; k++) known = !strcmp(s_floors[k], s_ha_rooms[i].floor);
+        if (!known && s_n_floors < 6) snprintf(s_floors[s_n_floors++], sizeof(s_floors[0]), "%s", s_ha_rooms[i].floor);
+    }
+    s_n_rooms = 0;
+    for (int i = 0; i < n; i++) {
+        const ha_room_t *h = &s_ha_rooms[i];
+        if (!strncmp(h->name, "Banheiro ", 9)) {
+            bool joined = false;
+            for (int k = 0; k < n && !joined; k++) {
+                if (k != i && !strcmp(s_ha_rooms[k].name, h->name + 9)) joined = true;
+            }
+            if (joined) continue; /* added to its room below */
+        }
+        room_t *r = &s_rooms[s_n_rooms++];
+        memset(r, 0, sizeof(*r));
+        snprintf(r->name, sizeof(r->name), "%s", h->name);
+        snprintf(r->floor, sizeof(r->floor), "%s", h->floor);
+        r->ids[r->nids++] = h->area_id;
+        r->n = h->n;
+        r->on = h->on;
+        r->group = (uint8_t)(floor_index(h->floor) + 1);
+        for (int k = 0; k < n; k++) {
+            const ha_room_t *b = &s_ha_rooms[k];
+            if (k != i && !strncmp(b->name, "Banheiro ", 9) && !strcmp(b->name + 9, h->name) && r->nids < 2) {
+                r->ids[r->nids++] = b->area_id;
+                r->n += b->n;
+                r->on += b->on;
+            }
+        }
+    }
+}
+
+static void lights_total(int *on, int *rooms_on)
+{
+    *on = *rooms_on = 0;
+    for (int i = 0; i < s_n_rooms; i++) {
+        *on += s_rooms[i].on;
+        *rooms_on += s_rooms[i].on > 0;
+    }
+    if (!s_n_rooms) { /* no rooms template (old HA): the panel's lights */
+        for (int i = 0; i < s_n_ent; i++) {
+            if (s_ent[i].in_panel && dom_is(&s_ent[i], "light") && is(s_ent[i].state, "on")) (*on)++;
+        }
+    }
+}
+
+static int count_cat(cat_t c)
+{
+    int n = 0;
+    for (int i = 0; i < s_n_ent; i++) {
+        if (s_ent[i].in_panel && cat_of(&s_ent[i]) == c) n++;
+    }
+    return n;
+}
+
+static void add_item(uint8_t kind, int idx, const ring_item_t *it)
+{
+    if (s_n_items >= RING_MAX) return;
+    s_items[s_n_items] = *it;
+    s_refs[s_n_items].kind = kind;
+    s_refs[s_n_items].idx = (int16_t)idx;
+    s_n_items++;
+}
+
+static uint32_t climate_color(const ha_entity_t *e)
+{
+    const char *s = e->state;
+    if (is(s, "cool")) return 0x4AA3FF;
+    if (is(s, "heat")) return 0xFF8A3D;
+    if (is(s, "dry")) return 0x5BD1D7;
+    if (is(s, "fan_only")) return 0xC5CCD8;
+    if (is(s, "auto") || is(s, "heat_cool")) return 0xB49BFF;
+    return C_OFF;
+}
+
+static int light_level(const ha_entity_t *e)
+{
+    if (!is(e->state, "on")) return 0;
+    return e->has_n1 ? (int)lroundf(e->n1) : 100;
+}
+
+/* entity indexes of one category, sorted for the ring */
+static int s_order[HA_MAX_ENT];
+
+static int cmp_climate(const void *a, const void *b)
+{
+    const ha_entity_t *x = &s_ent[*(const int *)a], *y = &s_ent[*(const int *)b];
+    int fx = floor_index(x->floor), fy = floor_index(y->floor);
+    if (fx != fy) return fx - fy;
+    int c = strcmp(x->area, y->area);
+    return c ? c : strcmp(x->name, y->name);
+}
+
+static int cmp_watch(const void *a, const void *b)
+{
+    return s_ent[*(const int *)a].watch_idx - s_ent[*(const int *)b].watch_idx;
+}
+
+static int select_cat(cat_t c)
+{
+    int n = 0;
+    for (int i = 0; i < s_n_ent; i++) {
+        if (s_ent[i].in_panel && cat_of(&s_ent[i]) == c) s_order[n++] = i;
+    }
+    return n;
+}
+
+static ring_mode_t items_for(const level_t *t)
+{
+    s_n_items = 0;
+    ring_item_t it;
+    switch (t->v) {
+    case V_HOME: {
+        int on, ron;
+        lights_total(&on, &ron);
+        for (int c = 0; c < CAT_N; c++) {
+            bool have = c == CAT_LUZ ? (s_n_rooms > 0 || count_cat(CAT_LUZ) > 0) : count_cat(c) > 0;
+            if (!have) continue;
+            memset(&it, 0, sizeof(it));
+            it.color = CATS[c].color;
+            it.icon = CATS[c].icon;
+            int act = 0;
+            for (int i = 0; i < s_n_ent; i++) {
+                if (!s_ent[i].in_panel || cat_of(&s_ent[i]) != (cat_t)c) continue;
+                act += is_active(&s_ent[i]);
+            }
+            if (c == CAT_LUZ) snprintf(it.val, sizeof(it.val), "%d", on);
+            else if (c == CAT_SEG) {
+                const char *w = "ok";
+                for (int i = 0; i < s_n_ent; i++) {
+                    const ha_entity_t *e = &s_ent[i];
+                    if (!e->in_panel || !dom_is(e, "alarm_control_panel")) continue;
+                    w = is(e->state, "triggered") ? "!!" : is(e->state, "disarmed") ? "off" : "on";
+                }
+                snprintf(it.val, sizeof(it.val), "%s", w);
+            } else if (c == CAT_MIDIA) snprintf(it.val, sizeof(it.val), "%s", act ? LV_SYMBOL_PLAY : "—");
+            else snprintf(it.val, sizeof(it.val), act ? "%d" : "—", act);
+            add_item(R_CAT, c, &it);
+        }
+        return RING_SLICES;
+    }
+    case V_ROOMS: {
+        memset(&it, 0, sizeof(it));
+        int on, ron, total = 0;
+        lights_total(&on, &ron);
+        for (int i = 0; i < s_n_rooms; i++) total += s_rooms[i].n;
+        it.color = CATS[CAT_LUZ].color;
+        it.level = total ? (uint8_t)(on * 100 / total) : (on ? 100 : 0);
+        it.on = on > 0;
+        add_item(R_ALL, 0, &it);
+        for (int i = 0; i < s_n_rooms; i++) {
+            const room_t *r = &s_rooms[i];
+            memset(&it, 0, sizeof(it));
+            it.color = CATS[CAT_LUZ].color;
+            it.level = r->n ? (uint8_t)(r->on * 100 / r->n) : 0;
+            it.on = r->on > 0;
+            it.group = r->group;
+            add_item(R_ROOM, i, &it);
+        }
+        /* panel lights without an area (whole-house groups), or all of them without rooms */
+        for (int i = 0; i < s_n_ent; i++) {
+            const ha_entity_t *e = &s_ent[i];
+            if (!e->in_panel || !dom_is(e, "light") || (s_n_rooms && e->area_id[0])) continue;
+            memset(&it, 0, sizeof(it));
+            it.color = CATS[CAT_LUZ].color;
+            it.level = (uint8_t)light_level(e);
+            it.on = is(e->state, "on");
+            it.group = 200;
+            add_item(R_ENT, i, &it);
+        }
+        return RING_BARS;
+    }
+    case V_LIGHTS: {
+        int n = 0;
+        for (int i = 0; i < s_n_ent; i++) {
+            if (s_ent[i].watch_idx >= 0 && dom_is(&s_ent[i], "light") && !s_ent[i].group) s_order[n++] = i;
+        }
+        qsort(s_order, n, sizeof(int), cmp_watch);
+        for (int k = 0; k < n; k++) {
+            const ha_entity_t *e = &s_ent[s_order[k]];
+            memset(&it, 0, sizeof(it));
+            it.color = CATS[CAT_LUZ].color;
+            it.level = (uint8_t)light_level(e);
+            it.on = is(e->state, "on");
+            add_item(R_ENT, s_order[k], &it);
+        }
+        return RING_BARS;
+    }
+    case V_CLIMA: {
+        int n = select_cat(CAT_CLIMA);
+        qsort(s_order, n, sizeof(int), cmp_climate);
+        for (int k = 0; k < n; k++) {
+            const ha_entity_t *e = &s_ent[s_order[k]];
+            memset(&it, 0, sizeof(it));
+            bool on = !is(e->state, "off") && !is(e->state, "unavailable");
+            it.color = climate_color(e);
+            int warm = e->has_n1 ? (int)lroundf((e->n1 - 18.0f) * 100.0f / 17.0f) : 15;
+            it.level = (uint8_t)(on ? 100 : warm < 15 ? 15 : warm > 100 ? 100 : warm);
+            it.on = on;
+            it.group = (uint8_t)floor_index(e->floor);
+            add_item(R_ENT, s_order[k], &it);
+        }
+        return RING_BARS;
+    }
+    case V_SEC:
+    case V_MEDIA:
+    case V_UTIL: {
+        cat_t c = t->v == V_SEC ? CAT_SEG : t->v == V_MEDIA ? CAT_MIDIA : CAT_UTIL;
+        int n = select_cat(c);
+        for (int k = 0; k < n; k++) {
+            const ha_entity_t *e = &s_ent[s_order[k]];
+            memset(&it, 0, sizeof(it));
+            it.icon = icon_for(e);
+            it.on = is_active(e);
+            it.level = it.on ? 100 : 25;
+            if (c == CAT_SEG) {
+                bool alarm = dom_is(e, "alarm_control_panel");
+                bool alert = is(e->state, "triggered") || is(e->state, "jammed");
+                it.color = alert ? C_BAD
+                           : alarm ? (is(e->state, "disarmed") ? C_OK : C_BAD)
+                           : it.on ? C_WARN
+                                   : CATS[c].color;
+            } else {
+                it.color = it.on ? CATS[c].color : C_OFF;
+                if (c == CAT_MIDIA) snprintf(it.val, sizeof(it.val), "%s", is(e->state, "playing") ? LV_SYMBOL_PLAY : "");
+                else if (dom_is(e, "switch") || dom_is(e, "input_boolean") || dom_is(e, "fan") || dom_is(e, "light"))
+                    snprintf(it.val, sizeof(it.val), "%s", it.on ? "on" : "off");
+            }
+            add_item(R_ENT, s_order[k], &it);
+        }
+        return n > RING_SLICE_MAX ? RING_BARS : RING_SLICES;
+    }
+    case V_ALARM:
+        for (int k = 0; k < s_n_opts; k++) {
+            memset(&it, 0, sizeof(it));
+            bool dis = is(s_opts[k].service, "alarm_disarm");
+            it.color = dis ? C_OK : is(s_opts[k].service, "alarm_arm_home") ? C_WARN : C_BAD;
+            it.icon = dis ? DIAL_SYM_LOCK : DIAL_SYM_SHIELD;
+            add_item(R_OPT, k, &it);
+        }
+        return RING_SLICES;
+    case V_PIN: {
+        static const char *const dig[10] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
+        for (int k = 0; k < 10; k++) {
+            memset(&it, 0, sizeof(it));
+            it.color = 0x24406A;
+            it.icon = dig[k];
+            add_item(R_DIGIT, k, &it);
+        }
+        return RING_SLICES;
+    }
+    case V_EDIT:
+        return RING_NONE;
+    }
+    return RING_NONE;
+}
+
+/* ------------------------------------------------------------ centre */
+
+typedef struct {
+    char kick[48];
+    char title[48];
+    char big[16]; /* dial_font_56: digits, "%", "°", ",", space */
+    char bigt[32];
+    char sub[48];
+    char sub2[48];
+    char hint[48];
+    char chip[24];
+    bool chip_on;
+    uint32_t color;
+    uint32_t hint_color;
+} center_t;
+
+static void show(lv_obj_t *l, const char *t)
+{
+    lv_obj_set_hidden(l, !t[0]);
+    if (t[0]) lv_label_set_text(l, t);
+}
+
+static void center_apply(const center_t *c, uint32_t chip_color)
+{
+    show(s_kick, c->kick);
+    show(s_title, c->title);
+    show(s_big, c->big);
+    show(s_bigt, c->bigt);
+    show(s_sub, c->sub);
+    show(s_sub2, c->sub2);
+    show(s_hint, c->hint);
+    lv_obj_set_style_text_color(s_big, lv_color_hex(c->color), 0);
+    lv_obj_set_style_text_color(s_bigt, lv_color_hex(c->color), 0);
+    lv_obj_set_style_text_color(s_title, c->big[0] || c->bigt[0] ? DIAL_COLOR_TEXT : lv_color_hex(c->color), 0);
+    lv_obj_set_style_text_color(s_hint, lv_color_hex(c->hint_color ? c->hint_color : 0x8A94A6), 0);
+    lv_obj_set_hidden(s_chip, !c->chip[0]);
+    if (c->chip[0]) {
+        lv_label_set_text(s_chip_lbl, c->chip);
+        lv_obj_set_style_bg_color(s_chip, c->chip_on ? lv_color_hex(chip_color) : DIAL_COLOR_SURFACE, 0);
+        lv_obj_set_style_text_color(s_chip_lbl, c->chip_on ? DIAL_COLOR_BG : DIAL_COLOR_TEXT, 0);
+    }
+    int w = ring_inner() * 2 - 24;
+    if (w < 180) w = 180;
+    lv_obj_set_width(s_col, w);
+    lv_obj_set_width(s_title, w);
+    lv_obj_set_width(s_kick, w);
+    lv_obj_set_width(s_sub, w);
+    lv_obj_set_width(s_sub2, w);
+}
+
+static const ha_entity_t *sel_ent(void)
+{
+    level_t *t = top();
+    if (t->v == V_EDIT) return ent(t->id);
+    if (t->sel < 0 || t->sel >= s_n_items || s_refs[t->sel].kind != R_ENT) return NULL;
+    return &s_ent[s_refs[t->sel].idx];
+}
+
+static void home_center(center_t *c, cat_t cat)
+{
+    char b[16];
+    switch (cat) {
+    case CAT_LUZ: {
+        int on, ron;
+        lights_total(&on, &ron);
+        if (on) {
+            snprintf(c->sub, sizeof(c->sub), "%d acesa%s", on, on > 1 ? "s" : "");
+            if (s_n_rooms) snprintf(c->sub2, sizeof(c->sub2), "em %d cômodo%s", ron, ron > 1 ? "s" : "");
+        } else {
+            snprintf(c->sub, sizeof(c->sub), "tudo apagado");
+        }
+        break;
+    }
+    case CAT_CLIMA: {
+        int on = 0;
+        const ha_entity_t *hot = NULL;
+        for (int i = 0; i < s_n_ent; i++) {
+            const ha_entity_t *e = &s_ent[i];
+            if (!e->in_panel || cat_of(e) != CAT_CLIMA) continue;
+            on += !is(e->state, "off") && !is(e->state, "unavailable");
+            if (e->has_n1 && (!hot || e->n1 > hot->n1)) hot = e;
+        }
+        if (on) snprintf(c->sub, sizeof(c->sub), "%d ligado%s", on, on > 1 ? "s" : "");
+        else snprintf(c->sub, sizeof(c->sub), "todos desligados");
+        if (hot) {
+            dec1(hot->n1, b, sizeof(b));
+            snprintf(c->sub2, sizeof(c->sub2), "%.28s %s°", hot->area[0] ? hot->area : "máx", b);
+        }
+        break;
+    }
+    case CAT_SEG: {
+        int closed = 0, n = 0;
+        for (int i = 0; i < s_n_ent; i++) {
+            const ha_entity_t *e = &s_ent[i];
+            if (!e->in_panel || cat_of(e) != CAT_SEG) continue;
+            if (dom_is(e, "alarm_control_panel")) {
+                snprintf(c->sub, sizeof(c->sub), "alarme %.32s", state_word(e->state));
+                continue;
+            }
+            n++;
+            closed += is(e->state, "locked") || is(e->state, "closed");
+        }
+        if (n) snprintf(c->sub2, sizeof(c->sub2), "%d de %d fechado%s", closed, n, n > 1 ? "s" : "");
+        break;
+    }
+    case CAT_MIDIA:
+    case CAT_UTIL: {
+        int n = 0, act = 0;
+        const ha_entity_t *first = NULL;
+        for (int i = 0; i < s_n_ent; i++) {
+            const ha_entity_t *e = &s_ent[i];
+            if (!e->in_panel || cat_of(e) != cat) continue;
+            n++;
+            act += is_active(e);
+            if (!first) first = e;
+        }
+        if (cat == CAT_MIDIA && n == 1 && first) {
+            clean_name(first, c->sub, sizeof(c->sub));
+            snprintf(c->sub2, sizeof(c->sub2), "%s", state_word(first->state));
+        } else {
+            snprintf(c->sub, sizeof(c->sub), "%d ite%s", n, n > 1 ? "ns" : "m");
+            if (act) snprintf(c->sub2, sizeof(c->sub2), "%d ligado%s", act, act > 1 ? "s" : "");
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void climate_line(const ha_entity_t *e, char *out, size_t n)
+{
+    char b[16];
+    if (is(e->state, "off") || is(e->state, "unavailable") || !e->has_n2) {
+        snprintf(out, n, "%s", state_word(e->state));
+        return;
+    }
+    dec1(e->n2, b, sizeof(b));
+    snprintf(out, n, "%.20s → %s°", state_word(e->state), b);
+}
+
+static void editor_value_text(char *big, size_t n);
+
+static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
+{
+    memset(c, 0, sizeof(*c));
+    c->color = 0xF2F5FA;
+    *chip_color = 0xF2F5FA;
+    const ref_t *r = t->sel >= 0 && t->sel < s_n_items ? &s_refs[t->sel] : NULL;
+    const ha_entity_t *e = r && r->kind == R_ENT ? &s_ent[r->idx] : NULL;
+    char nm[48];
+    switch (t->v) {
+    case V_HOME: {
+        snprintf(c->kick, sizeof(c->kick), "%s", s_house ? "São Paulo" : "Araruama");
+        char msg[64];
+        ha_conn_t conn = ha_status(s_house, msg, sizeof(msg));
+        if (conn != HA_ONLINE || !s_n_items) {
+            snprintf(c->hint, sizeof(c->hint), "%.47s", msg);
+            c->hint_color = conn == HA_ONLINE ? 0x8A94A6 : conn == HA_CONNECTING || conn == HA_WAIT_WIFI ? C_WARN : C_BAD;
+        }
+        if (!r) {
+            snprintf(c->title, sizeof(c->title), "Casa");
+            break;
+        }
+        snprintf(c->title, sizeof(c->title), "%s", CATS[r->idx].name);
+        c->color = CATS[r->idx].color;
+        home_center(c, (cat_t)r->idx);
+        break;
+    }
+    case V_ROOMS: {
+        uint32_t col = CATS[CAT_LUZ].color;
+        *chip_color = col;
+        if (!r) break;
+        if (r->kind == R_ALL) {
+            int on, ron;
+            lights_total(&on, &ron);
+            snprintf(c->kick, sizeof(c->kick), "todas as luzes");
+            snprintf(c->title, sizeof(c->title), "Casa toda");
+            if (on) snprintf(c->bigt, sizeof(c->bigt), "%d acesa%s", on, on > 1 ? "s" : "");
+            else snprintf(c->bigt, sizeof(c->bigt), "tudo apagado");
+            c->color = on ? col : 0x8A94A6;
+            if (on) snprintf(c->chip, sizeof(c->chip), "Apagar tudo"), c->chip_on = true;
+            snprintf(c->hint, sizeof(c->hint), "segure: ver as acesas");
+        } else if (r->kind == R_ROOM) {
+            const room_t *rm = &s_rooms[r->idx];
+            snprintf(c->kick, sizeof(c->kick), "%s", rm->floor);
+            snprintf(c->title, sizeof(c->title), "%s", rm->name);
+            if (rm->on) snprintf(c->bigt, sizeof(c->bigt), "%d de %d", rm->on, rm->n);
+            else snprintf(c->bigt, sizeof(c->bigt), "apagado");
+            if (rm->on) snprintf(c->sub, sizeof(c->sub), "acesa%s", rm->on > 1 ? "s" : "");
+            else snprintf(c->sub, sizeof(c->sub), "%d luz%s", rm->n, rm->n > 1 ? "es" : "");
+            c->color = rm->on ? col : 0x8A94A6;
+            snprintf(c->chip, sizeof(c->chip), "%s", rm->on ? "Apagar" : "Acender");
+            c->chip_on = rm->on > 0;
+            snprintf(c->hint, sizeof(c->hint), "segure: luz por luz");
+        } else if (e) {
+            clean_name(e, c->title, sizeof(c->title));
+            snprintf(c->kick, sizeof(c->kick), "grupo");
+            int lv = light_level(e);
+            if (lv) snprintf(c->big, sizeof(c->big), "%d%%", lv);
+            else snprintf(c->bigt, sizeof(c->bigt), "%s", state_word(e->state));
+            c->color = lv ? col : 0x8A94A6;
+            snprintf(c->hint, sizeof(c->hint), "segure: intensidade");
+        }
+        break;
+    }
+    case V_LIGHTS: {
+        uint32_t col = CATS[CAT_LUZ].color;
+        const char *room = t->room >= 0 && t->room < s_n_rooms ? s_rooms[t->room].name : "Acesas";
+        if (!ha_watch_ready(s_house)) {
+            snprintf(c->kick, sizeof(c->kick), "%s", room);
+            snprintf(c->title, sizeof(c->title), "Carregando…");
+            break;
+        }
+        if (!e) {
+            snprintf(c->kick, sizeof(c->kick), "%s", room);
+            snprintf(c->title, sizeof(c->title), t->room < 0 ? "Nada aceso" : "Sem luzes");
+            break;
+        }
+        snprintf(c->kick, sizeof(c->kick), "%.24s · %d/%d", t->room < 0 ? (e->area[0] ? e->area : "Acesas") : room,
+                 t->sel + 1, s_n_items);
+        clean_name(e, c->title, sizeof(c->title));
+        int lv = light_level(e);
+        if (lv) snprintf(c->big, sizeof(c->big), "%d%%", lv);
+        else snprintf(c->bigt, sizeof(c->bigt), "%s", is(e->state, "off") ? "apagada" : state_word(e->state));
+        c->color = lv ? col : 0x8A94A6;
+        snprintf(c->hint, sizeof(c->hint), "segure: intensidade");
+        break;
+    }
+    case V_CLIMA: {
+        if (!e) break;
+        clean_name(e, nm, sizeof(nm));
+        if (e->area[0] && strcmp(nm, e->area) && strcmp(e->name, e->area)) snprintf(c->kick, sizeof(c->kick), "%.20s · %.20s", e->area, nm);
+        else snprintf(c->kick, sizeof(c->kick), "%s", e->area[0] ? e->area : nm);
+        char b[16];
+        if (e->has_n1) {
+            dec1(e->n1, b, sizeof(b));
+            snprintf(c->big, sizeof(c->big), "%s°", b);
+        } else {
+            snprintf(c->bigt, sizeof(c->bigt), "%s", nm);
+        }
+        climate_line(e, c->sub, sizeof(c->sub));
+        c->color = 0xF2F5FA;
+        snprintf(c->hint, sizeof(c->hint), "segure: liga/desliga o cômodo");
+        break;
+    }
+    case V_SEC: {
+        if (!e) break;
+        clean_name(e, c->title, sizeof(c->title));
+        snprintf(c->sub, sizeof(c->sub), "%s", state_word(e->state));
+        c->color = s_items[t->sel].color;
+        if (dom_is(e, "alarm_control_panel")) snprintf(c->hint, sizeof(c->hint), "toque: opções");
+        else if (is(e->state, "opening") || is(e->state, "closing")) snprintf(c->hint, sizeof(c->hint), "toque: parar");
+        else if (is(e->state, "locked") || is(e->state, "closed")) snprintf(c->hint, sizeof(c->hint), "segure: abrir");
+        else snprintf(c->hint, sizeof(c->hint), "toque: %s", dom_is(e, "lock") ? "trancar" : "fechar");
+        break;
+    }
+    case V_ALARM: {
+        if (!r) break;
+        const sec_action_t *o = &s_opts[r->idx];
+        snprintf(c->kick, sizeof(c->kick), "Alarme");
+        snprintf(c->title, sizeof(c->title), "%s", o->label);
+        c->color = s_items[t->sel].color;
+        snprintf(c->sub, sizeof(c->sub), "%s", o->pin ? "pede o PIN" : "um toque");
+        snprintf(c->hint, sizeof(c->hint), "toque: confirmar");
+        break;
+    }
+    case V_PIN: {
+        snprintf(c->kick, sizeof(c->kick), "%s", s_pend.label);
+        snprintf(c->big, sizeof(c->big), "%d", t->sel);
+        int total = pin_length();
+        size_t l = 0;
+        for (int i = 0; i < total && l + 5 < sizeof(c->sub); i++)
+            l += (size_t)snprintf(c->sub + l, sizeof(c->sub) - l, "%s", i < s_pin_len ? "\xE2\x80\xA2 " : "\xE2\x80\x93 ");
+        snprintf(c->hint, sizeof(c->hint), "toque: confirma o dígito");
+        break;
+    }
+    case V_MEDIA:
+    case V_UTIL: {
+        if (!e) break;
+        clean_name(e, c->title, sizeof(c->title));
+        fmt_value(e, c->sub, sizeof(c->sub));
+        c->color = s_items[t->sel].color;
+        if (t->v == V_MEDIA) snprintf(c->hint, sizeof(c->hint), "toque: play/pausa · segure: volume");
+        else if (dom_is(e, "sensor") || dom_is(e, "binary_sensor")) c->hint[0] = 0;
+        else if (dom_is(e, "fan") || dom_is(e, "cover")) snprintf(c->hint, sizeof(c->hint), "segure: ajustar");
+        else snprintf(c->hint, sizeof(c->hint), "toque: %s", dom_is(e, "script") || dom_is(e, "scene") ? "rodar" : dom_is(e, "button") || dom_is(e, "input_button") ? "apertar" : "liga/desliga");
+        break;
+    }
+    case V_EDIT: {
+        const ha_entity_t *x = ent(t->id);
+        if (!x || !s_ed_kind) break;
+        snprintf(c->kick, sizeof(c->kick), "%s", x->area);
+        clean_name(x, c->title, sizeof(c->title));
+        editor_value_text(c->big, sizeof(c->big));
+        bool climate = dom_is(x, "climate");
+        bool media = dom_is(x, "media_player");
+        bool on = !is(x->state, "off") && !is(x->state, "unavailable");
+        if (climate) {
+            char b[16];
+            if (x->has_n1) dec1(x->n1, b, sizeof(b)), snprintf(c->sub, sizeof(c->sub), "agora %s°", b);
+            snprintf(c->chip, sizeof(c->chip), "%s", on ? state_word(x->state) : "Desligado");
+            c->chip_on = on;
+            *chip_color = climate_color(x);
+            c->color = on ? 0xF2F5FA : 0x8A94A6;
+            snprintf(c->hint, sizeof(c->hint), "toque no centro: %s", on ? "desliga" : "liga");
+        } else if (media) {
+            snprintf(c->sub, sizeof(c->sub), "%.24s · volume", state_word(x->state));
+            snprintf(c->hint, sizeof(c->hint), "toque: play/pausa");
+            c->color = 0xF2F5FA;
+        } else {
+            snprintf(c->sub, sizeof(c->sub), "%s", s_ed_v <= 0 && (s_ed_kind->unit[0] == '%') ? "desligado" : "");
+            c->color = s_ed_v > 0 ? CATS[cat_of(x)].color : 0x8A94A6;
+            snprintf(c->hint, sizeof(c->hint), "toque: liga/desliga");
+        }
+        break;
+    }
+    }
+}
+
 /* ------------------------------------------------------------ editor */
 
 static const edit_kind_t ED_LIGHT = {0, 100, 5, "turn_on", "{\"brightness_pct\":%.0f}", "%", 1};
 static const edit_kind_t ED_COVER = {0, 100, 10, "set_cover_position", "{\"position\":%.0f}", "%", 1};
 static const edit_kind_t ED_FAN = {0, 100, 10, "set_percentage", "{\"percentage\":%.0f}", "%", 1};
-static const edit_kind_t ED_CLIMATE = {16, 30, 0.5f, "set_temperature", "{\"temperature\":%.1f}", "°C", 1};
+static const edit_kind_t ED_CLIMATE = {16, 30, 0.5f, "set_temperature", "{\"temperature\":%.1f}", "°", 1};
 static const edit_kind_t ED_VOLUME = {0, 100, 5, "volume_set", "{\"volume_level\":%.2f}", "%", 0.01f};
 
-static const edit_kind_t *edit_kind(const ha_entity_t *e, const char *d, float *v)
+static const edit_kind_t *edit_kind(const ha_entity_t *e, float *v)
 {
-    if (is(d, "light")) {
-        *v = is(e->state, "on") ? (e->has_n1 ? e->n1 : 100) : 0;
+    bool on = is(e->state, "on");
+    if (dom_is(e, "light")) {
+        *v = on ? (e->has_n1 ? e->n1 : 100) : 0;
         return &ED_LIGHT;
     }
-    if (is(d, "cover") && e->has_n1 && !is_secure(e, d)) {
+    if (dom_is(e, "cover") && e->has_n1 && !is_secure(e)) {
         *v = e->n1;
         return &ED_COVER;
     }
-    if (is(d, "fan")) {
-        *v = is(e->state, "on") ? (e->has_n1 ? e->n1 : 100) : 0;
+    if (dom_is(e, "fan")) {
+        *v = on ? (e->has_n1 ? e->n1 : 100) : 0;
         return &ED_FAN;
     }
-    if (is(d, "climate")) {
+    if (dom_is(e, "climate")) {
         *v = e->has_n2 ? e->n2 : 22;
         return &ED_CLIMATE;
     }
-    if (is(d, "media_player") && e->has_n1) {
-        *v = e->n1;
+    if (dom_is(e, "media_player")) {
+        *v = e->has_n1 ? e->n1 : 0;
         return &ED_VOLUME;
     }
     return NULL;
 }
 
-static void editor_show(void)
+static void editor_value_text(char *big, size_t n)
 {
-    const edit_kind_t *k = s_ed_kind;
-    lv_arc_set_value(s_ed_arc, (int32_t)lroundf((s_ed_v - k->min) / k->step));
-    char b[16];
-    if (k->step < 1) snprintf(b, sizeof(b), "%.1f", s_ed_v);
-    else snprintf(b, sizeof(b), "%d", (int)lroundf(s_ed_v));
-    lv_label_set_text(s_ed_val, b);
-    if (k == &ED_LIGHT || k == &ED_FAN) lv_label_set_text(s_ed_unit, s_ed_v <= 0 ? "desligado" : "%");
-    else lv_label_set_text(s_ed_unit, k->unit);
+    if (!s_ed_kind) {
+        big[0] = 0;
+        return;
+    }
+    if (s_ed_kind->step < 1) {
+        char b[16];
+        dec1(s_ed_v, b, sizeof(b));
+        snprintf(big, n, "%s%s", b, s_ed_kind->unit);
+    } else {
+        snprintf(big, n, "%d%s", (int)lroundf(s_ed_v), s_ed_kind->unit);
+    }
 }
 
 static void editor_send(void)
 {
-    if (!s_ed_dirty_us || !s_ed_kind) return;
+    if (!s_ed_dirty_us || !s_ed_kind || s_depth < 1 || top()->v != V_EDIT) return;
     s_ed_dirty_us = 0;
+    s_ed_sent_us = esp_timer_get_time();
+    const ha_entity_t *e = ent(top()->id);
+    if (!e) return;
     const edit_kind_t *k = s_ed_kind;
+    char d[24];
+    domain_of(e->id, d, sizeof(d));
     if ((k == &ED_LIGHT || k == &ED_FAN) && s_ed_v <= 0) {
-        ha_call(s_house, s_ed_domain, "turn_off", s_ed_entity, "");
+        ha_call(s_house, d, "turn_off", e->id, "");
         return;
     }
     char data[64];
     snprintf(data, sizeof(data), k->fmt_data, s_ed_v * k->scale);
-    ha_call(s_house, s_ed_domain, k->service, s_ed_entity, data);
+    ha_call(s_house, d, k->service, e->id, data);
 }
 
-static void editor_close(void)
-{
-    if (!s_ed_box) return;
-    editor_send();
-    lv_obj_delete(s_ed_box);
-    s_ed_box = NULL;
-    s_ed_kind = NULL;
-}
+static void render(void);
 
-static void editor_ok_cb(lv_event_t *e)
-{
-    editor_close();
-}
-
-static void editor_set(float v)
+static void editor_set(float v, bool from_arc)
 {
     const edit_kind_t *k = s_ed_kind;
+    if (!k) return;
     if (v < k->min) v = k->min;
     if (v > k->max) v = k->max;
     if (v == s_ed_v) return;
     s_ed_v = v;
     s_ed_dirty_us = esp_timer_get_time();
     dial_haptic_play(DIAL_HAPTIC_TICK);
-    editor_show();
+    if (!from_arc) lv_arc_set_value(s_arc, (int32_t)lroundf((s_ed_v - k->min) / k->step));
+    render();
 }
 
-static void editor_arc_cb(lv_event_t *e)
+static void arc_cb(lv_event_t *e)
 {
-    editor_set(s_ed_kind->min + lv_arc_get_value(s_ed_arc) * s_ed_kind->step);
+    if (s_ed_kind) editor_set(s_ed_kind->min + lv_arc_get_value(s_arc) * s_ed_kind->step, true);
 }
 
-static void editor_open(int i)
+/* the entity changed in HA and nothing is pending here: follow it */
+static void editor_sync(void)
 {
-    char d[24];
-    domain_of(s_ent[i].id, d, sizeof(d));
+    const ha_entity_t *e = ent(top()->id);
+    if (!e || s_ed_dirty_us || esp_timer_get_time() - s_ed_sent_us < 1500000) return;
     float v;
-    const edit_kind_t *k = edit_kind(&s_ent[i], d, &v);
-    if (!k) return;
-    s_ed_kind = k;
+    const edit_kind_t *k = edit_kind(e, &v);
+    if (k != s_ed_kind) return;
+    if (v != s_ed_v) {
+        s_ed_v = v;
+        lv_arc_set_value(s_arc, (int32_t)lroundf((v - k->min) / k->step));
+    }
+}
+
+static void editor_prepare(const ha_entity_t *e)
+{
+    float v;
+    s_ed_kind = edit_kind(e, &v);
     s_ed_v = v;
-    s_ed_dirty_us = 0;
-    snprintf(s_ed_entity, sizeof(s_ed_entity), "%s", s_ent[i].id);
-    snprintf(s_ed_domain, sizeof(s_ed_domain), "%s", d);
-
-    lv_obj_t *scr = lv_obj_get_screen(s_list);
-    s_ed_box = lv_obj_create(scr);
-    lv_obj_remove_style_all(s_ed_box);
-    lv_obj_set_size(s_ed_box, DIAL_LCD_W, DIAL_LCD_H);
-    lv_obj_set_style_bg_color(s_ed_box, DIAL_COLOR_BG, 0);
-    lv_obj_set_style_bg_opa(s_ed_box, LV_OPA_COVER, 0);
-    lv_obj_set_scrollable(s_ed_box, false);
-    lv_obj_move_to_index(s_ed_box, (int32_t)lv_obj_get_child_count(scr) - 2); /* under the back button */
-
-    s_ed_arc = lv_arc_create(s_ed_box);
-    lv_obj_set_size(s_ed_arc, 330, 330);
-    lv_obj_center(s_ed_arc);
-    lv_arc_set_rotation(s_ed_arc, 270);
-    lv_arc_set_bg_angles(s_ed_arc, 32, 328);
-    lv_arc_set_range(s_ed_arc, 0, (int32_t)lroundf((k->max - k->min) / k->step));
-    lv_obj_set_style_arc_width(s_ed_arc, 16, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(s_ed_arc, 16, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(s_ed_arc, DIAL_COLOR_SURFACE, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(s_ed_arc, lv_color_hex(s_color), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s_ed_arc, DIAL_COLOR_TEXT, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(s_ed_arc, 2, LV_PART_KNOB);
-    lv_obj_add_event_cb(s_ed_arc, editor_arc_cb, LV_EVENT_VALUE_CHANGED, NULL);
-
-    lv_obj_t *t = ui_label(s_ed_box, &dial_font_20, DIAL_COLOR_MUTED, s_ent[i].name);
-    lv_obj_set_width(t, 220);
-    lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(t, LV_ALIGN_CENTER, 0, -66);
-    s_ed_val = ui_label(s_ed_box, &dial_font_56, DIAL_COLOR_TEXT, "");
-    lv_obj_align(s_ed_val, LV_ALIGN_CENTER, 0, -4);
-    s_ed_unit = ui_label(s_ed_box, &dial_font_20, DIAL_COLOR_MUTED, "");
-    lv_obj_align(s_ed_unit, LV_ALIGN_CENTER, 0, 46);
-    lv_obj_t *ok = ui_button(s_ed_box, LV_SYMBOL_OK, DIAL_COLOR_SURFACE, editor_ok_cb);
-    lv_obj_align(ok, LV_ALIGN_CENTER, 0, 104);
-    editor_show();
+    s_ed_dirty_us = s_ed_sent_us = 0;
+    if (!s_ed_kind) return;
+    const edit_kind_t *k = s_ed_kind;
+    lv_arc_set_range(s_arc, 0, (int32_t)lroundf((k->max - k->min) / k->step));
+    lv_arc_set_value(s_arc, (int32_t)lroundf((v - k->min) / k->step));
+    lv_obj_set_style_arc_color(s_arc, lv_color_hex(dom_is(e, "climate") ? 0x4AA3FF : CATS[cat_of(e)].color),
+                               LV_PART_INDICATOR);
 }
 
-/* ------------------------------------------------------------ secure actions */
+/* ------------------------------------------------------------ navigation */
 
-/* Alarm, locks and gates: a sheet with the possible actions; disarm, unlock
- * and open take the Dial PIN (and send it as `code` when HA asks for one). */
-
-typedef struct {
-    const char *label;
-    const char *service;
-    bool pin;
-} sec_action_t;
-
-static lv_obj_t *s_sec_box, *s_pin_box, *s_pin_dots, *s_pin_digit, *s_pin_arc, *s_pin_title;
-static sec_action_t s_sec_act[4];
-static int s_sec_n;
-static const sec_action_t *s_sec_pending;
-static char s_sec_entity[64], s_sec_domain[24];
-static bool s_sec_code;
-static char s_pin_buf[8];
-static int s_pin_len, s_pin_cur;
-
-static lv_obj_t *overlay(void)
+static void render(void)
 {
-    lv_obj_t *scr = lv_obj_get_screen(s_list);
-    lv_obj_t *b = lv_obj_create(scr);
-    lv_obj_remove_style_all(b);
-    lv_obj_set_size(b, DIAL_LCD_W, DIAL_LCD_H);
-    lv_obj_set_style_bg_color(b, DIAL_COLOR_BG, 0);
-    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_scrollable(b, false);
-    lv_obj_set_clickable(b, true);
-    lv_obj_move_to_index(b, (int32_t)lv_obj_get_child_count(scr) - 2); /* under the back button */
-    return b;
+    if (!s_depth) return;
+    level_t *t = top();
+    ring_mode_t m = items_for(t);
+    ring_set(m, s_items, s_n_items);
+    if (t->sel >= s_n_items) t->sel = s_n_items ? s_n_items - 1 : 0;
+    if (t->sel < 0) t->sel = 0;
+    ring_set_sel(t->sel);
+    bool edit = t->v == V_EDIT;
+    lv_obj_set_hidden(s_arc, !edit);
+    if (edit) {
+        const ha_entity_t *e = ent(t->id);
+        bool on = e && !is(e->state, "off") && !is(e->state, "unavailable");
+        if (e && dom_is(e, "climate"))
+            lv_obj_set_style_arc_color(s_arc, lv_color_hex(on ? climate_color(e) : C_OFF), LV_PART_INDICATOR);
+    }
+    center_t c;
+    uint32_t chip_color;
+    center_for(t, &c, &chip_color);
+    center_apply(&c, chip_color);
 }
 
-static void sec_close(void)
+static void push(view_t v, int room, const char *id)
 {
-    if (s_pin_box) lv_obj_delete(s_pin_box);
-    if (s_sec_box) lv_obj_delete(s_sec_box);
-    s_pin_box = s_sec_box = NULL;
-    memset(s_pin_buf, 0, sizeof(s_pin_buf));
+    if (s_depth >= DEPTH) return;
+    level_t *l = &s_st[s_depth++];
+    memset(l, 0, sizeof(*l));
+    l->v = v;
+    l->room = room;
+    if (id) snprintf(l->id, sizeof(l->id), "%s", id);
+    dial_haptic_play(DIAL_HAPTIC_CLICK);
+    if (v == V_LIGHTS) {
+        if (room < 0) ha_watch_lights(s_house, NULL, 0);
+        else ha_watch_lights(s_house, s_rooms[room].ids, s_rooms[room].nids);
+    }
+    if (v == V_EDIT) {
+        const ha_entity_t *e = ent(l->id);
+        if (e) editor_prepare(e);
+    }
+    render();
 }
 
-static void sec_run(const sec_action_t *a, const char *pin)
+static void pop(void)
+{
+    if (s_depth <= 1) return;
+    level_t *t = top();
+    if (t->v == V_EDIT) {
+        editor_send();
+        s_ed_kind = NULL;
+    }
+    if (t->v == V_LIGHTS) ha_unwatch(s_house);
+    if (t->v == V_PIN) {
+        memset(s_pin_buf, 0, sizeof(s_pin_buf));
+        s_pin_len = 0;
+    }
+    s_depth--;
+    render();
+}
+
+static void pop_to(view_t v)
+{
+    while (s_depth > 1 && top()->v != v) pop();
+}
+
+/* ------------------------------------------------------------ security */
+
+static void opt_add(const char *label, const char *service, bool pin)
+{
+    if (s_n_opts < 4) s_opts[s_n_opts++] = (sec_action_t){label, service, pin};
+}
+
+static void run_pending(const char *pin)
 {
     char data[40] = "";
-    if (pin && s_sec_code) snprintf(data, sizeof(data), "{\"code\":\"%s\"}", pin);
-    if (ha_call(s_house, s_sec_domain, a->service, s_sec_entity, data) == ESP_OK) {
+    if (pin && s_pend.code) snprintf(data, sizeof(data), "{\"code\":\"%s\"}", pin);
+    if (ha_call(s_house, s_pend.domain, s_pend.service, s_pend.id, data) == ESP_OK) {
         dial_haptic_play(DIAL_HAPTIC_SOFT);
-        ui_toast(a->label);
+        ui_toast(s_pend.label);
     } else {
         ui_toast("Fila cheia, tente de novo");
     }
-    sec_close();
 }
 
-static void pin_show(void)
+/* the Dial PIN: always for disarming; for the rest only when HA wants a code */
+static void secure_run(const ha_entity_t *e, const char *service, const char *label, bool pin)
 {
-    char dots[32] = "";
-    int total = pin_length();
-    for (int i = 0; i < total; i++) strcat(dots, i < s_pin_len ? "\xE2\x80\xA2 " : "\xE2\x80\x93 "); /* • – */
-    lv_label_set_text(s_pin_dots, dots);
-    char d[4];
-    snprintf(d, sizeof(d), "%d", s_pin_cur);
-    lv_label_set_text(s_pin_digit, d);
-    lv_arc_set_value(s_pin_arc, s_pin_cur);
-}
-
-static void pin_digit_cb(lv_event_t *e)
-{
-    if (s_pin_len >= (int)sizeof(s_pin_buf) - 1) return;
-    s_pin_buf[s_pin_len++] = (char)('0' + s_pin_cur);
-    s_pin_buf[s_pin_len] = 0;
-    dial_haptic_play(DIAL_HAPTIC_CLICK);
-    if (s_pin_len < pin_length()) {
-        pin_show();
+    snprintf(s_pend.id, sizeof(s_pend.id), "%s", e->id);
+    domain_of(e->id, s_pend.domain, sizeof(s_pend.domain));
+    snprintf(s_pend.service, sizeof(s_pend.service), "%s", service);
+    snprintf(s_pend.label, sizeof(s_pend.label), "%s", label);
+    s_pend.code = e->needs_code;
+    if (!pin && !e->needs_code) {
+        if (is(e->state, "unavailable")) {
+            ui_toast("Indisponível no HA");
+            return;
+        }
+        run_pending(NULL);
+        pop_to(V_SEC);
         return;
     }
-    pin_result_t r = pin_check(s_pin_buf);
-    if (r == PIN_OK) {
-        char pin[8];
-        memcpy(pin, s_pin_buf, sizeof(pin));
-        sec_run(s_sec_pending, pin);
-        memset(pin, 0, sizeof(pin));
-        return;
-    }
-    dial_haptic_play(DIAL_HAPTIC_BUZZ);
-    memset(s_pin_buf, 0, sizeof(s_pin_buf));
-    s_pin_len = 0;
-    if (r == PIN_LOCKED) {
-        char m[48];
-        snprintf(m, sizeof(m), "Bloqueado por %d min", (pin_locked_seconds() + 59) / 60);
-        ui_toast(m);
-        sec_close();
-        return;
-    }
-    ui_toast("PIN errado");
-    pin_show();
-}
-
-static void pin_open(const sec_action_t *a)
-{
     if (!pin_is_set()) {
         ui_toast("Defina um PIN em dialos.local");
         return;
@@ -415,146 +1151,134 @@ static void pin_open(const sec_action_t *a)
         ui_toast(m);
         return;
     }
-    s_sec_pending = a;
-    s_pin_len = 0;
-    s_pin_cur = 0;
     memset(s_pin_buf, 0, sizeof(s_pin_buf));
-    s_pin_box = overlay();
-
-    s_pin_arc = lv_arc_create(s_pin_box);
-    lv_obj_set_size(s_pin_arc, 330, 330);
-    lv_obj_center(s_pin_arc);
-    lv_arc_set_rotation(s_pin_arc, 270);
-    lv_arc_set_bg_angles(s_pin_arc, 32, 328);
-    lv_arc_set_range(s_pin_arc, 0, 9);
-    lv_obj_set_clickable(s_pin_arc, false);
-    lv_obj_remove_style(s_pin_arc, NULL, LV_PART_KNOB);
-    lv_obj_set_style_arc_width(s_pin_arc, 10, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(s_pin_arc, 10, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(s_pin_arc, DIAL_COLOR_SURFACE, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(s_pin_arc, DIAL_COLOR_BAD, LV_PART_INDICATOR);
-
-    s_pin_title = ui_label(s_pin_box, &dial_font_20, DIAL_COLOR_TEXT, a->label);
-    lv_obj_align(s_pin_title, LV_ALIGN_CENTER, 0, -96);
-    s_pin_dots = ui_label(s_pin_box, &dial_font_20, DIAL_COLOR_MUTED, "");
-    lv_obj_align(s_pin_dots, LV_ALIGN_CENTER, 0, -62);
-
-    /* the digit is the button: turn to choose, tap to enter */
-    lv_obj_t *b = lv_button_create(s_pin_box);
-    lv_obj_set_size(b, 120, 120);
-    lv_obj_align(b, LV_ALIGN_CENTER, 0, 14);
-    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(b, DIAL_COLOR_SURFACE, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_add_event_cb(b, pin_digit_cb, LV_EVENT_CLICKED, NULL);
-    s_pin_digit = ui_label(b, &dial_font_56, DIAL_COLOR_TEXT, "0");
-    lv_obj_center(s_pin_digit);
-    lv_obj_t *hint = ui_label(s_pin_box, &dial_font_16, DIAL_COLOR_MUTED, "gire e toque no número");
-    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 102);
-    pin_show();
+    s_pin_len = 0;
+    push(V_PIN, 0, NULL);
 }
 
-static void sec_action_cb(lv_event_t *e)
+static void pin_digit(int d)
 {
-    const sec_action_t *a = lv_event_get_user_data(e);
-    if (a->pin || s_sec_code) pin_open(a);
-    else sec_run(a, NULL);
+    if (s_pin_len >= (int)sizeof(s_pin_buf) - 1) return;
+    s_pin_buf[s_pin_len++] = (char)('0' + d);
+    s_pin_buf[s_pin_len] = 0;
+    dial_haptic_play(DIAL_HAPTIC_CLICK);
+    if (s_pin_len < pin_length()) {
+        render();
+        return;
+    }
+    pin_result_t r = pin_check(s_pin_buf);
+    if (r == PIN_OK) {
+        char pin[8];
+        memcpy(pin, s_pin_buf, sizeof(pin));
+        memset(s_pin_buf, 0, sizeof(s_pin_buf));
+        s_pin_len = 0;
+        run_pending(pin);
+        memset(pin, 0, sizeof(pin));
+        pop_to(V_SEC);
+        return;
+    }
+    dial_haptic_play(DIAL_HAPTIC_BUZZ);
+    memset(s_pin_buf, 0, sizeof(s_pin_buf));
+    s_pin_len = 0;
+    if (r == PIN_LOCKED) {
+        char m[48];
+        snprintf(m, sizeof(m), "Bloqueado por %d min", (pin_locked_seconds() + 59) / 60);
+        ui_toast(m);
+        pop_to(V_SEC);
+        return;
+    }
+    ui_toast("PIN errado");
+    render();
 }
 
-static void sec_add(const char *label, const char *service, bool pin)
+static void alarm_open(const ha_entity_t *e)
 {
-    if (s_sec_n < 4) s_sec_act[s_sec_n++] = (sec_action_t){label, service, pin};
-}
-
-static void sec_open(int i)
-{
-    const ha_entity_t *e = &s_ent[i];
-    char d[24];
-    domain_of(e->id, d, sizeof(d));
-    s_sec_n = 0;
-    s_sec_code = e->needs_code;
-    snprintf(s_sec_entity, sizeof(s_sec_entity), "%s", e->id);
-    snprintf(s_sec_domain, sizeof(s_sec_domain), "%s", d);
-    const char *st = e->state;
-    if (is(d, "alarm_control_panel")) {
-        if (is(st, "disarmed")) {
-            uint32_t f = e->features ? e->features : 3;
-            if (f & 1) sec_add("Armar em casa", "alarm_arm_home", false);
-            if (f & 2) sec_add("Armar fora", "alarm_arm_away", false);
-            if (f & 4) sec_add("Armar noite", "alarm_arm_night", false);
-        } else {
-            sec_add("Desarmar", "alarm_disarm", true);
-        }
-    } else if (is(d, "lock")) {
-        if (is(st, "locked") || is(st, "locking")) {
-            sec_add("Destrancar", "unlock", true);
-            if (e->features & 1) sec_add("Abrir a porta", "open", true);
-        } else {
-            sec_add("Trancar", "lock", false);
-        }
+    s_n_opts = 0;
+    if (is(e->state, "disarmed")) {
+        uint32_t f = e->features & (1 | 2 | 4 | 32);
+        if (!f) f = 1 | 2; /* the panel reports no arming mode: offer the usual two */
+        if (f & 1) opt_add("Armar casa", "alarm_arm_home", false);
+        if (f & 2) opt_add("Armar fora", "alarm_arm_away", false);
+        if (f & 4) opt_add("Armar noite", "alarm_arm_night", false);
+        if (f & 32) opt_add("Armar férias", "alarm_arm_vacation", false);
     } else {
-        if (is(st, "opening") || is(st, "closing")) sec_add("Parar", "stop_cover", false);
-        if (!is(st, "open")) sec_add("Abrir", "open_cover", true);
-        if (!is(st, "closed")) sec_add("Fechar", "close_cover", false);
+        opt_add("Desarmar", "alarm_disarm", true);
     }
-    if (!s_sec_n) return;
+    push(V_ALARM, 0, e->id);
+}
 
-    s_sec_box = overlay();
-    lv_obj_t *col = lv_obj_create(s_sec_box);
-    lv_obj_remove_style_all(col);
-    lv_obj_set_size(col, 260, 280);
-    lv_obj_align(col, LV_ALIGN_CENTER, 0, 24);
-    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(col, 10, 0);
-    lv_obj_t *ic = ui_label(col, &dial_font_20, lv_color_hex(s_color), icon_for(e, d));
-    (void)ic;
-    lv_obj_t *nm = ui_label(col, &dial_font_20, DIAL_COLOR_TEXT, e->name);
-    lv_obj_set_width(nm, 240);
-    lv_label_set_long_mode(nm, LV_LABEL_LONG_MODE_DOTS);
-    char v[40];
-    fmt_value(e, d, v, sizeof(v));
-    ui_label(col, &dial_font_16, DIAL_COLOR_MUTED, v);
-    for (int k = 0; k < s_sec_n; k++) {
-        char t[48];
-        snprintf(t, sizeof(t), "%s%s", s_sec_act[k].pin || s_sec_code ? DIAL_SYM_LOCK "  " : "", s_sec_act[k].label);
-        lv_obj_t *b = ui_button(col, t, s_sec_act[k].pin ? lv_color_hex(0x7F1D1D) : DIAL_COLOR_SURFACE, NULL);
-        lv_obj_set_width(b, 220);
-        lv_obj_add_event_cb(b, sec_action_cb, LV_EVENT_CLICKED, &s_sec_act[k]);
+/* tap on a gate/lock/alarm: alarm options, close, lock or stop; opening is a hold */
+static void sec_tap(const ha_entity_t *e)
+{
+    const char *s = e->state;
+    if (dom_is(e, "alarm_control_panel")) {
+        alarm_open(e);
+    } else if (is(s, "opening") || is(s, "closing")) {
+        if (dom_is(e, "cover")) secure_run(e, "stop_cover", "Parar", false);
+    } else if (is(s, "locked") || is(s, "closed")) {
+        dial_haptic_play(DIAL_HAPTIC_SOFT);
+        ui_toast("Segure para abrir");
+    } else if (dom_is(e, "lock")) {
+        secure_run(e, "lock", "Trancar", false);
+    } else {
+        secure_run(e, "close_cover", "Fechar", false);
     }
 }
 
-/* ------------------------------------------------------------ rows */
-
-static void focus_row(int i, bool scroll)
+static void sec_hold(const ha_entity_t *e)
 {
-    if (!s_n_rows) return;
-    if (i < 0) i = 0;
-    if (i >= s_n_rows) i = s_n_rows - 1;
-    if (s_focus >= 0 && s_focus < s_n_rows) lv_obj_set_style_outline_width(s_rows[s_focus], 0, 0);
-    s_focus = i;
-    lv_obj_set_style_outline_width(s_rows[i], 2, 0);
-    if (scroll) {
-        /* keep the focused row in the middle of the round screen */
-        int32_t target = lv_obj_get_y(s_rows[i]) + lv_obj_get_height(s_rows[i]) / 2 - lv_obj_get_height(s_list) / 2;
-        lv_obj_scroll_by_bounded(s_list, 0, lv_obj_get_scroll_y(s_list) - target, LV_ANIM_ON);
+    if (dom_is(e, "alarm_control_panel")) {
+        alarm_open(e);
+    } else if (dom_is(e, "lock")) {
+        if (is(e->state, "locked") || is(e->state, "locking")) secure_run(e, "unlock", "Abrindo", false);
+        else secure_run(e, "lock", "Trancar", false);
+    } else if (!is(e->state, "open")) {
+        secure_run(e, "open_cover", "Abrindo", false);
     }
 }
 
-static void act(int i)
+/* ------------------------------------------------------------ actions */
+
+static void climate_power(const ha_entity_t *e, bool on)
 {
-    const ha_entity_t *e = &s_ent[i];
+    if (on) {
+        if (e->features & 128) call_ent(e, "turn_on", "");
+        else call_ent(e, "set_hvac_mode", (e->modes & HA_MODE_COOL) || !e->modes ? "{\"hvac_mode\":\"cool\"}" : "{\"hvac_mode\":\"auto\"}");
+    } else {
+        if (e->features & 256) call_ent(e, "turn_off", "");
+        else call_ent(e, "set_hvac_mode", "{\"hvac_mode\":\"off\"}");
+    }
+}
+
+static void climate_next_mode(const ha_entity_t *e)
+{
+    static const struct {
+        uint8_t bit;
+        const char *name;
+    } order[] = {{HA_MODE_COOL, "cool"}, {HA_MODE_DRY, "dry"}, {HA_MODE_FAN, "fan_only"},
+                 {HA_MODE_HEAT, "heat"}, {HA_MODE_HEAT_COOL, "heat_cool"}, {HA_MODE_AUTO, "auto"}};
+    const int n = sizeof(order) / sizeof(order[0]);
+    uint8_t modes = e->modes ? e->modes : (HA_MODE_COOL | HA_MODE_DRY | HA_MODE_FAN | HA_MODE_HEAT | HA_MODE_AUTO);
+    int cur = -1;
+    for (int i = 0; i < n; i++) {
+        if (is(e->state, order[i].name)) cur = i;
+    }
+    for (int k = 1; k <= n; k++) {
+        int i = (cur + k + n) % n;
+        if (modes & order[i].bit) {
+            char data[48];
+            snprintf(data, sizeof(data), "{\"hvac_mode\":\"%s\"}", order[i].name);
+            if (call_ent(e, "set_hvac_mode", data)) ui_toast(state_word(order[i].name));
+            return;
+        }
+    }
+}
+
+/* Utilidades / Mídia: the main action of one entity */
+static void act(const ha_entity_t *e)
+{
     char d[24];
     domain_of(e->id, d, sizeof(d));
-    if (is(e->state, "unavailable")) {
-        ui_toast("Indisponível no HA");
-        return;
-    }
-    if (is_secure(e, d)) {
-        dial_haptic_play(DIAL_HAPTIC_CLICK);
-        sec_open(i);
-        return;
-    }
     const char *svc = NULL;
     if (is(d, "light") || is(d, "switch") || is(d, "fan") || is(d, "input_boolean") || is(d, "automation") ||
         is(d, "humidifier") || is(d, "cover") || is(d, "siren")) {
@@ -565,262 +1289,435 @@ static void act(int i)
         svc = "press";
     } else if (is(d, "media_player")) {
         svc = "media_play_pause";
-    } else if (is(d, "climate")) {
-        editor_open(i);
-        return;
     }
     if (!svc) {
         dial_haptic_play(DIAL_HAPTIC_SOFT);
         return;
     }
-    dial_haptic_play(DIAL_HAPTIC_CLICK);
-    if (ha_call(s_house, d, svc, e->id, "") != ESP_OK) ui_toast("Fila cheia, tente de novo");
+    call_ent(e, svc, "");
 }
 
-static void row_click_cb(lv_event_t *ev)
+static void enter_cat(cat_t c)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(ev);
-    focus_row(i, false);
-    act(i);
-}
-
-static void row_long_cb(lv_event_t *ev)
-{
-    int i = (int)(intptr_t)lv_event_get_user_data(ev);
-    focus_row(i, false);
-    char d[24];
-    float v;
-    domain_of(s_ent[i].id, d, sizeof(d));
-    if (edit_kind(&s_ent[i], d, &v)) {
-        dial_haptic_play(DIAL_HAPTIC_CLICK);
-        editor_open(i);
-    }
-    lv_indev_wait_release(lv_indev_active()); /* no click after the long press */
-}
-
-static void update_row(int i)
-{
-    const ha_entity_t *e = &s_ent[i];
-    char d[24], v[40];
-    domain_of(e->id, d, sizeof(d));
-    fmt_value(e, d, v, sizeof(v));
-    bool on = is_active(e);
-    bool alert = is(e->state, "triggered") || (is(d, "binary_sensor") && on &&
-                 (is(e->dclass, "smoke") || is(e->dclass, "gas") || is(e->dclass, "moisture") || is(e->dclass, "problem")));
-    lv_color_t c = alert ? DIAL_COLOR_BAD : on ? lv_color_hex(s_color) : DIAL_COLOR_MUTED;
-    lv_label_set_text(s_icons[i], icon_for(e, d));
-    lv_obj_set_style_text_color(s_icons[i], c, 0);
-    lv_label_set_text(s_vals[i], v);
-    lv_obj_set_style_text_color(s_vals[i], alert ? DIAL_COLOR_BAD : on ? DIAL_COLOR_TEXT : DIAL_COLOR_MUTED, 0);
-    lv_obj_t *name = lv_obj_get_child(s_rows[i], 1);
-    lv_label_set_text(name, e->name);
-}
-
-static lv_obj_t *make_row(int i)
-{
-    lv_obj_t *b = lv_button_create(s_list);
-    lv_obj_set_size(b, 252, 60);
-    lv_obj_set_style_bg_color(b, DIAL_COLOR_SURFACE, 0);
-    lv_obj_set_style_radius(b, 29, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_set_style_outline_color(b, lv_color_hex(s_color), 0);
-    lv_obj_set_style_outline_width(b, 0, 0);
-    lv_obj_set_style_outline_pad(b, 0, 0);
-    lv_obj_set_style_pad_hor(b, 16, 0);
-    lv_obj_set_style_pad_ver(b, 8, 0);
-    lv_obj_add_event_cb(b, row_click_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
-    lv_obj_add_event_cb(b, row_long_cb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
-
-    s_icons[i] = ui_label(b, &dial_font_20, DIAL_COLOR_MUTED, "");
-    lv_obj_set_width(s_icons[i], 26);
-    lv_obj_align(s_icons[i], LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *name = ui_label(b, &dial_font_16, DIAL_COLOR_TEXT, "");
-    lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_width(name, 196);
-    lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 34, 0);
-    s_vals[i] = ui_label(b, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_set_style_text_align(s_vals[i], LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_width(s_vals[i], 196);
-    lv_label_set_long_mode(s_vals[i], LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(s_vals[i], LV_ALIGN_BOTTOM_LEFT, 34, 0);
-    return b;
-}
-
-static void rebuild_rows(void)
-{
-    for (int i = 0; i < s_n_rows; i++) lv_obj_delete(s_rows[i]);
-    lv_obj_t *pad = lv_obj_get_child(s_list, -1);
-    s_n_rows = s_n_ent;
-    for (int i = 0; i < s_n_rows; i++) {
-        s_rows[i] = make_row(i);
-        lv_obj_move_to_index(s_rows[i], (int32_t)lv_obj_get_index(pad));
-    }
-    s_focus = -1;
-    if (s_n_rows) focus_row(0, false);
-}
-
-static void refresh(bool force)
-{
-    uint32_t g = ha_generation(s_house);
-    if (!force && g == s_gen) return;
-    s_gen = g;
-
-    char msg[64];
-    ha_conn_t c = ha_status(s_house, msg, sizeof(msg));
-    lv_label_set_text(s_status, msg);
-    lv_obj_set_style_bg_color(s_dot, c == HA_ONLINE       ? DIAL_COLOR_OK
-                                     : c == HA_CONNECTING || c == HA_WAIT_WIFI ? DIAL_COLOR_WARN
-                                     : c == HA_UNCONFIGURED ? DIAL_COLOR_MUTED
-                                                            : DIAL_COLOR_BAD, 0);
-
-    EXT_RAM_BSS_ATTR static ha_entity_t prev[HA_MAX_ENT];
-    int pn = s_n_ent;
-    memcpy(prev, s_ent, sizeof(prev));
-    s_n_ent = ha_entities(s_house, s_ent, HA_MAX_ENT);
-    int k = 0; /* only the panel's own; app packages may subscribe more */
-    for (int i = 0; i < s_n_ent; i++) {
-        if (s_ent[i].in_panel) s_ent[k++] = s_ent[i];
-    }
-    s_n_ent = k;
-    bool same = pn == s_n_ent && s_n_rows == s_n_ent;
-    for (int i = 0; same && i < s_n_ent; i++) same = !strcmp(prev[i].id, s_ent[i].id);
-    if (!same) rebuild_rows();
-    bool changed = false;
-    for (int i = 0; i < s_n_rows; i++) {
-        if (!same || force || memcmp(&prev[i], &s_ent[i], sizeof(s_ent[i]))) {
-            update_row(i);
-            changed |= same && !force; /* a state change shown, not a rebuild */
+    switch (c) {
+    case CAT_LUZ: push(V_ROOMS, 0, NULL); break;
+    case CAT_CLIMA: push(V_CLIMA, 0, NULL); break;
+    case CAT_SEG: push(V_SEC, 0, NULL); break;
+    case CAT_UTIL: push(V_UTIL, 0, NULL); break;
+    case CAT_MIDIA:
+        if (count_cat(CAT_MIDIA) == 1) {
+            for (int i = 0; i < s_n_ent; i++) {
+                if (s_ent[i].in_panel && cat_of(&s_ent[i]) == CAT_MIDIA) {
+                    push(V_EDIT, 0, s_ent[i].id);
+                    return;
+                }
+            }
         }
-    }
-    if (changed) dial_ui_mark_event(ha_event_us(s_house));
-
-    char err[64];
-    if (ha_take_error(s_house, err, sizeof(err))) {
-        dial_haptic_play(DIAL_HAPTIC_BUZZ);
-        ui_toast(err);
+        push(V_MEDIA, 0, NULL);
+        break;
+    default:
+        break;
     }
 }
 
-static void timer_cb(lv_timer_t *t)
+static bool has_hold(void)
 {
-    refresh(false);
-    if (s_ed_dirty_us && esp_timer_get_time() - s_ed_dirty_us > 400000) editor_send();
+    level_t *t = top();
+    const ref_t *r = t->sel < s_n_items ? &s_refs[t->sel] : NULL;
+    switch (t->v) {
+    case V_ROOMS:
+    case V_LIGHTS:
+    case V_CLIMA:
+        return r != NULL;
+    case V_SEC: {
+        const ha_entity_t *e = sel_ent();
+        return e && (is(e->state, "locked") || is(e->state, "closed") || dom_is(e, "alarm_control_panel"));
+    }
+    case V_MEDIA:
+    case V_UTIL: {
+        const ha_entity_t *e = sel_ent();
+        float v;
+        return e && edit_kind(e, &v);
+    }
+    default:
+        return false;
+    }
 }
 
-/* ------------------------------------------------------------ app */
+static void do_tap(void)
+{
+    level_t *t = top();
+    const ref_t *r = t->sel < s_n_items ? &s_refs[t->sel] : NULL;
+    const ha_entity_t *e = r && r->kind == R_ENT ? &s_ent[r->idx] : NULL;
+    switch (t->v) {
+    case V_HOME:
+        if (r) enter_cat((cat_t)r->idx);
+        break;
+    case V_ROOMS:
+        if (!r) break;
+        if (r->kind == R_ALL) {
+            int on, ron;
+            lights_total(&on, &ron);
+            if (!on) {
+                ui_toast("Já está tudo apagado");
+                break;
+            }
+            const char *all = "all";
+            if (ha_call_target(s_house, "light", "turn_off", "entity_id", &all, 1, "") == ESP_OK) {
+                dial_haptic_play(DIAL_HAPTIC_CLICK);
+                ui_toast("Apagando a casa toda");
+            }
+        } else if (r->kind == R_ROOM) {
+            const room_t *rm = &s_rooms[r->idx];
+            call_areas("light", rm->on ? "turn_off" : "turn_on", rm->ids, rm->nids);
+        } else if (e) {
+            call_ent(e, "toggle", "");
+        }
+        break;
+    case V_LIGHTS:
+        if (e) call_ent(e, "toggle", "");
+        break;
+    case V_CLIMA:
+        if (e) push(V_EDIT, 0, e->id);
+        break;
+    case V_SEC:
+        if (e) sec_tap(e);
+        break;
+    case V_ALARM: {
+        const ha_entity_t *a = ent(t->id);
+        if (!r || !a) break;
+        const sec_action_t *o = &s_opts[r->idx];
+        secure_run(a, o->service, o->label, o->pin);
+        break;
+    }
+    case V_PIN:
+        pin_digit(t->sel);
+        break;
+    case V_MEDIA:
+    case V_UTIL:
+        if (e) act(e);
+        break;
+    case V_EDIT: {
+        const ha_entity_t *x = ent(t->id);
+        if (!x) break;
+        bool on = !is(x->state, "off") && !is(x->state, "unavailable");
+        if (dom_is(x, "climate")) climate_power(x, !on);
+        else if (dom_is(x, "media_player")) call_ent(x, "media_play_pause", "");
+        else if (dom_is(x, "cover")) call_ent(x, is(x->state, "opening") || is(x->state, "closing") ? "stop_cover" : "toggle", "");
+        else call_ent(x, "toggle", "");
+        s_ed_dirty_us = 0;
+        s_ed_sent_us = esp_timer_get_time();
+        break;
+    }
+    }
+}
+
+static void do_hold(void)
+{
+    level_t *t = top();
+    const ref_t *r = t->sel < s_n_items ? &s_refs[t->sel] : NULL;
+    const ha_entity_t *e = r && r->kind == R_ENT ? &s_ent[r->idx] : NULL;
+    switch (t->v) {
+    case V_ROOMS:
+        if (!r) break;
+        if (r->kind == R_ALL) push(V_LIGHTS, -1, NULL);
+        else if (r->kind == R_ROOM) push(V_LIGHTS, r->idx, NULL);
+        else if (e) push(V_EDIT, 0, e->id);
+        break;
+    case V_LIGHTS:
+        if (e) push(V_EDIT, 0, e->id);
+        break;
+    case V_CLIMA: {
+        if (!e) break;
+        if (!e->area_id[0]) {
+            climate_power(e, is(e->state, "off"));
+            break;
+        }
+        bool any = false;
+        int n = 0;
+        for (int i = 0; i < s_n_ent; i++) {
+            const ha_entity_t *x = &s_ent[i];
+            if (!x->in_panel || cat_of(x) != CAT_CLIMA || strcmp(x->area_id, e->area_id)) continue;
+            n++;
+            any |= !is(x->state, "off") && !is(x->state, "unavailable");
+        }
+        const char *ids[1] = {e->area_id};
+        if (call_areas("climate", any ? "turn_off" : "turn_on", ids, 1)) {
+            char m[64];
+            snprintf(m, sizeof(m), "%.30s: %s%s", e->area, any ? "desligando" : "ligando", n > 1 ? " todos" : "");
+            ui_toast(m);
+        }
+        break;
+    }
+    case V_SEC:
+        if (e) sec_hold(e);
+        break;
+    case V_MEDIA:
+    case V_UTIL:
+        if (e) push(V_EDIT, 0, e->id);
+        break;
+    default:
+        break;
+    }
+}
+
+static void tap_item(int i)
+{
+    level_t *t = top();
+    if (i < 0 || i >= s_n_items) return;
+    bool slices = t->v == V_HOME || t->v == V_PIN || t->v == V_ALARM;
+    if (i != t->sel) {
+        t->sel = i;
+        dial_haptic_play(DIAL_HAPTIC_TICK);
+        render();
+    }
+    if (slices) do_tap(); /* big wedges: a tap on one acts on it */
+}
+
+/* ------------------------------------------------------------ input */
+
+static void hold_exec(void *obj, int32_t v)
+{
+    lv_arc_set_value(obj, v);
+}
+
+static void hold_start(void)
+{
+    lv_arc_set_value(s_hold, 0);
+    lv_obj_set_hidden(s_hold, false);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_hold);
+    lv_anim_set_exec_cb(&a, hold_exec);
+    lv_anim_set_values(&a, 0, 100);
+    lv_anim_set_duration(&a, 400); /* LVGL's long press time */
+    lv_anim_start(&a);
+}
+
+static void hold_stop(void)
+{
+    lv_anim_delete(s_hold, hold_exec);
+    lv_obj_set_hidden(s_hold, true);
+}
+
+static void ring_ev(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    int hit = ring_hit(&p);
+    switch (code) {
+    case LV_EVENT_PRESSED:
+        s_press_hit = hit;
+        if (hit == RING_HIT_CENTER && has_hold()) hold_start();
+        break;
+    case LV_EVENT_RELEASED:
+    case LV_EVENT_PRESS_LOST:
+        hold_stop();
+        break;
+    case LV_EVENT_SHORT_CLICKED:
+        if (lv_indev_get_gesture_dir(in) != LV_DIR_NONE) break; /* a swipe (back), not a tap */
+        if (hit == RING_HIT_CENTER && s_press_hit == RING_HIT_CENTER) do_tap();
+        else if (hit >= 0 && hit == s_press_hit) tap_item(hit);
+        break;
+    case LV_EVENT_LONG_PRESSED:
+        hold_stop();
+        if (s_press_hit >= 0 && hit == s_press_hit && top()->v != V_HOME && top()->v != V_PIN && top()->v != V_ALARM) {
+            top()->sel = s_press_hit; /* hold on a segment: that item's hold */
+            render();
+        }
+        if (s_press_hit == RING_HIT_CENTER || (s_press_hit >= 0 && hit == s_press_hit)) {
+            if (has_hold()) do_hold();
+        }
+        lv_indev_wait_release(in); /* no click after the long press */
+        break;
+    default:
+        break;
+    }
+}
+
+static void chip_cb(lv_event_t *e)
+{
+    level_t *t = top();
+    if (t->v == V_EDIT) {
+        const ha_entity_t *x = ent(t->id);
+        if (x && dom_is(x, "climate")) {
+            if (is(x->state, "off")) climate_power(x, true);
+            else climate_next_mode(x);
+        }
+        return;
+    }
+    do_tap();
+}
 
 static void on_knob(int steps)
 {
-    if (s_pin_box) {
-        s_pin_cur = ((s_pin_cur + steps) % 10 + 10) % 10;
-        dial_haptic_play(DIAL_HAPTIC_TICK);
-        pin_show();
+    if (!s_depth) return;
+    level_t *t = top();
+    if (t->v == V_EDIT) {
+        if (s_ed_kind) editor_set(s_ed_v + steps * s_ed_kind->step, false);
         return;
     }
-    if (s_sec_box) return;
-    if (s_ed_box) {
-        editor_set(s_ed_v + steps * s_ed_kind->step);
-        return;
-    }
-    if (!s_n_rows) return;
-    int f = s_focus + steps;
-    if (f < 0) f = 0;
-    if (f >= s_n_rows) f = s_n_rows - 1;
-    if (f != s_focus) {
-        dial_haptic_play(DIAL_HAPTIC_TICK);
-        focus_row(f, true);
-    }
+    if (!s_n_items) return;
+    int s = t->sel + steps;
+    if (t->v == V_PIN) s = ((s % 10) + 10) % 10; /* digits go round */
+    if (s < 0) s = 0;
+    if (s >= s_n_items) s = s_n_items - 1;
+    if (s == t->sel) return; /* end stop */
+    t->sel = s;
+    dial_haptic_play(DIAL_HAPTIC_TICK);
+    render();
 }
 
 static bool on_back(void)
 {
-    if (s_pin_box) {
-        if (s_pin_len) {
-            s_pin_buf[--s_pin_len] = 0; /* back = erase a digit */
-            pin_show();
-        } else {
-            lv_obj_delete(s_pin_box);
-            s_pin_box = NULL;
-            if (!s_sec_box) sec_close();
-        }
+    if (!s_depth) return false;
+    if (top()->v == V_PIN && s_pin_len) {
+        s_pin_buf[--s_pin_len] = 0; /* back = erase a digit */
+        render();
         return true;
     }
-    if (s_sec_box) {
-        sec_close();
-        return true;
-    }
-    if (!s_ed_box) return false;
-    editor_close();
+    if (s_depth <= 1) return false;
+    pop();
     return true;
+}
+
+/* ------------------------------------------------------------ refresh */
+
+static void reload(void)
+{
+    s_n_ent = ha_entities(s_house, s_ent, HA_MAX_ENT);
+    build_rooms();
+}
+
+static void timer_cb(lv_timer_t *t)
+{
+    if (s_ed_dirty_us && esp_timer_get_time() - s_ed_dirty_us > 400000) editor_send();
+    uint32_t g = ha_generation(s_house);
+    if (g != s_gen) {
+        s_gen = g;
+        reload();
+        if (s_depth && top()->v == V_EDIT) editor_sync();
+        render();
+        dial_ui_mark_event(ha_event_us(s_house));
+        char err[64];
+        if (ha_take_error(s_house, err, sizeof(err))) {
+            dial_haptic_play(DIAL_HAPTIC_BUZZ);
+            ui_toast(err);
+        }
+    }
+}
+
+/* ------------------------------------------------------------ app */
+
+static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c)
+{
+    lv_obj_t *l = ui_label(parent, f, c, "");
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    return l;
 }
 
 static void on_close(void)
 {
-    sec_close();
-    editor_close();
+    if (s_depth && top()->v == V_EDIT) editor_send();
+    for (int i = 0; i < s_depth; i++) {
+        if (s_st[i].v == V_LIGHTS) ha_unwatch(s_house);
+    }
+    s_depth = 0;
+    s_ed_kind = NULL;
+    memset(s_pin_buf, 0, sizeof(s_pin_buf));
+    s_pin_len = 0;
     if (s_timer) lv_timer_delete(s_timer);
     s_timer = NULL;
 }
 
-static void open_house(lv_obj_t *scr, int house, uint32_t color)
+static void open_house(lv_obj_t *scr, int house)
 {
     s_house = house;
-    s_color = color;
-    s_n_rows = s_n_ent = 0;
-    s_focus = -1;
-    s_ed_box = NULL;
+    s_depth = 0;
     s_ed_kind = NULL;
-    s_ed_dirty_us = 0;
-    s_sec_box = s_pin_box = NULL;
-    memset(s_ent, 0, sizeof(s_ent));
+    s_n_items = 0;
 
-    s_list = lv_obj_create(scr);
-    lv_obj_remove_style_all(s_list);
-    lv_obj_set_size(s_list, 270, 290);
-    lv_obj_align(s_list, LV_ALIGN_CENTER, 0, 30);
-    lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(s_list, 8, 0);
-    lv_obj_set_style_pad_ver(s_list, 10, 0);
-    lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
+    s_ring = ring_create(scr);
+    lv_obj_add_event_cb(s_ring, ring_ev, LV_EVENT_ALL, NULL);
 
-    ui_label(s_list, &dial_font_28, DIAL_COLOR_TEXT, house ? "São Paulo" : "Araruama");
-    lv_obj_t *st = lv_obj_create(s_list);
-    lv_obj_remove_style_all(st);
-    lv_obj_set_size(st, 250, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(st, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(st, 8, 0);
-    lv_obj_set_clickable(st, false);
-    s_dot = lv_obj_create(st);
-    lv_obj_remove_style_all(s_dot);
-    lv_obj_set_size(s_dot, 10, 10);
-    lv_obj_set_style_radius(s_dot, 5, 0);
-    lv_obj_set_style_bg_opa(s_dot, LV_OPA_COVER, 0);
-    s_status = ui_label(st, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_set_style_max_width(s_status, 220, 0);
-    lv_label_set_long_mode(s_status, LV_LABEL_LONG_MODE_WRAP);
+    /* editor ring: drawn over the (empty) ring, takes drags on its band only */
+    s_arc = lv_arc_create(scr);
+    lv_obj_set_size(s_arc, 330, 330);
+    lv_obj_center(s_arc);
+    lv_arc_set_rotation(s_arc, 270);
+    lv_arc_set_bg_angles(s_arc, 32, 328);
+    lv_obj_set_style_arc_width(s_arc, 16, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_arc, 16, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_arc, DIAL_COLOR_SURFACE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_arc, DIAL_COLOR_TEXT, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(s_arc, 2, LV_PART_KNOB);
+    lv_obj_set_adv_hittest(s_arc, true); /* the band only: the centre stays the ring's */
+    lv_obj_add_event_cb(s_arc, arc_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_set_hidden(s_arc, true);
 
-    lv_obj_t *pad = lv_obj_create(s_list); /* room to scroll the last row above the bezel */
-    lv_obj_remove_style_all(pad);
-    lv_obj_set_size(pad, 10, 110);
+    /* hold feedback: fills while the centre is held */
+    s_hold = lv_arc_create(scr);
+    lv_obj_set_size(s_hold, 236, 236);
+    lv_obj_center(s_hold);
+    lv_arc_set_rotation(s_hold, 270);
+    lv_arc_set_bg_angles(s_hold, 0, 360);
+    lv_arc_set_range(s_hold, 0, 100);
+    lv_obj_remove_style(s_hold, NULL, LV_PART_KNOB);
+    lv_obj_set_clickable(s_hold, false);
+    lv_obj_set_style_arc_opa(s_hold, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_hold, 3, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_hold, DIAL_COLOR_TEXT, LV_PART_INDICATOR);
+    lv_obj_set_hidden(s_hold, true);
 
+    /* centre: one column, hidden lines take no room, so it stays centred */
+    s_col = lv_obj_create(scr);
+    lv_obj_remove_style_all(s_col);
+    lv_obj_set_size(s_col, 230, LV_SIZE_CONTENT);
+    lv_obj_align(s_col, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_clickable(s_col, false);
+    lv_obj_set_scrollable(s_col, false);
+    lv_obj_set_flex_flow(s_col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_col, 4, 0);
+    s_kick = label(s_col, &dial_font_16, DIAL_COLOR_MUTED);
+    s_title = label(s_col, &dial_font_28, DIAL_COLOR_TEXT);
+    s_big = label(s_col, &dial_font_56, DIAL_COLOR_TEXT);
+    s_bigt = label(s_col, &dial_font_28, DIAL_COLOR_TEXT);
+    s_sub = label(s_col, &dial_font_20, lv_color_hex(0xC5CCD8));
+    s_sub2 = label(s_col, &dial_font_16, DIAL_COLOR_MUTED);
+    s_chip = lv_button_create(s_col);
+    lv_obj_set_size(s_chip, 150, 42);
+    lv_obj_set_style_radius(s_chip, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(s_chip, 0, 0);
+    lv_obj_set_style_margin_top(s_chip, 6, 0);
+    lv_obj_add_event_cb(s_chip, chip_cb, LV_EVENT_CLICKED, NULL);
+    s_chip_lbl = ui_label(s_chip, &dial_font_20, DIAL_COLOR_TEXT, "");
+    lv_obj_center(s_chip_lbl);
+
+    s_hint = label(scr, &dial_font_16, DIAL_COLOR_MUTED);
+    lv_obj_set_width(s_hint, 240);
+    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 118);
+
+    s_st[0] = (level_t){.v = V_HOME};
+    s_depth = 1;
     s_gen = ha_generation(house) - 1;
-    refresh(true);
+    reload();
+    render();
     s_timer = lv_timer_create(timer_cb, 100, NULL);
     ha_refresh(house); /* picks up entities labelled in HA since the last time */
 }
 
 static void open_ara(lv_obj_t *scr)
 {
-    open_house(scr, 0, 0xF59E0B);
+    open_house(scr, 0);
 }
 
 static void open_sp(lv_obj_t *scr)
 {
-    open_house(scr, 1, 0x14B8A6);
+    open_house(scr, 1);
 }
 
 const dial_app_t app_casa_araruama = {.name = "Casa Araruama", .subtitle = "Home Assistant", .icon = DIAL_ICON_HOME,

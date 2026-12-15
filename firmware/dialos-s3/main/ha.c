@@ -6,10 +6,15 @@
  * updates the entity cache. The UI only copies the cache.
  *
  *   -> auth_required          <- auth {access_token}
- *   -> auth_ok                <- subscribe_entities {entity_ids}   (list saved in the web UI)
- *                             <- render_template label_entities('dial')  (no list saved)
- *   -> event (template)       <- subscribe_entities with that list
+ *   -> auth_ok                <- render_template "meta": the panel's ids (label "dial", or the list
+ *                                saved in the web UI) with area and floor
+ *                             <- render_template "rooms": lights per area, kept live
+ *   -> event (meta)           <- subscribe_entities with that list
  *   -> event {a, c, r}        cache: add / change (diff) / remove
+ *
+ * Watch (the lights of one room, only while the Casa app shows it):
+ *                             <- render_template "watch" (one shot: the ids)
+ *   -> event (watch)          <- subscribe_entities with those ids (a second subscription)
  */
 #include "ha.h"
 
@@ -40,15 +45,22 @@ static const char *TAG = "ha";
 #define HA_ENT_LEN 1024
 #define HA_RX_MAX (512 * 1024)
 
-enum { CMD_CALL, CMD_RECONFIG, CMD_REFRESH, CMD_RESUB };
+enum { CMD_CALL, CMD_RECONFIG, CMD_REFRESH, CMD_RESUB, CMD_WATCH, CMD_UNWATCH };
 
 typedef struct {
     uint8_t kind;
     char domain[24];
     char service[32];
-    char entity[64];
+    char target[160]; /* CALL: the "target" JSON object; WATCH: area ids "a,b" ("" = lights that are on) */
     char data[96];
 } cmd_t;
+
+typedef struct {
+    char id[64];
+    char area_id[32];
+    char area[32];
+    char floor[24];
+} base_t;
 
 typedef struct {
     int house;
@@ -76,9 +88,23 @@ typedef struct {
     int n_ent;
 
     /* what the panel lists (config or label), kept to resubscribe with new extras */
-    char base[HA_MAX_ENT][64];
+    base_t base[HA_MAX_BASE];
     int n_base;
     bool have_base;
+    bool meta_failed; /* the meta template was refused (HA too old): plain list, no areas */
+
+    /* lights per area (the "rooms" template, kept live by HA) */
+    int rooms_id;
+    ha_room_t rooms[HA_MAX_ROOMS];
+    int n_rooms;
+
+    /* watched lights: the room open in the Casa app */
+    bool watch_on;
+    bool watch_ready;
+    char watch_areas[160];
+    int watch_tpl_id, watch_sub_id;
+    char watch[HA_MAX_WATCH][64];
+    int n_watch;
     /* entities the installed app packages use (mtx) */
     char extra[HA_MAX_EXTRA][64];
     int n_extra;
@@ -290,6 +316,18 @@ static void apply_attrs(ha_entity_t *e, const cJSON *a)
     if (cJSON_IsString(v = cJSON_GetObjectItem(a, "device_class"))) snprintf(e->dclass, sizeof(e->dclass), "%s", v->valuestring);
     if ((v = cJSON_GetObjectItem(a, "code_format"))) e->needs_code = cJSON_IsString(v);
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(a, "supported_features"))) e->features = (uint32_t)v->valuedouble;
+    if (cJSON_IsArray(cJSON_GetObjectItem(a, "entity_id"))) e->group = true;
+    if (cJSON_IsArray(v = cJSON_GetObjectItem(a, "hvac_modes"))) {
+        static const char *const names[] = {"off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"};
+        const cJSON *m;
+        e->modes = 0;
+        cJSON_ArrayForEach(m, v)
+        {
+            for (int k = 0; cJSON_IsString(m) && k < 7; k++) {
+                if (!strcmp(m->valuestring, names[k])) e->modes |= (uint8_t)(1u << k);
+            }
+        }
+    }
     char d[24];
     domain_of(e->id, d, sizeof(d));
     float f;
@@ -329,8 +367,9 @@ static void apply_full(ha_entity_t *e, const cJSON *o)
 {
     const cJSON *s = cJSON_GetObjectItem(o, "s");
     if (cJSON_IsString(s)) snprintf(e->state, sizeof(e->state), "%s", s->valuestring);
-    e->has_n1 = e->has_n2 = e->needs_code = false;
+    e->has_n1 = e->has_n2 = e->needs_code = e->group = false;
     e->features = 0;
+    e->modes = 0;
     e->unit[0] = e->dclass[0] = 0;
     apply_attrs(e, cJSON_GetObjectItem(o, "a"));
 }
@@ -369,19 +408,139 @@ static void on_entities_event(house_t *h, const cJSON *ev)
 
 /* ------------------------------------------------------------ protocol */
 
-static void add_ent(house_t *h, const char *id, bool panel)
+static ha_entity_t *add_ent(house_t *h, const char *id, bool panel)
 {
-    if (h->n_ent >= HA_MAX_ENT) return;
     int i = find_ent(h, id);
     if (i >= 0) {
         h->ent[i].in_panel |= panel;
-        return;
+        return &h->ent[i];
     }
+    if (h->n_ent >= HA_MAX_ENT) return NULL;
     ha_entity_t *e = &h->ent[h->n_ent++];
     memset(e, 0, sizeof(*e));
     snprintf(e->id, sizeof(e->id), "%s", id);
     snprintf(e->name, sizeof(e->name), "%s", id);
     e->in_panel = panel;
+    e->watch_idx = -1;
+    return e;
+}
+
+static void unsubscribe(house_t *h, int *sub)
+{
+    if (!*sub) return;
+    char u[96];
+    snprintf(u, sizeof(u), "{\"id\":%d,\"type\":\"unsubscribe_events\",\"subscription\":%d}", h->next_id++, *sub);
+    ws_send(h, u);
+    *sub = 0;
+}
+
+/* render_template subscription; the template goes through cJSON for the escaping. */
+static int send_template(house_t *h, const char *tpl)
+{
+    int id = h->next_id++;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "id", id);
+    cJSON_AddStringToObject(o, "type", "render_template");
+    cJSON_AddStringToObject(o, "template", tpl);
+    ws_send_json(h, o);
+    return id;
+}
+
+/* Watched lights: in the cache (watch_idx set) and in their own subscription. */
+static void watch_subscribe(house_t *h)
+{
+    unsubscribe(h, &h->watch_sub_id);
+    if (!h->watch_on || !h->watch_ready) return;
+    cJSON *o = cJSON_CreateObject();
+    cJSON *arr = cJSON_CreateArray();
+    lock(h);
+    for (int i = 0; i < h->n_watch; i++) {
+        bool known = find_ent(h, h->watch[i]) >= 0;
+        ha_entity_t *e = add_ent(h, h->watch[i], false);
+        if (e) e->watch_idx = (int8_t)i;
+        if (e && !known) cJSON_AddItemToArray(arr, cJSON_CreateString(h->watch[i]));
+    }
+    h->gen++;
+    unlock(h);
+    if (!cJSON_GetArraySize(arr)) { /* all of them already in the panel */
+        cJSON_Delete(arr);
+        cJSON_Delete(o);
+        return;
+    }
+    h->watch_sub_id = h->next_id++;
+    cJSON_AddNumberToObject(o, "id", h->watch_sub_id);
+    cJSON_AddStringToObject(o, "type", "subscribe_entities");
+    cJSON_AddItemToObject(o, "entity_ids", arr);
+    ws_send_json(h, o);
+}
+
+/* Drop the watched entities that nothing else uses (keeps the order of the rest). */
+static void watch_drop(house_t *h)
+{
+    lock(h);
+    int k = 0;
+    for (int i = 0; i < h->n_ent; i++) {
+        ha_entity_t *e = &h->ent[i];
+        bool extra = false;
+        for (int x = 0; x < h->n_extra && !extra; x++) extra = !strcmp(h->extra[x], e->id);
+        if (e->watch_idx >= 0 && !e->in_panel && !extra) continue;
+        e->watch_idx = -1;
+        if (k != i) h->ent[k] = *e;
+        k++;
+    }
+    h->n_ent = k;
+    h->gen++;
+    unlock(h);
+}
+
+static void watch_request(house_t *h)
+{
+    unsubscribe(h, &h->watch_tpl_id);
+    unsubscribe(h, &h->watch_sub_id);
+    watch_drop(h);
+    h->watch_ready = false;
+    h->n_watch = 0;
+    if (!h->watch_on || h->conn != HA_ONLINE) return;
+    char sel[240];
+    if (!h->watch_areas[0]) {
+        snprintf(sel, sizeof(sel), "selectattr('state','eq','on')");
+    } else {
+        /* "a,b" -> area_entities('a') + area_entities('b') (ids checked by ha_watch_lights) */
+        char list[180] = "";
+        char buf[160];
+        snprintf(buf, sizeof(buf), "%s", h->watch_areas);
+        for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
+            size_t l = strlen(list);
+            snprintf(list + l, sizeof(list) - l, "%sarea_entities('%s')", l ? " + " : "", t);
+        }
+        snprintf(sel, sizeof(sel), "selectattr('entity_id','in',%s)", list);
+    }
+    char *tpl = psram_malloc(512);
+    if (!tpl) return;
+    snprintf(tpl, 512,
+             "{{ (states.light | %s | rejectattr('attributes.entity_id','defined') | sort(attribute='name')"
+             " | map(attribute='entity_id') | list)[:%d] | tojson }}",
+             sel, HA_MAX_WATCH);
+    h->watch_tpl_id = send_template(h, tpl);
+    free(tpl);
+}
+
+static void on_watch_result(house_t *h, const cJSON *res)
+{
+    unsubscribe(h, &h->watch_tpl_id); /* one shot: the list stays as it was when the room opened */
+    cJSON *parsed = NULL;
+    if (cJSON_IsString(res)) res = parsed = cJSON_Parse(res->valuestring);
+    h->n_watch = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, res)
+    {
+        if (h->n_watch >= HA_MAX_WATCH) break;
+        if (cJSON_IsString(it) && safe_id(it->valuestring) && strlen(it->valuestring) < sizeof(h->watch[0]))
+            strcpy(h->watch[h->n_watch++], it->valuestring);
+    }
+    cJSON_Delete(parsed);
+    h->watch_ready = true;
+    watch_subscribe(h);
 }
 
 /* Subscribe to the stored base list plus the packages' extras. */
@@ -389,79 +548,151 @@ static void resubscribe(house_t *h)
 {
     lock(h);
     h->n_ent = 0;
-    for (int i = 0; i < h->n_base; i++) add_ent(h, h->base[i], true);
+    for (int i = 0; i < h->n_base; i++) {
+        ha_entity_t *e = add_ent(h, h->base[i].id, true);
+        if (!e) continue;
+        snprintf(e->area_id, sizeof(e->area_id), "%s", h->base[i].area_id);
+        snprintf(e->area, sizeof(e->area), "%s", h->base[i].area);
+        snprintf(e->floor, sizeof(e->floor), "%s", h->base[i].floor);
+    }
     for (int i = 0; i < h->n_extra; i++) add_ent(h, h->extra[i], false);
     int n = h->n_ent;
     h->gen++;
     unlock(h);
 
-    if (h->sub_id) {
-        cJSON *u = cJSON_CreateObject();
-        cJSON_AddNumberToObject(u, "id", h->next_id++);
-        cJSON_AddStringToObject(u, "type", "unsubscribe_events");
-        cJSON_AddNumberToObject(u, "subscription", h->sub_id);
-        ws_send_json(h, u);
-        h->sub_id = 0;
-    }
+    unsubscribe(h, &h->sub_id);
     if (!h->n_base) set_conn(h, HA_ONLINE, "nenhuma entidade: marque com o rótulo \"dial\" no HA");
-    if (!n) return;
-    cJSON *o = cJSON_CreateObject();
-    h->sub_id = h->next_id++;
-    cJSON_AddNumberToObject(o, "id", h->sub_id);
-    cJSON_AddStringToObject(o, "type", "subscribe_entities");
-    cJSON *arr = cJSON_AddArrayToObject(o, "entity_ids");
-    lock(h);
-    for (int i = 0; i < h->n_ent; i++) cJSON_AddItemToArray(arr, cJSON_CreateString(h->ent[i].id));
-    unlock(h);
-    ws_send_json(h, o);
+    if (n) {
+        cJSON *o = cJSON_CreateObject();
+        h->sub_id = h->next_id++;
+        cJSON_AddNumberToObject(o, "id", h->sub_id);
+        cJSON_AddStringToObject(o, "type", "subscribe_entities");
+        cJSON *arr = cJSON_AddArrayToObject(o, "entity_ids");
+        lock(h);
+        for (int i = 0; i < h->n_ent; i++) cJSON_AddItemToArray(arr, cJSON_CreateString(h->ent[i].id));
+        unlock(h);
+        ws_send_json(h, o);
+    }
+    watch_subscribe(h); /* the cache was rebuilt: the watched lights come back */
 }
 
-static void subscribe(house_t *h, cJSON *ids)
+static void base_add(house_t *h, const char *id, const char *area_id, const char *area, const char *floor)
+{
+    if (h->n_base >= HA_MAX_BASE || !safe_id(id) || strlen(id) >= sizeof(h->base[0].id)) return;
+    base_t *b = &h->base[h->n_base++];
+    memset(b, 0, sizeof(*b));
+    snprintf(b->id, sizeof(b->id), "%s", id);
+    snprintf(b->area_id, sizeof(b->area_id), "%s", area_id ? area_id : "");
+    snprintf(b->area, sizeof(b->area), "%s", area ? area : "");
+    snprintf(b->floor, sizeof(b->floor), "%s", floor ? floor : "");
+}
+
+static int cmp_base(const void *a, const void *b)
+{
+    return strcmp(((const base_t *)a)->id, ((const base_t *)b)->id);
+}
+
+/* Entity list from the web UI: "light.sala, switch.bomba\nsensor.x" (no areas: HA without templates) */
+static void subscribe_cfg(house_t *h)
 {
     h->n_base = 0;
     h->have_base = true;
-    const cJSON *it;
-    cJSON_ArrayForEach(it, ids)
-    {
-        if (!cJSON_IsString(it) || h->n_base >= HA_MAX_ENT) continue;
-        snprintf(h->base[h->n_base++], sizeof(h->base[0]), "%s", it->valuestring);
-    }
-    resubscribe(h);
-}
-
-static int cmp_str(const void *a, const void *b)
-{
-    return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
-/* Entity list from the web UI: "light.sala, switch.bomba\nsensor.x" */
-static void subscribe_cfg(house_t *h)
-{
-    cJSON *ids = cJSON_CreateArray();
     char buf[HA_ENT_LEN];
     snprintf(buf, sizeof(buf), "%s", h->ents_cfg);
     for (char *t = strtok(buf, ", \n\r\t;"); t; t = strtok(NULL, ", \n\r\t;")) {
         for (char *p = t; *p; p++) *p = (char)tolower((unsigned char)*p);
-        if (safe_id(t) && strchr(t, '.')) cJSON_AddItemToArray(ids, cJSON_CreateString(t));
+        if (strchr(t, '.')) base_add(h, t, "", "", "");
     }
-    subscribe(h, ids);
-    cJSON_Delete(ids);
+    resubscribe(h);
 }
 
-static void request_label_list(house_t *h)
+/* The panel's ids with area and floor: [[id, area_id, area, floor], ...] */
+static void request_meta(house_t *h)
 {
-    if (h->tpl_id) {
-        char u[96];
-        snprintf(u, sizeof(u), "{\"id\":%d,\"type\":\"unsubscribe_events\",\"subscription\":%d}", h->next_id++,
-                 h->tpl_id);
-        ws_send(h, u);
+    unsubscribe(h, &h->tpl_id);
+    size_t cap = HA_ENT_LEN * 2 + 640;
+    char *ids = psram_malloc(HA_ENT_LEN * 2);
+    char *tpl = psram_malloc(cap);
+    if (!ids || !tpl) {
+        free(ids);
+        free(tpl);
+        return;
     }
-    h->tpl_id = h->next_id++;
-    char m[160];
-    snprintf(m, sizeof(m),
-             "{\"id\":%d,\"type\":\"render_template\",\"template\":\"{{ label_entities('dial') | tojson }}\"}",
-             h->tpl_id);
-    ws_send(h, m);
+    if (!h->ents_cfg[0]) {
+        snprintf(ids, HA_ENT_LEN * 2, "label_entities('dial')");
+    } else {
+        char buf[HA_ENT_LEN];
+        size_t l = 0;
+        snprintf(buf, sizeof(buf), "%s", h->ents_cfg);
+        l += snprintf(ids + l, HA_ENT_LEN * 2 - l, "[");
+        for (char *t = strtok(buf, ", \n\r\t;"); t && l < HA_ENT_LEN * 2 - 80; t = strtok(NULL, ", \n\r\t;")) {
+            for (char *p = t; *p; p++) *p = (char)tolower((unsigned char)*p);
+            if (safe_id(t) && strchr(t, '.')) l += snprintf(ids + l, HA_ENT_LEN * 2 - l, "%s'%s'", l > 1 ? "," : "", t);
+        }
+        snprintf(ids + l, HA_ENT_LEN * 2 - l, "]");
+    }
+    snprintf(tpl, cap,
+             "{%%- set o = namespace(m={}, r=[]) -%%}"
+             "{%%- for f in floors() -%%}{%%- for a in floor_areas(f) -%%}"
+             "{%%- set o.m = dict(o.m, **{a: floor_name(f)}) -%%}{%%- endfor -%%}{%%- endfor -%%}"
+             "{%%- for e in %s -%%}{%%- set a = area_id(e) or '' -%%}"
+             "{%%- set o.r = o.r + [[e, a, area_name(e) or '', o.m.get(a, '')]] -%%}{%%- endfor -%%}"
+             "{{ o.r | tojson }}",
+             ids);
+    h->tpl_id = send_template(h, tpl);
+    free(ids);
+    free(tpl);
+}
+
+/* Lights per area, live: [[area_id, name, floor, n, on], ...] in floor order, then areas without one. */
+static void request_rooms(house_t *h)
+{
+    unsubscribe(h, &h->rooms_id);
+    h->rooms_id = send_template(
+        h, "{%- set ns = namespace(ar=[], fa=[], r=[]) -%}"
+           "{%- for f in floors() -%}{%- for a in floor_areas(f) -%}"
+           "{%- set ns.ar = ns.ar + [[a, floor_name(f)]] -%}{%- set ns.fa = ns.fa + [a] -%}{%- endfor -%}{%- endfor -%}"
+           "{%- for a in areas() -%}{%- if a not in ns.fa -%}{%- set ns.ar = ns.ar + [[a, '']] -%}{%- endif -%}{%- endfor -%}"
+           "{%- for p in ns.ar -%}"
+           "{%- set l = states.light | selectattr('entity_id','in',area_entities(p[0]))"
+           " | rejectattr('attributes.entity_id','defined') | list -%}"
+           "{%- if l -%}{%- set ns.r = ns.r + [[p[0], area_name(p[0]), p[1], l|count,"
+           " l|selectattr('state','eq','on')|list|count]] -%}{%- endif -%}"
+           "{%- endfor -%}{{ ns.r | tojson }}");
+}
+
+static const char *str_at(const cJSON *arr, int i)
+{
+    const cJSON *v = cJSON_GetArrayItem(arr, i);
+    return cJSON_IsString(v) ? v->valuestring : "";
+}
+
+static void on_rooms_result(house_t *h, const cJSON *res)
+{
+    cJSON *parsed = NULL;
+    if (cJSON_IsString(res)) res = parsed = cJSON_Parse(res->valuestring);
+    if (cJSON_IsArray(res)) {
+        lock(h);
+        h->n_rooms = 0;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, res)
+        {
+            if (h->n_rooms >= HA_MAX_ROOMS || !cJSON_IsArray(it)) continue;
+            const char *id = str_at(it, 0);
+            if (!safe_id(id) || strlen(id) >= sizeof(h->rooms[0].area_id)) continue;
+            ha_room_t *r = &h->rooms[h->n_rooms++];
+            snprintf(r->area_id, sizeof(r->area_id), "%s", id);
+            snprintf(r->name, sizeof(r->name), "%s", str_at(it, 1));
+            snprintf(r->floor, sizeof(r->floor), "%s", str_at(it, 2));
+            const cJSON *n = cJSON_GetArrayItem(it, 3), *on = cJSON_GetArrayItem(it, 4);
+            r->n = cJSON_IsNumber(n) ? (uint8_t)n->valueint : 0;
+            r->on = cJSON_IsNumber(on) ? (uint8_t)on->valueint : 0;
+        }
+        h->ev_us = h->rx_us;
+        h->gen++;
+        unlock(h);
+    }
+    cJSON_Delete(parsed);
 }
 
 static void on_template_result(house_t *h, const cJSON *res)
@@ -473,23 +704,35 @@ static void on_template_result(house_t *h, const cJSON *res)
         return;
     }
     /* Stable order: sorted ids, so the screen does not reshuffle. */
-    int n = cJSON_GetArraySize(res);
-    if (n > HA_MAX_ENT) n = HA_MAX_ENT;
-    const char *v[HA_MAX_ENT];
+    base_t *v = psram_malloc(sizeof(base_t) * HA_MAX_BASE);
+    if (!v) {
+        cJSON_Delete(parsed);
+        return;
+    }
+    memset(v, 0, sizeof(base_t) * HA_MAX_BASE); /* compared with memcmp below */
     int k = 0;
-    for (int i = 0; i < n; i++) {
-        const cJSON *it = cJSON_GetArrayItem(res, i);
-        if (cJSON_IsString(it) && safe_id(it->valuestring)) v[k++] = it->valuestring;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, res)
+    {
+        if (k >= HA_MAX_BASE) break;
+        const char *id = cJSON_IsString(it) ? it->valuestring : str_at(it, 0);
+        if (!safe_id(id) || strlen(id) >= sizeof(v[0].id)) continue;
+        snprintf(v[k].id, sizeof(v[k].id), "%s", id);
+        snprintf(v[k].area_id, sizeof(v[k].area_id), "%s", cJSON_IsArray(it) ? str_at(it, 1) : "");
+        snprintf(v[k].area, sizeof(v[k].area), "%s", cJSON_IsArray(it) ? str_at(it, 2) : "");
+        snprintf(v[k].floor, sizeof(v[k].floor), "%s", cJSON_IsArray(it) ? str_at(it, 3) : "");
+        k++;
     }
-    qsort(v, k, sizeof(v[0]), cmp_str);
+    qsort(v, k, sizeof(v[0]), cmp_base);
     bool same = k == h->n_base;
-    for (int i = 0; same && i < k; i++) same = !strcmp(v[i], h->base[i]);
+    for (int i = 0; same && i < k; i++) same = !memcmp(&v[i], &h->base[i], sizeof(v[i]));
     if (!same || !h->sub_id) {
-        cJSON *ids = cJSON_CreateArray();
-        for (int i = 0; i < k; i++) cJSON_AddItemToArray(ids, cJSON_CreateString(v[i]));
-        subscribe(h, ids);
-        cJSON_Delete(ids);
+        memcpy(h->base, v, sizeof(v[0]) * k);
+        h->n_base = k;
+        h->have_base = true;
+        resubscribe(h);
     }
+    free(v);
     cJSON_Delete(parsed);
 }
 
@@ -516,22 +759,32 @@ static void on_message(house_t *h, const char *data, size_t len)
                  cJSON_IsString(v) ? v->valuestring : "");
         set_conn(h, HA_ONLINE, msg);
         ESP_LOGI(TAG, "%s: %s", s_names[h->house], msg);
-        if (h->ents_cfg[0]) subscribe_cfg(h);
-        else request_label_list(h);
+        h->meta_failed = false;
+        request_meta(h);
+        request_rooms(h);
+        if (h->watch_on) watch_request(h);
     } else if (!strcmp(t, "auth_invalid")) {
         set_conn(h, HA_AUTH_FAILED, "token recusado: troque em dialos.local");
         ESP_LOGW(TAG, "%s: token refused", s_names[h->house]);
     } else if (!strcmp(t, "event")) {
         const cJSON *ev = cJSON_GetObjectItem(m, "event");
-        if (id && id == h->sub_id) on_entities_event(h, ev);
+        if (id && (id == h->sub_id || id == h->watch_sub_id)) on_entities_event(h, ev);
         else if (id && id == h->tpl_id) on_template_result(h, cJSON_GetObjectItem(ev, "result"));
+        else if (id && id == h->rooms_id) on_rooms_result(h, cJSON_GetObjectItem(ev, "result"));
+        else if (id && id == h->watch_tpl_id) on_watch_result(h, cJSON_GetObjectItem(ev, "result"));
     } else if (!strcmp(t, "result")) {
         if (!cJSON_IsTrue(cJSON_GetObjectItem(m, "success"))) {
             const cJSON *err = cJSON_GetObjectItem(cJSON_GetObjectItem(m, "error"), "message");
             const char *em = cJSON_IsString(err) ? err->valuestring : "erro";
             ESP_LOGW(TAG, "%s: request %d failed: %s", s_names[h->house], id, em);
             if (id == h->tpl_id) {
-                set_conn(h, HA_ONLINE, "rótulos exigem HA 2024.4+: liste as entidades em dialos.local");
+                h->tpl_id = 0;
+                h->meta_failed = true;
+                if (h->ents_cfg[0]) subscribe_cfg(h); /* no areas, but the list still works */
+                else set_conn(h, HA_ONLINE, "rótulos exigem HA 2024.4+: liste as entidades em dialos.local");
+            } else if (id == h->rooms_id || id == h->watch_tpl_id) {
+                if (id == h->rooms_id) h->rooms_id = 0; /* no rooms: the lights come from the panel only */
+                else h->watch_tpl_id = 0, h->watch_ready = true;
             } else {
                 lock(h);
                 snprintf(h->err, sizeof(h->err), "%s", em);
@@ -552,8 +805,9 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     case WEBSOCKET_EVENT_CONNECTED:
         xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
         h->next_id = 1;
-        h->sub_id = h->tpl_id = 0;
+        h->sub_id = h->tpl_id = h->rooms_id = h->watch_tpl_id = h->watch_sub_id = 0;
         h->have_base = false;
+        h->watch_ready = false;
         xSemaphoreGiveRecursive(h->proto);
         set_conn(h, HA_CONNECTING, "autenticando…");
         break;
@@ -631,11 +885,11 @@ static void send_call(house_t *h, const cmd_t *c)
         unlock(h);
         return;
     }
-    char m[320];
+    char m[400];
     snprintf(m, sizeof(m),
              "{\"id\":%d,\"type\":\"call_service\",\"domain\":\"%s\",\"service\":\"%s\","
-             "\"target\":{\"entity_id\":\"%s\"}%s%s}",
-             h->next_id++, c->domain, c->service, c->entity, c->data[0] ? ",\"service_data\":" : "", c->data);
+             "\"target\":%s%s%s}",
+             h->next_id++, c->domain, c->service, c->target, c->data[0] ? ",\"service_data\":" : "", c->data);
     if (ws_send(h, m) < 0) {
         lock(h);
         snprintf(h->err, sizeof(h->err), "falha ao enviar");
@@ -711,7 +965,18 @@ static void engine_task(void *arg)
             if (c.kind == CMD_RECONFIG) break;
             xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
             if (c.kind == CMD_REFRESH) {
-                if (h->conn == HA_ONLINE && !h->ents_cfg[0]) request_label_list(h);
+                if (h->conn == HA_ONLINE && !h->meta_failed) request_meta(h);
+            } else if (c.kind == CMD_WATCH) {
+                snprintf(h->watch_areas, sizeof(h->watch_areas), "%s", c.target);
+                h->watch_on = true;
+                if (h->conn == HA_ONLINE) watch_request(h);
+            } else if (c.kind == CMD_UNWATCH) {
+                h->watch_on = false;
+                h->watch_ready = false;
+                unsubscribe(h, &h->watch_tpl_id);
+                unsubscribe(h, &h->watch_sub_id);
+                watch_drop(h);
+                h->n_watch = 0;
             } else if (c.kind == CMD_RESUB) {
                 if (h->conn == HA_ONLINE && h->have_base) resubscribe(h);
             } else {
@@ -785,10 +1050,26 @@ esp_err_t ha_call(int house, const char *domain, const char *service, const char
 {
     if (house < 0 || house >= HA_HOUSES || !s_h[house].q) return ESP_ERR_INVALID_STATE;
     if (!safe_id(domain) || !safe_id(service) || !safe_id(entity_id)) return ESP_ERR_INVALID_ARG;
+    return ha_call_target(house, domain, service, "entity_id", &entity_id, 1, data_json);
+}
+
+esp_err_t ha_call_target(int house, const char *domain, const char *service, const char *key,
+                         const char *const *ids, int n, const char *data_json)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].q) return ESP_ERR_INVALID_STATE;
+    if (!safe_id(domain) || !safe_id(service) || !safe_id(key) || n < 1) return ESP_ERR_INVALID_ARG;
     cmd_t c = {.kind = CMD_CALL};
     snprintf(c.domain, sizeof(c.domain), "%s", domain);
     snprintf(c.service, sizeof(c.service), "%s", service);
-    snprintf(c.entity, sizeof(c.entity), "%s", entity_id);
+    size_t l = (size_t)snprintf(c.target, sizeof(c.target), "{\"%s\":%s", key, n > 1 ? "[" : "");
+    for (int i = 0; i < n; i++) {
+        if (!safe_id(ids[i])) return ESP_ERR_INVALID_ARG;
+        size_t need = strlen(ids[i]) + 6;
+        if (l + need >= sizeof(c.target)) return ESP_ERR_INVALID_SIZE;
+        l += (size_t)snprintf(c.target + l, sizeof(c.target) - l, "%s\"%s\"", i ? "," : "", ids[i]);
+    }
+    if (l + 3 >= sizeof(c.target)) return ESP_ERR_INVALID_SIZE;
+    snprintf(c.target + l, sizeof(c.target) - l, "%s}", n > 1 ? "]" : "");
     if (data_json && *data_json) {
         if (strlen(data_json) >= sizeof(c.data) || data_json[0] != '{') return ESP_ERR_INVALID_ARG;
         snprintf(c.data, sizeof(c.data), "%s", data_json);
@@ -847,4 +1128,41 @@ int ha_entity_get(int house, const char *id, ha_entity_t *out)
 int64_t ha_event_us(int house)
 {
     return house >= 0 && house < HA_HOUSES ? s_h[house].ev_us : 0;
+}
+
+int ha_rooms(int house, ha_room_t *out, int max)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx) return 0;
+    house_t *h = &s_h[house];
+    lock(h);
+    int n = h->n_rooms < max ? h->n_rooms : max;
+    memcpy(out, h->rooms, n * sizeof(*out));
+    unlock(h);
+    return n;
+}
+
+void ha_watch_lights(int house, const char *const *area_ids, int n)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].q) return;
+    cmd_t c = {.kind = CMD_WATCH};
+    size_t l = 0;
+    for (int i = 0; i < n; i++) {
+        if (!safe_id(area_ids[i]) || l + strlen(area_ids[i]) + 2 >= sizeof(c.target)) continue;
+        l += (size_t)snprintf(c.target + l, sizeof(c.target) - l, "%s%s", l ? "," : "", area_ids[i]);
+    }
+    if (n > 0 && !l) return; /* no usable area: do not fall back to "every light that is on" */
+    s_h[house].watch_ready = false;
+    xQueueSend(s_h[house].q, &c, pdMS_TO_TICKS(50));
+}
+
+void ha_unwatch(int house)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].q) return;
+    cmd_t c = {.kind = CMD_UNWATCH};
+    xQueueSend(s_h[house].q, &c, pdMS_TO_TICKS(50));
+}
+
+bool ha_watch_ready(int house)
+{
+    return house >= 0 && house < HA_HOUSES && s_h[house].watch_ready;
 }

@@ -21,8 +21,22 @@
 #include "esp_err.h"
 
 #define HA_HOUSES 2
-#define HA_MAX_ENT 40   /* panel + package entities, per house */
+#define HA_MAX_BASE 64  /* the panel: labelled "dial" or listed in the web UI */
 #define HA_MAX_EXTRA 24 /* entities used by app packages, per house */
+#define HA_MAX_WATCH 48 /* lights of one room, subscribed only while it is open */
+#define HA_MAX_ENT (HA_MAX_BASE + HA_MAX_EXTRA + HA_MAX_WATCH)
+#define HA_MAX_ROOMS 32
+
+/* climate hvac_modes, as a bit set */
+enum {
+    HA_MODE_OFF = 1 << 0,
+    HA_MODE_HEAT = 1 << 1,
+    HA_MODE_COOL = 1 << 2,
+    HA_MODE_HEAT_COOL = 1 << 3,
+    HA_MODE_AUTO = 1 << 4,
+    HA_MODE_DRY = 1 << 5,
+    HA_MODE_FAN = 1 << 6,
+};
 
 typedef enum {
     HA_UNCONFIGURED,
@@ -44,7 +58,21 @@ typedef struct {
     bool needs_code;   /* code_format set: HA wants a code with the call */
     uint32_t features; /* supported_features */
     bool in_panel;     /* listed in the Casa app (config or label); false: only a package uses it */
+    bool group;        /* a light (or other) group: has the entity_id attribute */
+    int8_t watch_idx;  /* position in the watched list (ha_watch_lights), -1 = not watched */
+    uint8_t modes;     /* climate: HA_MODE_* bits */
+    char area_id[32];  /* "" when it has no area */
+    char area[32];     /* area name */
+    char floor[24];    /* floor name of the area, "" when none */
 } ha_entity_t;
+
+/* Lights per area (individual lights, groups left out), kept live by a template. */
+typedef struct {
+    char area_id[32];
+    char name[32];
+    char floor[24]; /* "" = area without a floor */
+    uint8_t n, on;
+} ha_room_t;
 
 void ha_start(void);
 
@@ -66,6 +94,17 @@ uint32_t ha_generation(int house);
 /* Service call on one entity; data_json is "" or a JSON object body. */
 esp_err_t ha_call(int house, const char *domain, const char *service, const char *entity_id,
                   const char *data_json);
+/* Same, with any target: key "entity_id" or "area_id", ids[0..n-1] ("all" allowed for entity_id). */
+esp_err_t ha_call_target(int house, const char *domain, const char *service, const char *key,
+                         const char *const *ids, int n, const char *data_json);
+/* Rooms with lights, in the order of the HA floors and areas; returns the count. */
+int ha_rooms(int house, ha_room_t *out, int max);
+/* Subscribe the individual lights of these areas (n == 0: every light that is on now),
+ * replacing the previous watch; ha_unwatch() drops them. Watched entities carry
+ * watch_idx >= 0. ha_watch_ready() is true once the list arrived. */
+void ha_watch_lights(int house, const char *const *area_ids, int n);
+void ha_unwatch(int house);
+bool ha_watch_ready(int house);
 /* Re-read the "dial" label list (no-op when a list is saved). */
 void ha_refresh(int house);
 /* Last error answered by HA for a call ("" if none); cleared when read. */
