@@ -837,9 +837,9 @@ static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
         char b[16];
         if (e->has_n1) {
             dec1(e->n1, b, sizeof(b));
-            snprintf(c->big, sizeof(c->big), "%s°", b);
+            snprintf(c->big, sizeof(c->big), "%.8s°", b);
         } else {
-            snprintf(c->bigt, sizeof(c->bigt), "%s", nm);
+            snprintf(c->bigt, sizeof(c->bigt), "%.31s", nm);
         }
         climate_line(e, c->sub, sizeof(c->sub));
         c->color = 0xF2F5FA;
