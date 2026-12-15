@@ -42,5 +42,15 @@ int link_ble_scan(uint16_t ms);
 /* DialCore low power (screen off, nothing using its radio): it sleeps between
    heartbeats. Returns 0 ok, <0 error (an old DialCore answers -38). */
 int link_set_low_power(bool low);
+
+/* Desk companion: the Dial as a BLE HID device on DialCore (dialink_msgs.h).
+   State changes also come as bus events BUS_LINK/BUS_LINK_HID. */
+#include "dialink_msgs.h"
+int link_hid_enable(bool on); /* waits for DialCore: not from the UI task */
+int link_hid_forget(void);
+dl_hid_state_t link_hid_state(void);
+void link_hid_mouse(int8_t wheel, int8_t pan);
+void link_hid_key(uint8_t mods, uint8_t key, bool hold_mods);
+void link_hid_consumer(uint16_t usage);
 bool link_low_power(void);
 uint32_t link_peer_gen(void); /* bumped on every DialCore HELLO (it rebooted: radio state lost) */

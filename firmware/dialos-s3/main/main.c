@@ -19,6 +19,7 @@
 #include "apps.h"
 #include "bus.h"
 #include "energy.h"
+#include "comp.h"
 #include "metrics.h"
 #include "power.h"
 #include "ui.h"
@@ -52,6 +53,7 @@ void app_main(void)
     energy_start(); /* screen dark: slower CPU, Wi-Fi and touch, panel and DialCore asleep */
 
     link_start();
+    comp_start(); /* desk companion: BLE HID on DialCore when turned on */
     net_start();
     dcota_autosync_start(); /* DialCore follows the DialOS version by itself */
     ha_start();             /* Home Assistant: both houses, connect once Wi-Fi is up */

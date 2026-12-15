@@ -40,6 +40,9 @@ LV_FONT_DECLARE(dial_icons_64);
 #define DIAL_ICON_THERMO "\xEF\x8B\x89"    /* F2C9 */
 #define DIAL_ICON_OK "\xEF\x80\x8C"        /* F00C */
 #define DIAL_ICON_WARN "\xEF\x81\xB1"      /* F071 */
+#define DIAL_ICON_KEYBOARD "\xEF\x84\x9C" /* F11C */
+#define DIAL_ICON_BULB "\xEF\x83\xAB"     /* F0EB */
+#define DIAL_ICON_TIMER "\xEF\x8B\xB2"    /* F2F2 stopwatch */
 
 /* Small glyphs in dial_font_20 (besides the LV_SYMBOL_* set). */
 #define DIAL_SYM_BULB "\xEF\x83\xAB"   /* F0EB lightbulb */

@@ -11,6 +11,7 @@
  * so the S3 asks for it in short bursts, outside the 30 s measurement.
  */
 #include "ble.h"
+#include "hid.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,7 @@ static uint16_t s_ms;
 static void on_sync(void)
 {
     s_synced = true;
+    hid_on_sync();
 }
 
 static void on_reset(int reason)
@@ -128,6 +130,7 @@ static int up(void)
     if (nimble_port_init() != ESP_OK) return -5;
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;
+    hid_gatt_register(); /* GATT table before the host starts */
     nimble_port_freertos_init(host_task);
     s_up = true;
     return 0;
@@ -137,7 +140,7 @@ static int up(void)
    The next scan starts it again (up()). */
 void ble_down(void)
 {
-    if (!s_up || s_busy) return;
+    if (!s_up || s_busy || hid_enabled()) return;
     nimble_port_stop();
     nimble_port_deinit();
     s_up = false;
@@ -191,6 +194,7 @@ static void ctl_task(void *arg)
 bool ble_on_frame(dl_node_t *node, const dl_frame_t *f)
 {
     if (DL_SVC(f->hdr.type) != DL_SVC_BLE) return false;
+    if (hid_on_frame(node, f, up)) return true;
     if (f->hdr.type != DL_BLE_SCAN) {
         dl_node_result(node, f, -38, "unsupported");
         return true;
@@ -205,6 +209,7 @@ bool ble_on_frame(dl_node_t *node, const dl_frame_t *f)
 void ble_init(dl_node_t *node)
 {
     s_node = node;
+    hid_init(node);
     s_q = xQueueCreate(2, sizeof(uint16_t));
     xTaskCreate(ctl_task, "ble_ctl", 4096, NULL, 6, NULL);
 }

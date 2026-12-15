@@ -89,6 +89,13 @@ enum {
 enum {
     DL_BLE_SCAN = DL_TYPE(DL_SVC_BLE, 0x01),    /* dl_ble_scan_t -> result; DL_BLE_SUMMARY when done */
     DL_BLE_SUMMARY = DL_TYPE(DL_SVC_BLE, 0x02), /* event, dl_ble_sum_t                              */
+    /* Desk companion: the Dial as a BLE mouse wheel / keyboard / media keys (HID over GATT). */
+    DL_BLE_HID_ENABLE = DL_TYPE(DL_SVC_BLE, 0x03),   /* u8 on -> result                          */
+    DL_BLE_HID_STATE = DL_TYPE(DL_SVC_BLE, 0x04),    /* event, dl_hid_state_t (on every change)  */
+    DL_BLE_HID_MOUSE = DL_TYPE(DL_SVC_BLE, 0x05),    /* dl_hid_mouse_t (no answer)               */
+    DL_BLE_HID_KEY = DL_TYPE(DL_SVC_BLE, 0x06),      /* dl_hid_key_t (no answer)                 */
+    DL_BLE_HID_CONSUMER = DL_TYPE(DL_SVC_BLE, 0x07), /* u16 usage, pressed and released          */
+    DL_BLE_HID_FORGET = DL_TYPE(DL_SVC_BLE, 0x08),   /* forget every paired device -> result     */
 };
 
 /* ------------------------------------------------------------- OTA (peer update) */
@@ -282,6 +289,24 @@ typedef struct __attribute__((packed)) {
     int8_t median;    /* median of the per-device best, dBm */
     int16_t err;      /* 0, or why it did not scan */
 } dl_ble_sum_t;
+
+enum { DL_HID_OFF, DL_HID_WAITING, DL_HID_CONNECTED, DL_HID_READY };
+typedef struct __attribute__((packed)) {
+    uint8_t state; /* DL_HID_*: waiting = advertising; ready = paired, encrypted */
+    uint8_t bonds; /* paired devices remembered */
+} dl_hid_state_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t buttons;                /* bit0 left, bit1 right, bit2 middle */
+    int8_t x, y, wheel, pan;
+} dl_hid_mouse_t;
+
+#define DL_HID_KEY_HOLD_MODS 0x01   /* keep the modifiers down after the key (⌘ held across ⌘Tab) */
+typedef struct __attribute__((packed)) {
+    uint8_t mods;  /* HID modifier bits: 0x01 ctrl, 0x02 shift, 0x04 alt, 0x08 gui (⌘) */
+    uint8_t key;   /* HID usage (0x2B tab, 0x4F right, 0x50 left, 0x1D z); 0 = only mods */
+    uint8_t flags; /* DL_HID_KEY_*; mods 0 + key 0 releases everything */
+} dl_hid_key_t;
 
 #ifdef __cplusplus
 }

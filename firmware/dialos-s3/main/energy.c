@@ -1,6 +1,7 @@
 /* Energy saving with the screen dark (energy.h). */
 #include "energy.h"
 
+#include "comp.h"
 #include "dcota.h"
 #include "dial_bsp.h"
 #include "dial_ui.h"
@@ -90,9 +91,10 @@ static void task(void *arg)
         /* DialCore: outside the UI, this waits for its answer. An old DialCore
            (no DL_SYS_POWER) answers an error: try again only after a while. */
         uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-        if (link_alive() && want != link_low_power() && (!core_fail || now - core_retry > 600000 || !want)) {
-            int r = link_set_low_power(want);
-            if (r && want) {
+        bool core_low = want && !comp_enabled(); /* BLE HID keeps DialCore up */
+        if (link_alive() && core_low != link_low_power() && (!core_fail || now - core_retry > 600000 || !core_low)) {
+            int r = link_set_low_power(core_low);
+            if (r && core_low) {
                 core_fail++;
                 core_retry = now;
                 ESP_LOGW(TAG, "DialCore low power refused (%d)", r);

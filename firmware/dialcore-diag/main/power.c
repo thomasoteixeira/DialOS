@@ -2,6 +2,7 @@
 #include "power.h"
 
 #include "ble.h"
+#include "hid.h"
 #include "dialink_msgs.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -84,7 +85,7 @@ bool power_on_frame(dl_node_t *node, const dl_frame_t *f)
         set_low(false); /* fast: no BLE to stop on the way up */
     if (f->hdr.type != DL_SYS_POWER) return false;
     bool low = f->len && f->payload[0] == 1;
-    if (low && (espnow_active() || ble_busy() || dc_ota_active())) {
+    if (low && (espnow_active() || ble_busy() || dc_ota_active() || hid_enabled())) {
         dl_node_result(node, f, -16, "busy");
         return true;
     }
@@ -102,7 +103,7 @@ static void task(void *arg)
     for (;;) {
         if (xQueueReceive(s_q, &low, portMAX_DELAY) != pdTRUE) continue;
         vTaskDelay(pdMS_TO_TICKS(200));
-        if (!espnow_active() && !ble_busy() && !dc_ota_active()) set_low(true);
+        if (!espnow_active() && !ble_busy() && !dc_ota_active() && !hid_enabled()) set_low(true);
     }
 }
 

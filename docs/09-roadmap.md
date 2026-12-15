@@ -236,6 +236,13 @@ consumo com a bateria instalada.
      Trabalho, o Dial vira Pomodoro; quando um build ou uma sessão do Claude Code termina, o Dial vibra.
   5. **USB (modo alternativo):** o S3 como teclado/mouse USB (TinyUSB) ligado no USB-C do iPad, que
      também alimenta o Dial. Conflita com o C6 no USB (H9): é um modo em Ajustes, um ou outro.
+  **v0.16.0 (item 1, falta testar com o iPad):** app **Mesa** no launcher. O DialCore anuncia "Dial"
+  como mouse + teclado + teclas de mídia (HID sobre GATT, pareamento "just works" com vínculo guardado,
+  o iPad reconecta sozinho). Modos, trocados tocando no nome: Rolar (knob = roda), Volume (toque =
+  play/pausa), Faixas, Slides (← →), Apps (⌘Tab com o ⌘ segurado; solta ao tocar ou depois de 0,9 s) e
+  Desfazer (⌘Z / ⇧⌘Z). Knob dentado (vibra a cada passo) ou liso; esquecer pareamentos. O Bluetooth fica
+  ligado até ser desligado no app (sobrevive a reinícios do DialCore). Com ele ligado, o DialCore não
+  entra em baixo consumo (o controlador BLE não deixa).
 - Restrição: uma conexão BLE de cada vez como periférico HID, e o BLE convive com o ESP-NOW do ZProbe
   no mesmo rádio do DialCore; durante uma medição do ZProbe o modo companion pausa.
 

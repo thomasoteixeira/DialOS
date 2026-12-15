@@ -135,6 +135,12 @@ imagem anterior.
 | 0x0503 | AUDIO_CUE | `u16 id` (som armazenado no DialCore) |
 | 0x0701 | BLE_SCAN | `dl_ble_scan_t` (`u16 ms`) → RESULT na hora; scan passivo (só escuta) |
 | 0x0702 | BLE_SUMMARY | evento `dl_ble_sum_t` (14 B): aparelhos, perto (≥ -70 dBm), anúncios, melhor e mediana do RSSI |
+| 0x0703 | BLE_HID_ENABLE | `u8 on` → RESULT (desk companion: anuncia "Dial" como HID) |
+| 0x0704 | BLE_HID_STATE | evento `dl_hid_state_t`: desligado / esperando / conectado / pronto, nº de pareados |
+| 0x0705 | BLE_HID_MOUSE | `dl_hid_mouse_t` (botões, x, y, roda, pan), sem resposta |
+| 0x0706 | BLE_HID_KEY | `dl_hid_key_t` (modificadores, tecla, segurar modificadores), sem resposta |
+| 0x0707 | BLE_HID_CONSUMER | `u16` uso de mídia (volume, play, faixa), aperta e solta |
+| 0x0708 | BLE_HID_FORGET | → RESULT: apaga os pareamentos |
 | 0x1001 | ZB_SET_CHANNEL | `u8` 11..26 |
 | 0x1002 | ZB_ED_SCAN | `dl_zb_ed_req_t` → `dl_zb_ed_result_t[]` |
 | 0x1003/4 | ZB_SNIFF_START/STOP | `u8 canal` |

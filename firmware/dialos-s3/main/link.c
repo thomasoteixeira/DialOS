@@ -23,6 +23,7 @@ static volatile uint32_t s_knob2;
 static volatile int32_t s_knob2_pos;
 static char s_peer[40];
 static char s_peer_ver[16];
+static dl_hid_state_t s_hid; /* desk companion, last state DialCore reported */
 static const link_espnow_cb_t *volatile s_enow_cb;
 static volatile uint32_t s_peer_gen;
 
@@ -90,6 +91,11 @@ static void on_frame(dl_node_t *n, const dl_frame_t *f, void *ctx)
     }
     if (cb && f->hdr.type == DL_WIFI_MON_SUMMARY && f->len >= sizeof(dl_wifi_mon_t)) {
         if (cb->mon) cb->mon(f->payload);
+        return;
+    }
+    if (f->hdr.type == DL_BLE_HID_STATE && f->len >= sizeof(dl_hid_state_t)) {
+        memcpy(&s_hid, f->payload, sizeof(s_hid));
+        bus_post(BUS_LINK, BUS_LINK_HID, &s_hid, sizeof(s_hid));
         return;
     }
     if (f->hdr.type == DL_BLE_SUMMARY && f->len >= sizeof(dl_ble_sum_t)) {
@@ -230,6 +236,42 @@ int link_set_low_power(bool low)
 bool link_low_power(void)
 {
     return s_core_low;
+}
+
+/* ------------------------------------------------------------ desk companion (BLE HID) */
+
+int link_hid_enable(bool on)
+{
+    uint8_t v = on;
+    return link_request(DL_BLE_HID_ENABLE, &v, 1, 4000, NULL, 0);
+}
+
+int link_hid_forget(void)
+{
+    return link_request(DL_BLE_HID_FORGET, NULL, 0, 4000, NULL, 0);
+}
+
+dl_hid_state_t link_hid_state(void)
+{
+    return s_hid;
+}
+
+/* Input: queued, never waits (the UI task calls these). */
+void link_hid_mouse(int8_t wheel, int8_t pan)
+{
+    dl_hid_mouse_t m = {.wheel = wheel, .pan = pan};
+    if (s_node) dl_node_send(s_node, DL_BLE_HID_MOUSE, 0, DL_PRIO_HIGH, &m, sizeof(m), true, NULL);
+}
+
+void link_hid_key(uint8_t mods, uint8_t key, bool hold_mods)
+{
+    dl_hid_key_t k = {.mods = mods, .key = key, .flags = hold_mods ? DL_HID_KEY_HOLD_MODS : 0};
+    if (s_node) dl_node_send(s_node, DL_BLE_HID_KEY, 0, DL_PRIO_HIGH, &k, sizeof(k), true, NULL);
+}
+
+void link_hid_consumer(uint16_t usage)
+{
+    if (s_node) dl_node_send(s_node, DL_BLE_HID_CONSUMER, 0, DL_PRIO_HIGH, &usage, 2, true, NULL);
 }
 
 int link_ble_scan(uint16_t ms)
