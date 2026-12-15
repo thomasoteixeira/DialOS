@@ -232,12 +232,7 @@ consumo com a bateria instalada.
      AMS dá título, artista e progresso da música e aceita comandos (play, volume, pular); o ANCS
      manda as notificações (mensagem, ligação, lembrete) para o Dial mostrar, com aceitar/recusar ou
      limpar no toque. Filtro por app para não virar ruído.
-  3. **Painel de mesa (Wi-Fi, o que já existe):** relógio, próximo evento da agenda, clima, bateria do
-     iPad/iPhone e Foco atual (pelo app do HA no iPad), luz de "ocupado/em reunião".
-  4. **Ponte com o Atalhos:** uma API pequena em dialos.local (mostrar texto, iniciar timer, tocar
-     háptico, perguntar sim/não no knob) para Atalhos do iPad/iPhone chamarem. Ex.: ao entrar no Foco
-     Trabalho, o Dial vira Pomodoro; quando um build ou uma sessão do Claude Code termina, o Dial vibra.
-  5. **USB (modo alternativo):** o S3 como teclado/mouse USB (TinyUSB) ligado no USB-C do iPad, que
+  3. **USB (modo alternativo):** o S3 como teclado/mouse USB (TinyUSB) ligado no USB-C do iPad, que
      também alimenta o Dial. Conflita com o C6 no USB (H9): é um modo em Ajustes, um ou outro.
   **v0.16.0 (item 1, falta testar com o iPad):** app **Mesa** no launcher. O DialCore anuncia "Dial"
   como mouse + teclado + teclas de mídia (HID sobre GATT, pareamento "just works" com vínculo guardado,
