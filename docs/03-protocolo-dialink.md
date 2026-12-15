@@ -141,6 +141,9 @@ imagem anterior.
 | 0x0706 | BLE_HID_KEY | `dl_hid_key_t` (modificadores, tecla, segurar modificadores), sem resposta |
 | 0x0707 | BLE_HID_CONSUMER | `u16` uso de mídia (volume, play, faixa), aperta e solta |
 | 0x0708 | BLE_HID_FORGET | → RESULT: apaga os pareamentos |
+| 0x0709 | BLE_MEDIA | evento `dl_media_t`: tocando agora no iPad/iPhone (AMS): estado, volume, tempo, app, artista e título |
+| 0x070A | BLE_NOTIF | evento `dl_notif_t`: notificação do iPad/iPhone (ANCS): nova, alterada ou removida, com categoria, app, título e texto |
+| 0x070B | BLE_NOTIF_ACT | `dl_notif_act_t` (uid, positiva): aceitar/abrir ou recusar/limpar, sem resposta |
 | 0x1001 | ZB_SET_CHANNEL | `u8` 11..26 |
 | 0x1002 | ZB_ED_SCAN | `dl_zb_ed_req_t` → `dl_zb_ed_result_t[]` |
 | 0x1003/4 | ZB_SNIFF_START/STOP | `u8 canal` |

@@ -31,7 +31,9 @@ typedef enum {
 
 /* ids per domain */
 enum { BUS_NET_UP = 1, BUS_NET_DOWN };                  /* no data */
-enum { BUS_LINK_UP = 1, BUS_LINK_DOWN, BUS_LINK_BLE, BUS_LINK_HID }; /* UP: char version[16]; BLE: dl_ble_sum_t; HID: dl_hid_state_t */
+enum { BUS_LINK_UP = 1, BUS_LINK_DOWN, BUS_LINK_BLE, BUS_LINK_HID, BUS_LINK_MEDIA, BUS_LINK_NOTIF };
+/* UP: char version[16]; BLE: dl_ble_sum_t; HID: dl_hid_state_t; MEDIA: none (notif_media());
+   NOTIF: bus_notif_t (the text: notif_list()) */
 enum { BUS_OTA_PHASE = 1 };                             /* bus_ota_t */
 enum { BUS_POWER_WARN = 1 };                            /* bus_text_t + haptic */
 enum { BUS_HA_CONN = 1 };                               /* bus_ha_t */
@@ -47,6 +49,11 @@ typedef struct {
 typedef struct {
     uint8_t house, conn; /* ha_conn_t */
 } bus_ha_t;
+
+typedef struct {
+    uint32_t uid;
+    uint8_t event, category, flags; /* DL_NOTIF_*, DL_NCAT_*, DL_NOTIF_F_* */
+} bus_notif_t;
 
 typedef struct {
     uint8_t haptic; /* DIAL_HAPTIC_*, 0 = none */

@@ -12,6 +12,7 @@
 #include "idle.h"
 #include "ui.h"
 #include "timer.h"
+#include "notif.h"
 #include "zp.h"
 
 static lv_obj_t *s_launcher;
@@ -66,6 +67,8 @@ void ui_toast(const char *text)
         lv_obj_set_style_radius(s_toast, 16, 0);
         lv_obj_set_style_pad_hor(s_toast, 14, 0);
         lv_obj_set_style_pad_ver(s_toast, 8, 0);
+        lv_obj_set_style_max_width(s_toast, 260, 0);
+        lv_obj_set_style_text_align(s_toast, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_align(s_toast, LV_ALIGN_BOTTOM_MID, 0, -40);
     }
     lv_label_set_text(s_toast, text);
@@ -322,10 +325,30 @@ static void on_power(uint8_t d, uint8_t id, const void *data, size_t len, void *
     if (t->haptic) dial_haptic_play(t->haptic);
 }
 
+/* A new notification from the iPad/iPhone (ANCS): a toast; a call also wakes the screen. */
+static void on_notif(uint8_t d, uint8_t id, const void *data, size_t len, void *arg)
+{
+    const bus_notif_t *e = data;
+    if (len < sizeof(*e) || e->event != DL_NOTIF_ADDED) return;
+    if (e->flags & (DL_NOTIF_F_PREEXISTING | DL_NOTIF_F_SILENT)) return;
+    static dl_notif_t n[NOTIF_MAX];
+    int k = notif_list(n, NOTIF_MAX);
+    for (int i = 0; i < k; i++) {
+        if (n[i].uid != e->uid) continue;
+        char t[96];
+        snprintf(t, sizeof(t), "%s · %s", notif_app_name(n[i].app), n[i].title[0] ? n[i].title : n[i].msg);
+        if (e->category == DL_NCAT_CALL) idle_wake();
+        ui_toast(t);
+        if (e->category == DL_NCAT_CALL) dial_haptic_play(DIAL_HAPTIC_BUZZ);
+        return;
+    }
+}
+
 void ui_shell_build(void)
 {
     bus_ui_attach();
     bus_on_ui(BUS_POWER, BUS_POWER_WARN, on_power, NULL);
+    bus_on_ui(BUS_LINK, BUS_LINK_NOTIF, on_notif, NULL);
     s_launcher = lv_screen_active();
     lv_obj_set_style_bg_color(s_launcher, DIAL_COLOR_BG, 0);
     lv_obj_set_scrollable(s_launcher, false);

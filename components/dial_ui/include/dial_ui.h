@@ -63,6 +63,9 @@ LV_FONT_DECLARE(dial_icons_56); /* hero icons of the ring menus (DIAL_I56_*) */
 #define DIAL_I56_BOLT "\xEF\x83\xA7"    /* F0E7 */
 #define DIAL_I56_SEARCH "\xEF\x80\x82"  /* F002 */
 #define DIAL_I56_SLIDERS "\xEF\x87\x9E" /* F1DE */
+#define DIAL_I56_BELL "\xEF\x83\xB3"    /* F0F3 */
+#define DIAL_I56_PHONE "\xEF\x82\x95"   /* F095 */
+#define DIAL_I56_CLOSE "\xEF\x80\x8D"   /* F00D */
 
 /* Small glyphs in dial_font_20 (besides the LV_SYMBOL_* set). */
 #define DIAL_SYM_BULB "\xEF\x83\xAB"   /* F0EB lightbulb */

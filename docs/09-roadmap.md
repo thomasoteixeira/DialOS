@@ -251,6 +251,14 @@ consumo com a bateria instalada.
   centro = play/pausa, laterais = faixa. Os ajustes (Bluetooth, knob, esquecer com dois toques) ficam
   na engrenagem. O ZProbe foi refeito no mesmo padrão: menu em anel, Ao vivo com um aparelho por
   barra e Medir ponto com um ponto por barra, colorido pelo score.
+  **v0.19.0 (item 2, falta testar com o iPad/iPhone):** com o Bluetooth do Mesa pareado, o DialCore
+  lê no iPad/iPhone o AMS e o ANCS (cliente GATT na mesma conexão do HID, sem app). O modo **Mídia**
+  mostra a música e o artista, e o botão fica em play ou pausa conforme o que está tocando. O modo
+  novo **Avisos** põe as notificações no anel, uma por barra, colorida pela categoria; o centro mostra
+  app, título e texto, com ✓ (aceitar ou abrir) e ✕ (recusar ou limpar). Avisos novos aparecem como
+  toast em qualquer tela, e uma ligação acende a tela. O filtro fica em ajustes > Avisos: todos, só
+  mensagens e ligações (padrão), ou desligados. Na primeira vez, o iOS pergunta se o "Dial" pode ver
+  as notificações.
 - Restrição: uma conexão BLE de cada vez como periférico HID, e o BLE convive com o ESP-NOW do ZProbe
   no mesmo rádio do DialCore; durante uma medição do ZProbe o modo companion pausa.
 
