@@ -115,6 +115,12 @@ void idle_keep_awake(bool on)
     s_keep = on;
 }
 
+void idle_wake(void)
+{
+    s_active_since = esp_timer_get_time();
+    s_wake = true;
+}
+
 /* ------------------------------------------------------------ clock screen */
 
 static lv_obj_t *small(lv_obj_t *p, const lv_font_t *f, lv_color_t c)

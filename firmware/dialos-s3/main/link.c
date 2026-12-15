@@ -14,6 +14,7 @@
 #include "esp_rom_sys.h"
 #include "freertos/semphr.h"
 #include "link.h"
+#include "notif.h"
 
 static const char *TAG = "link";
 #define LINK_UART UART_NUM_1
@@ -95,7 +96,21 @@ static void on_frame(dl_node_t *n, const dl_frame_t *f, void *ctx)
     }
     if (f->hdr.type == DL_BLE_HID_STATE && f->len >= sizeof(dl_hid_state_t)) {
         memcpy(&s_hid, f->payload, sizeof(s_hid));
+        if (s_hid.state != DL_HID_READY) notif_clear_all(); /* the iPad went away */
         bus_post(BUS_LINK, BUS_LINK_HID, &s_hid, sizeof(s_hid));
+        return;
+    }
+    if (f->hdr.type == DL_BLE_MEDIA && f->len >= sizeof(dl_media_t)) {
+        dl_media_t m;
+        memcpy(&m, f->payload, sizeof(m));
+        m.player[sizeof(m.player) - 1] = m.artist[sizeof(m.artist) - 1] = m.title[sizeof(m.title) - 1] = 0;
+        notif_media_in(&m);
+        return;
+    }
+    if (f->hdr.type == DL_BLE_NOTIF && f->len >= 7) {
+        dl_notif_t n = {0};
+        memcpy(&n, f->payload, f->len < sizeof(n) ? f->len : sizeof(n));
+        notif_in(&n);
         return;
     }
     if (f->hdr.type == DL_BLE_SUMMARY && f->len >= sizeof(dl_ble_sum_t)) {
@@ -111,6 +126,7 @@ static void on_frame(dl_node_t *n, const dl_frame_t *f, void *ctx)
 static void on_lost(dl_node_t *n, void *ctx)
 {
     ESP_LOGW(TAG, "DialCore lost");
+    notif_clear_all();
     bus_post(BUS_LINK, BUS_LINK_DOWN, NULL, 0);
 }
 
@@ -267,6 +283,12 @@ void link_hid_key(uint8_t mods, uint8_t key, bool hold_mods)
 {
     dl_hid_key_t k = {.mods = mods, .key = key, .flags = hold_mods ? DL_HID_KEY_HOLD_MODS : 0};
     if (s_node) dl_node_send(s_node, DL_BLE_HID_KEY, 0, DL_PRIO_HIGH, &k, sizeof(k), true, NULL);
+}
+
+void link_notif_act(uint32_t uid, bool positive)
+{
+    dl_notif_act_t a = {.uid = uid, .positive = positive};
+    if (s_node) dl_node_send(s_node, DL_BLE_NOTIF_ACT, 0, DL_PRIO_HIGH, &a, sizeof(a), true, NULL);
 }
 
 void link_hid_consumer(uint16_t usage)

@@ -10,6 +10,7 @@
  * Runs on NimBLE next to the passive scan (ble.c owns the host).
  */
 #include "hid.h"
+#include "apple.h"
 
 #include <string.h>
 
@@ -227,6 +228,7 @@ static int gap_cb(struct ble_gap_event *e, void *arg)
         report_state();
         return 0;
     case BLE_GAP_EVENT_DISCONNECT:
+        apple_stop();
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         s_encrypted = false;
         s_held_mods = 0;
@@ -236,6 +238,10 @@ static int gap_cb(struct ble_gap_event *e, void *arg)
     case BLE_GAP_EVENT_ENC_CHANGE:
         s_encrypted = e->enc_change.status == 0;
         report_state();
+        if (s_encrypted) apple_start(s_conn); /* now playing and notifications */
+        return 0;
+    case BLE_GAP_EVENT_NOTIFY_RX:
+        apple_on_notify(e->notify_rx.attr_handle, e->notify_rx.om);
         return 0;
     case BLE_GAP_EVENT_REPEAT_PAIRING: {
         /* The iPad forgot us and pairs again: drop the old bond, accept. */
@@ -347,6 +353,12 @@ bool hid_on_frame(dl_node_t *node, const dl_frame_t *f, int (*host_up)(void))
         notify(h_cons, s_cons, 2);
         return true;
     }
+    case DL_BLE_NOTIF_ACT: {
+        dl_notif_act_t a = {0};
+        memcpy(&a, f->payload, f->len < sizeof(a) ? f->len : sizeof(a));
+        apple_action(a.uid, a.positive);
+        return true;
+    }
     case DL_BLE_HID_FORGET: {
         if (s_conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
         int rc = ble_store_clear();
@@ -362,4 +374,5 @@ bool hid_on_frame(dl_node_t *node, const dl_frame_t *f, int (*host_up)(void))
 void hid_init(dl_node_t *node)
 {
     s_node = node;
+    apple_init(node);
 }

@@ -163,14 +163,14 @@ barrinhas como o Interferência do ZProbe (cômodos por andar, aparelhos, câmer
 segurar = aprofundar, toque no segmento = direto.
 
 Ordem de entrega:
-1. ✅ (v0.17.0) Motor: áreas/andares por entidade, categorias por domínio, cache em PSRAM (64 do painel + 24 de pacotes + 48 sob demanda) e
+1. ✅ (v0.20.0) Motor: áreas/andares por entidade, categorias por domínio, cache em PSRAM (64 do painel + 24 de pacotes + 48 sob demanda) e
    assinatura sob demanda das luzes de um cômodo.
-2. ✅ (v0.17.0) Componente de anel (fatias e barrinhas) + pilha de telas; Início, Luzes (cômodo → luz → intensidade).
-3. ✅ (v0.17.0) Clima (lista + editor), Segurança (alarme, portões sem PIN, PIN em anel só no
+2. ✅ (v0.20.0) Componente de anel (fatias e barrinhas) + pilha de telas; Início, Luzes (cômodo → luz → intensidade).
+3. ✅ (v0.20.0) Clima (lista + editor), Segurança (alarme, portões sem PIN, PIN em anel só no
    desarme), Mídia, Utilidades. Cenas retirada (vão para Utilidades se tiverem o rótulo).
-4. ✅ (v0.17.0) Energia: Agora, Bateria, Hoje, Fases, Cargas, lidos do painel de energia do HA (nada a
+4. ✅ (v0.20.0) Energia: Agora, Bateria, Hoje, Fases, Cargas, lidos do painel de energia do HA (nada a
    configurar no Dial).
-5. ✅ (v0.17.0) Câmeras: anel por grupo, snapshot pelo `camera_proxy` (reduzido pelo HA), JPEG em PSRAM,
+5. ✅ (v0.20.0) Câmeras: anel por grupo, snapshot pelo `camera_proxy` (reduzido pelo HA), JPEG em PSRAM,
    tela cheia a ~2 qps. Falta: segurar no interfone = abrir o portão.
 - **Saída:** qualquer luz em ≤ 3 gestos, knob → pixel < 25 ms p95 com 24 itens, snapshot < 1 s,
   24 h sem vazamento de heap. Decisões em aberto listadas em `10` §5.
@@ -225,16 +225,23 @@ Ajustes → **Economia**: "na bateria" (padrão), "sempre" (para testar no USB) 
 consumo com a bateria instalada.
 - Sem sons de interface: o Dial **não tem alto-falante**, só a saída de 3,5 mm. O feedback da UI é o háptico.
 
-## Fase 5: Utilitários, desk companion, áudio e conversa (prioridade mais baixa)
+## Fase 5: Utilitários, desk companion, áudio e conversa (fechada)
 
-- **Lanterna:** tela inteira branca ou vermelha (vermelho preserva a visão noturna), brilho no knob,
-  toque alterna a cor; volta ao brilho anterior ao sair.
-- **Timer:** knob ajusta minutos/segundos no anel, toque inicia/pausa; aviso por háptico mesmo com outro
-  app aberto; continua contando em segundo plano.
-- **Áudio pela saída de 3,5 mm** (DAC no DialCore, cues gravados na partição `cues`): só para usos em
+**Fase 5: fechada (dez/2026).** Ficou o que já está feito: Lanterna, Timer e Mesa (HID por BLE, tocando
+agora e avisos). O áudio, a conversa com o Claude e o modo USB ficam fora por ora, com os registros
+abaixo caso voltem. Daqui em diante o foco é melhorar o que já existe, com base nos testes do dono.
+
+- **Lanterna (v0.18.0):** tela inteira branca ou vermelha (vermelho preserva a visão noturna). O knob
+  muda o brilho, e o nível aparece em barras no anel. O toque alterna a cor. A tela não apaga enquanto
+  o app está aberto, e ao sair o brilho volta ao normal.
+- **Timer (v0.18.0):** o tempo restante aparece no anel (30 barras) e mm:ss no centro. Parado, o knob
+  muda os minutos (1 a 99; girando rápido, de 5 em 5). O botão inicia ou pausa, e o ↺ volta ao tempo
+  ajustado. Continua contando com o app fechado. No fim, a tela acende e o Dial vibra a cada segundo
+  até um toque ou giro (ou por 30 s).
+- **(fora por ora) Áudio pela saída de 3,5 mm** (DAC no DialCore, cues gravados na partição `cues`): só para usos em
   que faz sentido ter fone ou caixa plugados. Ideias: alarme do timer no que estiver plugado, gerador de
   tom para testar fone/caixa/cabo, e alertas do HA (campainha, alarme) tocados no Dial.
-- **Conversa com o Claude:** tela de chat com respostas curtas. Caminho preferido: passar pelo agente de
+- **(fora por ora) Conversa com o Claude:** tela de chat com respostas curtas. Caminho preferido: passar pelo agente de
   conversa do Home Assistant (sem chave de API no Dial); alternativa: API direta, com a chave guardada
   como os tokens do HA (fora dos pacotes). Entrada por texto pela WebUI/iPad e respostas prontas no
   knob; voz só se o hardware tiver microfone utilizável (a confirmar).
@@ -251,12 +258,7 @@ consumo com a bateria instalada.
      AMS dá título, artista e progresso da música e aceita comandos (play, volume, pular); o ANCS
      manda as notificações (mensagem, ligação, lembrete) para o Dial mostrar, com aceitar/recusar ou
      limpar no toque. Filtro por app para não virar ruído.
-  3. **Painel de mesa (Wi-Fi, o que já existe):** relógio, próximo evento da agenda, clima, bateria do
-     iPad/iPhone e Foco atual (pelo app do HA no iPad), luz de "ocupado/em reunião".
-  4. **Ponte com o Atalhos:** uma API pequena em dialos.local (mostrar texto, iniciar timer, tocar
-     háptico, perguntar sim/não no knob) para Atalhos do iPad/iPhone chamarem. Ex.: ao entrar no Foco
-     Trabalho, o Dial vira Pomodoro; quando um build ou uma sessão do Claude Code termina, o Dial vibra.
-  5. **USB (modo alternativo):** o S3 como teclado/mouse USB (TinyUSB) ligado no USB-C do iPad, que
+  3. **(fora por ora) USB (modo alternativo):** o S3 como teclado/mouse USB (TinyUSB) ligado no USB-C do iPad, que
      também alimenta o Dial. Conflita com o C6 no USB (H9): é um modo em Ajustes, um ou outro.
   **v0.16.0 (item 1, falta testar com o iPad):** app **Mesa** no launcher. O DialCore anuncia "Dial"
   como mouse + teclado + teclas de mídia (HID sobre GATT, pareamento "just works" com vínculo guardado,
@@ -265,6 +267,19 @@ consumo com a bateria instalada.
   Desfazer (⌘Z / ⇧⌘Z). Knob dentado (vibra a cada passo) ou liso; esquecer pareamentos. O Bluetooth fica
   ligado até ser desligado no app (sobrevive a reinícios do DialCore). Com ele ligado, o DialCore não
   entra em baixo consumo (o controlador BLE não deixa).
+  **v0.17.0:** navegação nova em anel (ver `02`, "Menus em anel"). O Mesa tem os modos como barras na
+  borda; tocar abre o modo em tela cheia. Volume e Faixas viraram um modo só, **Mídia**: knob = volume,
+  centro = play/pausa, laterais = faixa. Os ajustes (Bluetooth, knob, esquecer com dois toques) ficam
+  na engrenagem. O ZProbe foi refeito no mesmo padrão: menu em anel, Ao vivo com um aparelho por
+  barra e Medir ponto com um ponto por barra, colorido pelo score.
+  **v0.19.0 (item 2, falta testar com o iPad/iPhone):** com o Bluetooth do Mesa pareado, o DialCore
+  lê no iPad/iPhone o AMS e o ANCS (cliente GATT na mesma conexão do HID, sem app). O modo **Mídia**
+  mostra a música e o artista, e o botão fica em play ou pausa conforme o que está tocando. O modo
+  novo **Avisos** põe as notificações no anel, uma por barra, colorida pela categoria; o centro mostra
+  app, título e texto, com ✓ (aceitar ou abrir) e ✕ (recusar ou limpar). Avisos novos aparecem como
+  toast em qualquer tela, e uma ligação acende a tela. O filtro fica em ajustes > Avisos: todos, só
+  mensagens e ligações (padrão), ou desligados. Na primeira vez, o iOS pergunta se o "Dial" pode ver
+  as notificações.
 - Restrição: uma conexão BLE de cada vez como periférico HID, e o BLE convive com o ESP-NOW do ZProbe
   no mesmo rádio do DialCore; durante uma medição do ZProbe o modo companion pausa.
 

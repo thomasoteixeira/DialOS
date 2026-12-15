@@ -52,5 +52,6 @@ dl_hid_state_t link_hid_state(void);
 void link_hid_mouse(int8_t wheel, int8_t pan);
 void link_hid_key(uint8_t mods, uint8_t key, bool hold_mods);
 void link_hid_consumer(uint16_t usage);
+void link_notif_act(uint32_t uid, bool positive); /* ANCS action on the iPad/iPhone */
 bool link_low_power(void);
 uint32_t link_peer_gen(void); /* bumped on every DialCore HELLO (it rebooted: radio state lost) */

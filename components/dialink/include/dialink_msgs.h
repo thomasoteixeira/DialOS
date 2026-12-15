@@ -96,6 +96,10 @@ enum {
     DL_BLE_HID_KEY = DL_TYPE(DL_SVC_BLE, 0x06),      /* dl_hid_key_t (no answer)                 */
     DL_BLE_HID_CONSUMER = DL_TYPE(DL_SVC_BLE, 0x07), /* u16 usage, pressed and released          */
     DL_BLE_HID_FORGET = DL_TYPE(DL_SVC_BLE, 0x08),   /* forget every paired device -> result     */
+    /* Apple services on the paired iPad/iPhone (GATT client over the HID link) */
+    DL_BLE_MEDIA = DL_TYPE(DL_SVC_BLE, 0x09),        /* event, dl_media_t: AMS now playing        */
+    DL_BLE_NOTIF = DL_TYPE(DL_SVC_BLE, 0x0A),        /* event, dl_notif_t: ANCS add/change/remove */
+    DL_BLE_NOTIF_ACT = DL_TYPE(DL_SVC_BLE, 0x0B),    /* dl_notif_act_t (no answer)                */
 };
 
 /* ------------------------------------------------------------- OTA (peer update) */
@@ -307,6 +311,43 @@ typedef struct __attribute__((packed)) {
     uint8_t key;   /* HID usage (0x2B tab, 0x4F right, 0x50 left, 0x1D z); 0 = only mods */
     uint8_t flags; /* DL_HID_KEY_*; mods 0 + key 0 releases everything */
 } dl_hid_key_t;
+
+/* AMS (Apple Media Service): what the iPad/iPhone plays. Sent on every change. */
+enum { DL_MEDIA_PAUSED, DL_MEDIA_PLAYING, DL_MEDIA_REWINDING, DL_MEDIA_FORWARDING };
+typedef struct __attribute__((packed)) {
+    uint8_t ok;        /* AMS found and subscribed on the peer */
+    uint8_t state;     /* DL_MEDIA_* */
+    uint8_t volume;    /* 0..100 */
+    uint16_t elapsed;  /* s, when the update came */
+    uint16_t duration; /* s, 0 = unknown */
+    char player[24];   /* UTF-8, cut */
+    char artist[48];
+    char title[64];
+} dl_media_t;
+
+/* ANCS (Apple Notification Center Service): one notification. */
+enum { DL_NOTIF_ADDED, DL_NOTIF_MODIFIED, DL_NOTIF_REMOVED };
+enum { DL_NCAT_OTHER, DL_NCAT_CALL, DL_NCAT_MISSED_CALL, DL_NCAT_VOICEMAIL, DL_NCAT_SOCIAL, DL_NCAT_SCHEDULE,
+       DL_NCAT_EMAIL, DL_NCAT_NEWS, DL_NCAT_HEALTH, DL_NCAT_BUSINESS, DL_NCAT_LOCATION, DL_NCAT_ENTERTAINMENT };
+#define DL_NOTIF_F_SILENT 0x01   /* ANCS EventFlags */
+#define DL_NOTIF_F_IMPORTANT 0x02
+#define DL_NOTIF_F_PREEXISTING 0x04 /* already there when the link came up */
+#define DL_NOTIF_F_POSITIVE 0x08 /* has a positive action (accept) */
+#define DL_NOTIF_F_NEGATIVE 0x10 /* has a negative action (decline / clear) */
+typedef struct __attribute__((packed)) {
+    uint32_t uid;
+    uint8_t event;    /* DL_NOTIF_*; REMOVED carries only uid */
+    uint8_t category; /* DL_NCAT_* */
+    uint8_t flags;    /* DL_NOTIF_F_* */
+    char app[40];     /* bundle id, e.g. com.apple.MobileSMS */
+    char title[48];
+    char msg[120];
+} dl_notif_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t uid;
+    uint8_t positive; /* 1 accept / open, 0 decline / clear */
+} dl_notif_act_t;
 
 #ifdef __cplusplus
 }

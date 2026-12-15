@@ -25,6 +25,7 @@ LV_FONT_DECLARE(dial_font_28);
 LV_FONT_DECLARE(dial_font_56); /* digits only */
 LV_FONT_DECLARE(dial_font_clock); /* 112 px: digits, ":" and "-" (always-on clock) */
 LV_FONT_DECLARE(dial_icons_64);
+LV_FONT_DECLARE(dial_icons_56); /* hero icons of the ring menus (DIAL_I56_*) */
 
 #define DIAL_ICON_HOME "\xEF\x80\x95"      /* F015 */
 #define DIAL_ICON_PROBE "\xEF\x9F\x80"     /* F7C0 satellite dish */
@@ -43,6 +44,28 @@ LV_FONT_DECLARE(dial_icons_64);
 #define DIAL_ICON_KEYBOARD "\xEF\x84\x9C" /* F11C */
 #define DIAL_ICON_BULB "\xEF\x83\xAB"     /* F0EB */
 #define DIAL_ICON_TIMER "\xEF\x8B\xB2"    /* F2F2 stopwatch */
+
+/* dial_icons_56 glyphs (also DIAL_ICON_SETTINGS/WIFI/LINK/SYNC/OK/BULB/TIMER) */
+#define DIAL_I56_SCROLL "\xEF\x8C\xB8"  /* F338 */
+#define DIAL_I56_MUSIC "\xEF\x80\x81"   /* F001 */
+#define DIAL_I56_SLIDES "\xEF\x94\x9B"  /* F51B */
+#define DIAL_I56_APPS "\xEF\x80\x8A"    /* F00A */
+#define DIAL_I56_UNDO "\xEF\x83\xA2"    /* F0E2 */
+#define DIAL_I56_REDO "\xEF\x80\x9E"    /* F01E */
+#define DIAL_I56_PLAY "\xEF\x81\x8B"    /* F04B */
+#define DIAL_I56_PAUSE "\xEF\x81\x8C"   /* F04C */
+#define DIAL_I56_LEFT "\xEF\x81\x93"    /* F053 */
+#define DIAL_I56_RIGHT "\xEF\x81\x94"   /* F054 */
+#define DIAL_I56_BT "\xEF\x8A\x93"      /* F293 */
+#define DIAL_I56_TRASH "\xEF\x8B\xAD"   /* F2ED */
+#define DIAL_I56_LIST "\xEF\x80\xBA"    /* F03A */
+#define DIAL_I56_PIN "\xEF\x8F\x85"     /* F3C5 */
+#define DIAL_I56_BOLT "\xEF\x83\xA7"    /* F0E7 */
+#define DIAL_I56_SEARCH "\xEF\x80\x82"  /* F002 */
+#define DIAL_I56_SLIDERS "\xEF\x87\x9E" /* F1DE */
+#define DIAL_I56_BELL "\xEF\x83\xB3"    /* F0F3 */
+#define DIAL_I56_PHONE "\xEF\x82\x95"   /* F095 */
+#define DIAL_I56_CLOSE "\xEF\x80\x8D"   /* F00D */
 
 /* Small glyphs in dial_font_20 (besides the LV_SYMBOL_* set). */
 #define DIAL_SYM_BULB "\xEF\x83\xAB"   /* F0EB lightbulb */

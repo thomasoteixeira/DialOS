@@ -18,7 +18,7 @@ void ui_shell_open(const dial_app_t *app);
 
 /* Built-in apps, with the installed packages inserted after the Casa apps. */
 static const dial_app_t *const s_builtin[] = {
-    &app_casa_araruama, &app_casa_sp, &app_zprobe, &app_mesa, &app_settings,
+    &app_casa_araruama, &app_casa_sp, &app_zprobe, &app_mesa, &app_timer, &app_lanterna, &app_settings,
 };
 #define N_BUILTIN (int)(sizeof(s_builtin) / sizeof(s_builtin[0]))
 #define N_MAX (N_BUILTIN + APPS_MAX)
@@ -110,6 +110,9 @@ static void show(int dir)
 void ui_launcher_on_knob(int steps)
 {
     sync_list();
+    /* The dots run left to right along the bottom, where clockwise moves
+       leftwards: a clockwise turn goes to the app on the left. */
+    steps = -steps;
     s_sel = ((s_sel + steps) % N_APPS + N_APPS) % N_APPS;
     dial_haptic_play(DIAL_HAPTIC_TICK);
     show(steps > 0 ? 1 : -1);

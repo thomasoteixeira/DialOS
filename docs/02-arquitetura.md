@@ -119,6 +119,24 @@ typedef struct {
 
 O háptico confirma cada passo de knob em listas (efeito curto) e cada ação (efeito "click forte").
 
+### Menus em anel (padrão visual dos apps)
+
+Desde a v0.17.0, menus e submenus dos apps seguem um padrão só (`ui_ring.c`):
+
+- **Borda:** as escolhas (ou os dados) são barrinhas de ponta reta ao redor da tela, de 300° até 240°
+  no sentido horário, com o topo livre para o botão de voltar. Elas usam o mesmo anel de 344 px da
+  Interferência do ZProbe. Cada escolha tem uma cor. O knob move o foco; a barra em foco cresce para
+  dentro e acende, e as outras ficam a 50%.
+- **Centro:** a escolha em foco, com o círculo em degradê do launcher (ícone grande), o nome e uma
+  linha curta. Embaixo dela vai o estado (bolinha colorida e poucas palavras, como na Casa). Tocar no
+  centro abre a escolha; tocar numa barra abre aquela barra.
+- **Ajustes do app:** uma pílula com a engrenagem embaixo, espelhando a do voltar. Os ajustes também
+  são um anel.
+- **Telas de dados** (Interferência, Ao vivo, Medir ponto, resultado) usam o anel para os dados, com
+  um canal, um aparelho ou um ponto por barra, ou o score como progresso. As informações e as ações
+  ficam no centro.
+- Menos palavras e mais ícones: a dica do knob é ícone ⟲ ícone, e não texto.
+
 ## Gerenciador de recursos
 
 | Recurso | Donos possíveis | Regra |
