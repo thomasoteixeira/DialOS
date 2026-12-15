@@ -52,3 +52,6 @@ CONFIG_LV_USE_QRCODE=y
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # Energy saving (energy.c): DFS 240/80 MHz, the CPU lock is held while the screen is on.
 CONFIG_PM_ENABLE=y
+
+# Casa cameras: the TJpgDec in ROM cannot scale down; the component's own can.
+CONFIG_JD_USE_ROM=n

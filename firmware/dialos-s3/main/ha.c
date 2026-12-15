@@ -33,6 +33,7 @@
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_http_client.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -102,6 +103,9 @@ typedef struct {
 
     /* lights per area (the "rooms" template, kept live by HA) */
     int rooms_id;
+    int cams_id; /* one-shot template */
+    ha_camera_t cams[HA_MAX_CAMS];
+    int n_cams;
     ha_room_t rooms[HA_MAX_ROOMS];
     int n_rooms;
 
@@ -690,6 +694,57 @@ static const char *str_at(const cJSON *arr, int i)
     return cJSON_IsString(v) ? v->valuestring : "";
 }
 
+/* Cameras: [[group order, group, name, id], ...]; "[Casa] Fundo Meio High resolution channel" ->
+ * group Casa, name Fundo Meio; "Interfone X" -> Interfones; otherwise the area. One shot. */
+static void request_cams(house_t *h)
+{
+    unsubscribe(h, &h->cams_id);
+    h->cams_id = send_template(
+        h, "{%- set ns = namespace(r=[]) -%}"
+           "{%- for s in states.camera | rejectattr('entity_id', 'search', 'fluent')"
+           " | rejectattr('state', 'eq', 'unavailable') -%}"
+           "{%- set n = s.name -%}{%- set m = n | regex_findall('^\\[([^\\]]*)\\]') -%}"
+           "{%- set g = 'Interfones' if n.startswith('Interfone') else"
+           " (m[0].split(' ')[0] if m else (area_name(s.entity_id) or 'Outras')) -%}"
+           "{%- set c = n | regex_replace('^\\[[^\\]]*\\] *', '') | regex_replace('^Interfone +', '')"
+           " | regex_replace(' +(High|Low|Medium|Clear|Fluent)( resolution)?( channel)?$', '', ignorecase=True) -%}"
+           "{%- set ns.r = ns.r + [[{'Interfones': 0, 'Muro': 1, 'Casa': 2, 'Interno': 3}.get(g, 4), g[:20],"
+           " c[:28], s.entity_id]] -%}{%- endfor -%}"
+           "{{ (ns.r | sort(attribute='0,1,2'))[:24] | tojson }}");
+}
+
+static void on_cams_result(house_t *h, const cJSON *res)
+{
+    unsubscribe(h, &h->cams_id);
+    cJSON *parsed = NULL;
+    if (cJSON_IsString(res)) res = parsed = cJSON_Parse(res->valuestring);
+    if (cJSON_IsArray(res)) {
+        lock(h);
+        h->n_cams = 0;
+        const cJSON *it;
+        int last = -1;
+        char last_g[24] = "";
+        cJSON_ArrayForEach(it, res)
+        {
+            if (h->n_cams >= HA_MAX_CAMS || !cJSON_IsArray(it)) continue;
+            const char *id = str_at(it, 3);
+            if (!safe_id(id) || strlen(id) >= sizeof(h->cams[0].id)) continue;
+            ha_camera_t *c = &h->cams[h->n_cams++];
+            snprintf(c->id, sizeof(c->id), "%s", id);
+            snprintf(c->group, sizeof(c->group), "%s", str_at(it, 1));
+            snprintf(c->name, sizeof(c->name), "%s", str_at(it, 2));
+            if (strcmp(c->group, last_g)) { /* every group gets its own number (areas share order 4) */
+                last++;
+                snprintf(last_g, sizeof(last_g), "%s", c->group);
+            }
+            c->gidx = (uint8_t)last;
+        }
+        h->gen++;
+        unlock(h);
+    }
+    cJSON_Delete(parsed);
+}
+
 static void on_rooms_result(house_t *h, const cJSON *res)
 {
     cJSON *parsed = NULL;
@@ -1014,6 +1069,7 @@ static void on_message(house_t *h, const char *data, size_t len)
         h->meta_failed = false;
         request_meta(h);
         request_rooms(h);
+        request_cams(h);
         if (h->watch_on) watch_request(h);
         energy_request(h);
     } else if (!strcmp(t, "auth_invalid")) {
@@ -1024,6 +1080,7 @@ static void on_message(house_t *h, const char *data, size_t len)
         if (id && (id == h->sub_id || id == h->watch_sub_id)) on_entities_event(h, ev);
         else if (id && id == h->tpl_id) on_template_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->rooms_id) on_rooms_result(h, cJSON_GetObjectItem(ev, "result"));
+        else if (id && id == h->cams_id) on_cams_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->watch_tpl_id) on_watch_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->en_disc_id) on_energy_disc(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->en_tpl_id) on_energy_result(h, cJSON_GetObjectItem(ev, "result"));
@@ -1044,6 +1101,8 @@ static void on_message(house_t *h, const char *data, size_t len)
             } else if (id == h->en_prefs_id || si >= 0) {
                 if (id == h->en_prefs_id) h->en_prefs_id = 0; /* no energy dashboard (or no rights): no Energia */
                 else h->en_stat_id[si] = 0;
+            } else if (id == h->cams_id) {
+                h->cams_id = 0; /* no cameras */
             } else if (id == h->en_disc_id) {
                 h->en_disc_id = 0;
                 energy_subscribe(h, "", NULL); /* without the battery % and phases */
@@ -1074,6 +1133,7 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         h->next_id = 1;
         h->sub_id = h->tpl_id = h->rooms_id = h->watch_tpl_id = h->watch_sub_id = 0;
         h->en_prefs_id = h->en_disc_id = h->en_tpl_id = 0;
+        h->cams_id = 0;
         memset(h->en_stat_id, 0, sizeof(h->en_stat_id));
         h->have_base = false;
         h->watch_ready = false;
@@ -1241,6 +1301,7 @@ static void engine_task(void *arg)
             xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
             if (c.kind == CMD_REFRESH) {
                 if (h->conn == HA_ONLINE && !h->meta_failed) request_meta(h);
+                if (h->conn == HA_ONLINE) request_cams(h);
             } else if (c.kind == CMD_WATCH) {
                 snprintf(h->watch_areas, sizeof(h->watch_areas), "%s", c.target);
                 h->watch_on = true;
@@ -1450,4 +1511,93 @@ bool ha_energy(int house, ha_energy_t *out)
     *out = h->en;
     unlock(h);
     return out->ok;
+}
+
+int ha_cameras(int house, ha_camera_t *out, int max)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx) return 0;
+    house_t *h = &s_h[house];
+    lock(h);
+    int n = h->n_cams < max ? h->n_cams : max;
+    memcpy(out, h->cams, n * sizeof(*out));
+    unlock(h);
+    return n;
+}
+
+#define HA_JPEG_MAX (768 * 1024)
+
+esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, size_t *len)
+{
+    *jpeg = NULL;
+    *len = 0;
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx || !safe_id(id)) return ESP_ERR_INVALID_ARG;
+    house_t *h = &s_h[house];
+    if (h->conn != HA_ONLINE) return ESP_ERR_INVALID_STATE;
+    /* http(s)://host[:port] from the configured address (ws:// works too) */
+    const char *rest = h->url, *scheme = "http://";
+    if (!strncmp(rest, "https://", 8)) scheme = "https://", rest += 8;
+    else if (!strncmp(rest, "http://", 7)) rest += 7;
+    else if (!strncmp(rest, "wss://", 6)) scheme = "https://", rest += 6;
+    else if (!strncmp(rest, "ws://", 5)) rest += 5;
+    char host[HA_URL_LEN];
+    snprintf(host, sizeof(host), "%s", rest);
+    char *slash = strchr(host, '/');
+    if (slash) *slash = 0;
+    char *url = psram_malloc(HA_URL_LEN + 160);
+    char *auth = psram_malloc(HA_TOK_LEN + 16);
+    if (!url || !auth) {
+        free(url);
+        free(auth);
+        return ESP_ERR_NO_MEM;
+    }
+    snprintf(url, HA_URL_LEN + 160, "%s%s/api/camera_proxy/%s?width=%d", scheme, host, id, width);
+    snprintf(auth, HA_TOK_LEN + 16, "Bearer %s", h->token);
+    esp_http_client_config_t c = {.url = url, .crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 8000,
+                                  .buffer_size = 4096, .buffer_size_tx = 1024};
+    esp_http_client_handle_t cl = esp_http_client_init(&c);
+    esp_err_t r = ESP_FAIL;
+    uint8_t *buf = NULL;
+    size_t got = 0, cap = 0;
+    if (cl) {
+        esp_http_client_set_header(cl, "Authorization", auth);
+        if (esp_http_client_open(cl, 0) == ESP_OK) {
+            int64_t total = esp_http_client_fetch_headers(cl);
+            int st = esp_http_client_get_status_code(cl);
+            if (st != 200) {
+                r = st == 401 || st == 403 ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
+            } else if (total > HA_JPEG_MAX) {
+                r = ESP_ERR_INVALID_SIZE;
+            } else {
+                cap = total > 0 ? (size_t)total : 128 * 1024;
+                buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+                while (buf) {
+                    if (got == cap) { /* chunked: grow */
+                        if (cap >= HA_JPEG_MAX) break;
+                        uint8_t *n = heap_caps_realloc(buf, cap * 2 > HA_JPEG_MAX ? HA_JPEG_MAX : cap * 2,
+                                                       MALLOC_CAP_SPIRAM);
+                        if (!n) break;
+                        buf = n;
+                        cap = cap * 2 > HA_JPEG_MAX ? HA_JPEG_MAX : cap * 2;
+                    }
+                    int n = esp_http_client_read(cl, (char *)buf + got, cap - got);
+                    if (n <= 0) break;
+                    got += n;
+                    if (total > 0 && got == (size_t)total) break;
+                }
+                if (buf && got > 0 && (total <= 0 || got == (size_t)total)) r = ESP_OK;
+            }
+        }
+        esp_http_client_close(cl);
+        esp_http_client_cleanup(cl);
+    }
+    memset(auth, 0, HA_TOK_LEN + 16);
+    free(auth);
+    free(url);
+    if (r != ESP_OK) {
+        free(buf);
+        return r;
+    }
+    *jpeg = buf;
+    *len = got;
+    return ESP_OK;
 }

@@ -6,3 +6,4 @@ dependencies:
   espressif/cjson: "^1.7.19"  # cJSON left ESP-IDF core in v6
   espressif/esp_websocket_client: "^1.8.0"  # Home Assistant
   joltwallet/littlefs: "~1.21.0"  # sysfs: installed app packages
+  espressif/esp_jpeg: "^1.3.0"  # Casa: camera snapshots

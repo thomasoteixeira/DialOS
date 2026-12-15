@@ -157,7 +157,7 @@ metas de saída em segundo plano, com os medidores no Dial, revistas só se houv
 
 Conceito aprovado em dez/2026 a partir de uma POC interativa; spec completa em
 [10 Casa 2](10-casa-anel.md). O app Casa deixa de ser uma lista única e vira **anéis**: Início com
-fatias por categoria (Luzes, Clima, Energia, Segurança, Mídia, Utilidades; depois Câmeras) e submenus em
+fatias por categoria (Luzes, Clima, Câmeras, Energia, Segurança, Mídia, Utilidades) e submenus em
 barrinhas como o Interferência do ZProbe (cômodos por andar, aparelhos, câmeras), editores em anel
 (intensidade, temperatura, volume) e PIN em anel. Mesmo gesto em toda tela: knob = foco, toque = ação,
 segurar = aprofundar, toque no segmento = direto.
@@ -170,7 +170,8 @@ Ordem de entrega:
    desarme), Mídia, Utilidades. Cenas retirada (vão para Utilidades se tiverem o rótulo).
 4. ✅ (v0.17.0) Energia: Agora, Bateria, Hoje, Fases, Cargas, lidos do painel de energia do HA (nada a
    configurar no Dial).
-5. Câmeras: snapshot pelo `camera_proxy`, JPEG em PSRAM, tela cheia a ~2 qps.
+5. ✅ (v0.17.0) Câmeras: anel por grupo, snapshot pelo `camera_proxy` (reduzido pelo HA), JPEG em PSRAM,
+   tela cheia a ~2 qps. Falta: segurar no interfone = abrir o portão.
 - **Saída:** qualquer luz em ≤ 3 gestos, knob → pixel < 25 ms p95 com 24 itens, snapshot < 1 s,
   24 h sem vazamento de heap. Decisões em aberto listadas em `10` §5.
 

@@ -74,6 +74,15 @@ typedef struct {
     uint8_t n, on;
 } ha_room_t;
 
+/* Cameras (Fluent duplicates and unavailable ones left out), in groups. */
+#define HA_MAX_CAMS 24
+typedef struct {
+    char id[64];
+    char name[32];
+    char group[24];
+    uint8_t gidx; /* group order: Interfones, Muro, Casa, Interno, then by area */
+} ha_camera_t;
+
 /* Energy, from the HA energy dashboard settings (no setup on the Dial). */
 #define HA_MAX_LOADS 6
 typedef struct {
@@ -125,6 +134,11 @@ void ha_unwatch(int house);
 bool ha_watch_ready(int house);
 /* Copy of the energy numbers; false when HA has no energy dashboard. */
 bool ha_energy(int house, ha_energy_t *out);
+/* The camera list (read at connect and on ha_refresh); returns the count. */
+int ha_cameras(int house, ha_camera_t *out, int max);
+/* Snapshot of a camera through HA (camera_proxy, resized by HA to about `width` px):
+ * a JPEG in a PSRAM buffer the caller frees. Blocking (an HTTP request): never from the UI task. */
+esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, size_t *len);
 /* Re-read the "dial" label list (no-op when a list is saved). */
 void ha_refresh(int house);
 /* Last error answered by HA for a call ("" if none); cleared when read. */

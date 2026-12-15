@@ -1,0 +1,25 @@
+/*
+ * Camera snapshots for the Casa app: one background task fetches the camera in
+ * focus through HA (ha_camera_jpeg), decodes it to RGB565 in PSRAM and leaves
+ * the frame for the UI. Only the newest frame is kept.
+ */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    uint8_t *px; /* RGB565, w * h * 2 bytes, PSRAM; the taker frees it with free() */
+    uint16_t w, h;
+    char id[64]; /* the camera it shows */
+} cam_frame_t;
+
+/* Start fetching (the task is created once and reused). */
+void cam_start(int house);
+/* What to fetch: camera id ("" = pause) and the widest frame wanted (px). */
+void cam_set(const char *id, int max_w);
+/* Take the newest frame, if any; the caller owns f->px. */
+bool cam_take(cam_frame_t *f);
+/* The last error ("" when the last fetch worked). */
+void cam_error(char *out, int n);
+/* Stop: the task ends after the fetch in progress and drops what it has. */
+void cam_stop(void);

@@ -34,7 +34,7 @@ igualmente bons. Substitui a lista única de entidades do app Casa (`app_casa.c`
 ## 2. Árvore de telas
 
 ```
-Início (uma fatia por categoria que a casa tem; hoje 6, Câmeras entra depois)
+Início (uma fatia por categoria que a casa tem; hoje 7)
 ├─ Luzes ─ cômodos (barrinhas; Casa toda + Térreo | Superior | Externo)
 │    toque = acende/apaga o cômodo (grupo "Todas as Luzes") · segurar = luz por luz
 │    └─ luzes do cômodo (barrinhas = intensidade) · toque = liga/desliga · segurar = intensidade
@@ -45,7 +45,8 @@ Início (uma fatia por categoria que a casa tem; hoje 6, Câmeras entra depois)
 │    └─ editor: knob ±0,5° (16–30), traço branco = temperatura ambiente, pílula = modo
 │       (Frio → Seco → Ventilar → Quente → Auto), toque no centro = liga/desliga
 ├─ Câmeras ─ anel de câmeras (Interfones | Muro | Casa | Interno), snapshot no centro
-│    knob = próxima câmera · toque = tela cheia (knob continua trocando) · segurar (interfone) = abrir portão
+│    knob = próxima câmera · toque = tela cheia (knob continua trocando; toque volta)
+│    (segurar no interfone = abrir o portão: ainda não, falta ligar cada interfone ao seu portão)
 ├─ Energia ─ páginas em fatias (só as que existem): Agora (casa, solar, exportando/importando),
 │    Bateria (%, carregando/descarregando, hoje +/−), Hoje (gerado, casa, exportado, importado),
 │    Fases (A/B/C do medidor da rede), Cargas (os aparelhos do painel de energia do HA)
@@ -81,9 +82,13 @@ Segurança `#FF5D6C`, Mídia `#FF7EC2`, Utilidades `#C9D36A`.
   estatísticas do HA (`recorder/statistic_during_period`, dia corrente), a cada 5 min: os mesmos
   números do painel de energia do HA. Casa = solar + rede + bateria.
   O rótulo `dial` continua decidindo *o que entra*; o domínio decide *onde*.
-- **Câmeras**: snapshot por `GET /api/camera_proxy/<id>` (token no header), JPEG decodificado em PSRAM
-  (esp_jpeg) e recortado em círculo; ~2 qps em tela cheia, 1 a cada 10 s no anel. Streams "Fluent"
-  duplicados dos interfones ficam de fora.
+- **Câmeras**: lista por um template de uma vez (na conexão e ao abrir o app): todas as `camera.*`
+  menos as "Fluent" (duplicadas dos interfones) e as indisponíveis; grupo pelo prefixo do nome
+  (`[Casa] …`, `[Muro Frente] …` → Muro, "Interfone …" → Interfones), senão a área. Snapshot por
+  `GET /api/camera_proxy/<id>?width=<px>` (token no header; o HA já reduz a imagem), JPEG decodificado
+  em RGB565 na PSRAM (`esp_jpeg`, sem a versão da ROM para poder reduzir 2/4/8×) por uma tarefa
+  própria, no máximo ~2 por segundo, só da câmera em foco e só com a tela de câmeras aberta. Janela
+  redonda (clip_corner) dentro do anel ou a tela toda.
 
 ## 4. UI (`app_casa.c`)
 

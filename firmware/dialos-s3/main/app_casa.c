@@ -7,6 +7,9 @@
  *   Luzes       rooms (bars by floor: share of lights on), then the lights of
  *               one room (bars: brightness), then the brightness ring
  *   Clima       air conditioners (bars by floor), then the temperature ring
+ *   Câmeras     the cameras around the ring (Interfones | Muro | Casa | Interno),
+ *               the one in focus in the middle; tap = full screen, knob still
+ *               switches cameras
  *   Energia     pages in slices: Agora, Bateria, Hoje, Fases, Cargas (what the
  *               HA energy dashboard has; nothing to set up on the Dial)
  *   Segurança   alarm (arm: one tap; disarm: Dial PIN), gates and locks (hold
@@ -24,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "casa_cam.h"
 #include "casa_ring.h"
 #include "esp_timer.h"
 #include "ha.h"
@@ -32,7 +36,7 @@
 
 /* ------------------------------------------------------------ categories */
 
-typedef enum { CAT_LUZ, CAT_CLIMA, CAT_ENER, CAT_SEG, CAT_MIDIA, CAT_UTIL, CAT_N } cat_t;
+typedef enum { CAT_LUZ, CAT_CLIMA, CAT_CAM, CAT_ENER, CAT_SEG, CAT_MIDIA, CAT_UTIL, CAT_N } cat_t;
 
 static const struct {
     const char *name;
@@ -41,6 +45,7 @@ static const struct {
 } CATS[CAT_N] = {
     [CAT_LUZ] = {"Luzes", DIAL_SYM_BULB, 0xFFC24A},
     [CAT_CLIMA] = {"Clima", DIAL_SYM_THERMO, 0x4AA3FF},
+    [CAT_CAM] = {"Câmeras", LV_SYMBOL_VIDEO, 0xB49BFF},
     [CAT_ENER] = {"Energia", LV_SYMBOL_CHARGE, 0x3DDC97},
     [CAT_SEG] = {"Segurança", DIAL_SYM_SHIELD, 0xFF5D6C},
     [CAT_MIDIA] = {"Mídia", LV_SYMBOL_AUDIO, 0xFF7EC2},
@@ -54,7 +59,7 @@ static const struct {
 
 /* ------------------------------------------------------------ state */
 
-typedef enum { V_HOME, V_ROOMS, V_LIGHTS, V_CLIMA, V_ENER, V_SEC, V_ALARM, V_PIN, V_MEDIA, V_UTIL, V_EDIT } view_t;
+typedef enum { V_HOME, V_ROOMS, V_LIGHTS, V_CLIMA, V_CAMS, V_CAMFULL, V_ENER, V_SEC, V_ALARM, V_PIN, V_MEDIA, V_UTIL, V_EDIT } view_t;
 
 /* Energia pages */
 typedef enum { EP_NOW, EP_BAT, EP_TODAY, EP_PHASES, EP_LOADS, EP_N } epage_t;
@@ -100,6 +105,15 @@ static char s_floors[6][24]; /* floor order, from the rooms template */
 static int s_n_floors;
 static uint32_t s_gen;
 static ha_energy_t s_en;
+static ha_camera_t s_cams[HA_MAX_CAMS];
+static int s_n_cams;
+
+/* camera view: a round window with the newest frame */
+static lv_obj_t *s_cam_box, *s_cam_img, *s_cam_lbl;
+static lv_image_dsc_t s_cam_dsc[2]; /* alternated, so a new frame is always a new source */
+static int s_cam_di;
+static cam_frame_t s_cam_frame; /* the one on screen (px owned here) */
+static bool s_cam_on;
 
 /* what the ring shows now */
 typedef enum { R_CAT, R_ALL, R_ROOM, R_ENT, R_OPT, R_DIGIT, R_PAGE } ref_kind_t;
@@ -512,6 +526,7 @@ static ring_mode_t items_for(const level_t *t)
         for (int c = 0; c < CAT_N; c++) {
             bool have = c == CAT_LUZ    ? (s_n_rooms > 0 || count_cat(CAT_LUZ) > 0)
                         : c == CAT_ENER ? s_en.ok
+                        : c == CAT_CAM  ? s_n_cams > 0
                                         : count_cat(c) > 0;
             if (!have) continue;
             memset(&it, 0, sizeof(it));
@@ -523,6 +538,7 @@ static ring_mode_t items_for(const level_t *t)
                 act += is_active(&s_ent[i]);
             }
             if (c == CAT_LUZ) snprintf(it.val, sizeof(it.val), "%d", on);
+            else if (c == CAT_CAM) snprintf(it.val, sizeof(it.val), "%u", (unsigned)(uint8_t)s_n_cams);
             else if (c == CAT_ENER) {
                 char b[12];
                 const char *u = pw(s_en.home, b, sizeof(b));
@@ -605,6 +621,17 @@ static ring_mode_t items_for(const level_t *t)
         }
         return RING_BARS;
     }
+    case V_CAMS:
+    case V_CAMFULL:
+        for (int k = 0; k < s_n_cams; k++) {
+            memset(&it, 0, sizeof(it));
+            it.color = CATS[CAT_CAM].color;
+            it.level = 100;
+            it.on = true;
+            it.group = s_cams[k].gidx;
+            add_item(R_ENT, k, &it);
+        }
+        return t->v == V_CAMS ? RING_BARS : RING_NONE;
     case V_ENER:
         for (int p = 0; p < EP_N; p++) {
             if (!page_has(p)) continue;
@@ -775,6 +802,12 @@ static void home_center(center_t *c, cat_t cat)
             dec1(hot->n1, b, sizeof(b));
             snprintf(c->sub2, sizeof(c->sub2), "%.28s %s°", hot->area[0] ? hot->area : "máx", b);
         }
+        break;
+    }
+    case CAT_CAM: {
+        int ng = s_n_cams ? s_cams[s_n_cams - 1].gidx + 1 : 0;
+        snprintf(c->sub, sizeof(c->sub), "%d câmera%s", s_n_cams, s_n_cams > 1 ? "s" : "");
+        if (ng > 1) snprintf(c->sub2, sizeof(c->sub2), "em %d grupos", ng);
         break;
     }
     case CAT_ENER: {
@@ -1039,6 +1072,9 @@ static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
     case V_ENER:
         if (r) energy_center((epage_t)r->idx, c);
         break;
+    case V_CAMS:
+    case V_CAMFULL:
+        break; /* the picture and its label (cam_render) */
     case V_SEC: {
         if (!e) break;
         clean_name(e, c->title, sizeof(c->title));
@@ -1232,6 +1268,115 @@ static void editor_prepare(const ha_entity_t *e)
 
 /* ------------------------------------------------------------ navigation */
 
+/* ------------------------------------------------------------ cameras */
+
+static bool cam_view(view_t v)
+{
+    return v == V_CAMS || v == V_CAMFULL;
+}
+
+static void cam_show_frame(void)
+{
+    if (!s_cam_frame.px) {
+        lv_obj_set_hidden(s_cam_img, true);
+        return;
+    }
+    s_cam_di ^= 1;
+    lv_image_dsc_t *d = &s_cam_dsc[s_cam_di];
+    memset(d, 0, sizeof(*d));
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_RGB565;
+    d->header.w = s_cam_frame.w;
+    d->header.h = s_cam_frame.h;
+    d->header.stride = s_cam_frame.w * 2;
+    d->data_size = (uint32_t)s_cam_frame.w * s_cam_frame.h * 2;
+    d->data = s_cam_frame.px;
+    lv_image_set_src(s_cam_img, d);
+    lv_obj_center(s_cam_img);
+    lv_obj_set_hidden(s_cam_img, false);
+}
+
+static void cam_drop_frame(void)
+{
+    lv_image_set_src(s_cam_img, NULL);
+    free(s_cam_frame.px);
+    memset(&s_cam_frame, 0, sizeof(s_cam_frame));
+    lv_obj_set_hidden(s_cam_img, true);
+}
+
+static void cam_off(void)
+{
+    if (!s_cam_on) return;
+    s_cam_on = false;
+    cam_stop();
+    cam_drop_frame();
+    lv_obj_set_hidden(s_cam_box, true);
+    lv_obj_set_hidden(s_cam_lbl, true);
+}
+
+static const ha_camera_t *cam_sel(void)
+{
+    level_t *t = top();
+    return t->sel >= 0 && t->sel < s_n_cams ? &s_cams[t->sel] : NULL;
+}
+
+static void cam_label(void)
+{
+    const ha_camera_t *c = cam_sel();
+    if (!c) return;
+    char err[48];
+    cam_error(err, sizeof(err));
+    char m[96];
+    bool shown = s_cam_frame.px && !strcmp(s_cam_frame.id, c->id);
+    if (!shown && err[0]) snprintf(m, sizeof(m), "%.28s · %s", c->name, err);
+    else if (!shown) snprintf(m, sizeof(m), "%.28s · carregando…", c->name);
+    else snprintf(m, sizeof(m), "%.20s · %.28s", c->group, c->name);
+    lv_label_set_text(s_cam_lbl, m);
+}
+
+/* the window: inside the ring, or the whole screen */
+static void cam_render(void)
+{
+    level_t *t = top();
+    if (!cam_view(t->v)) {
+        cam_off();
+        return;
+    }
+    bool full = t->v == V_CAMFULL;
+    int d = full ? DIAL_LCD_W : ring_inner() * 2 - 8;
+    lv_obj_set_size(s_cam_box, d, d);
+    lv_obj_center(s_cam_box);
+    lv_obj_set_hidden(s_cam_box, false);
+    lv_obj_set_hidden(s_cam_lbl, false);
+    lv_obj_align(s_cam_lbl, LV_ALIGN_CENTER, 0, full ? 132 : d / 2 - 26);
+    if (!s_cam_on) {
+        s_cam_on = true;
+        cam_start(s_house);
+    }
+    const ha_camera_t *c = cam_sel();
+    /* HA scales the snapshot down to about this width; 16:9 fills the circle's height */
+    cam_set(c ? c->id : "", full ? 640 : (d * 16 / 9 + 15) / 16 * 16);
+    cam_label();
+}
+
+static void cam_poll(void)
+{
+    if (!s_cam_on || !s_depth) return;
+    cam_frame_t f;
+    if (cam_take(&f)) {
+        const ha_camera_t *c = cam_sel();
+        if (c && !strcmp(f.id, c->id)) {
+            uint8_t *old = s_cam_frame.px;
+            s_cam_frame = f;
+            cam_show_frame(); /* points the image at the new frame before the old one goes */
+            free(old);
+        } else {
+            free(f.px); /* a camera no longer in focus */
+        }
+    }
+    cam_label();
+}
+
 static void render(void)
 {
     if (!s_depth) return;
@@ -1253,6 +1398,7 @@ static void render(void)
     uint32_t chip_color;
     center_for(t, &c, &chip_color);
     center_apply(&c, chip_color);
+    cam_render();
 }
 
 static void push(view_t v, int room, const char *id)
@@ -1284,6 +1430,7 @@ static void pop(void)
         s_ed_kind = NULL;
     }
     if (t->v == V_LIGHTS) ha_unwatch(s_house);
+    if (t->v == V_CAMFULL && s_depth >= 2) s_st[s_depth - 2].sel = t->sel; /* back on the ring at that camera */
     if (t->v == V_PIN) {
         memset(s_pin_buf, 0, sizeof(s_pin_buf));
         s_pin_len = 0;
@@ -1496,6 +1643,7 @@ static void enter_cat(cat_t c)
     case CAT_LUZ: push(V_ROOMS, 0, NULL); break;
     case CAT_CLIMA: push(V_CLIMA, 0, NULL); break;
     case CAT_ENER: push(V_ENER, 0, NULL); break;
+    case CAT_CAM: push(V_CAMS, 0, NULL); break;
     case CAT_SEG: push(V_SEC, 0, NULL); break;
     case CAT_UTIL: push(V_UTIL, 0, NULL); break;
     case CAT_MIDIA:
@@ -1545,6 +1693,17 @@ static void do_tap(void)
     const ha_entity_t *e = r && r->kind == R_ENT ? &s_ent[r->idx] : NULL;
     switch (t->v) {
     case V_ENER:
+        break;
+    case V_CAMS:
+        if (r) {
+            int sel = t->sel;
+            push(V_CAMFULL, 0, NULL);
+            top()->sel = sel;
+            render();
+        }
+        break;
+    case V_CAMFULL:
+        pop();
         break;
     case V_HOME:
         if (r) enter_cat((cat_t)r->idx);
@@ -1788,11 +1947,13 @@ static void reload(void)
     s_n_ent = ha_entities(s_house, s_ent, HA_MAX_ENT);
     build_rooms();
     ha_energy(s_house, &s_en);
+    s_n_cams = ha_cameras(s_house, s_cams, HA_MAX_CAMS);
 }
 
 static void timer_cb(lv_timer_t *t)
 {
     if (s_ed_dirty_us && esp_timer_get_time() - s_ed_dirty_us > 400000) editor_send();
+    cam_poll();
     uint32_t g = ha_generation(s_house);
     if (g != s_gen) {
         s_gen = g;
@@ -1819,6 +1980,7 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c)
 
 static void on_close(void)
 {
+    cam_off();
     if (s_depth && top()->v == V_EDIT) editor_send();
     for (int i = 0; i < s_depth; i++) {
         if (s_st[i].v == V_LIGHTS) ha_unwatch(s_house);
@@ -1840,6 +2002,22 @@ static void open_house(lv_obj_t *scr, int house)
 
     s_ring = ring_create(scr);
     lv_obj_add_event_cb(s_ring, ring_ev, LV_EVENT_ALL, NULL);
+
+    /* camera window: round, clips the picture; taps go through to the ring */
+    s_cam_box = lv_obj_create(scr);
+    lv_obj_remove_style_all(s_cam_box);
+    lv_obj_set_style_radius(s_cam_box, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_clip_corner(s_cam_box, true, 0);
+    lv_obj_set_style_bg_color(s_cam_box, DIAL_COLOR_SURFACE, 0);
+    lv_obj_set_style_bg_opa(s_cam_box, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(s_cam_box, false);
+    lv_obj_set_clickable(s_cam_box, false);
+    s_cam_img = lv_image_create(s_cam_box);
+    lv_obj_set_clickable(s_cam_img, false);
+    lv_obj_set_hidden(s_cam_img, true);
+    lv_obj_set_hidden(s_cam_box, true);
+    memset(&s_cam_frame, 0, sizeof(s_cam_frame));
+    s_cam_on = false;
 
     /* editor ring: drawn over the (empty) ring, takes drags on its band only */
     s_arc = lv_arc_create(scr);
@@ -1898,6 +2076,17 @@ static void open_house(lv_obj_t *scr, int house)
     s_hint = label(scr, &dial_font_16, DIAL_COLOR_MUTED);
     lv_obj_set_width(s_hint, 240);
     lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 118);
+
+    s_cam_lbl = label(scr, &dial_font_16, DIAL_COLOR_TEXT);
+    lv_obj_set_style_text_align(s_cam_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(s_cam_lbl, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(s_cam_lbl, 220);
+    lv_obj_set_style_bg_color(s_cam_lbl, DIAL_COLOR_BG, 0);
+    lv_obj_set_style_bg_opa(s_cam_lbl, LV_OPA_70, 0);
+    lv_obj_set_style_radius(s_cam_lbl, 10, 0);
+    lv_obj_set_style_pad_hor(s_cam_lbl, 8, 0);
+    lv_obj_set_style_pad_ver(s_cam_lbl, 3, 0);
+    lv_obj_set_hidden(s_cam_lbl, true);
 
     s_st[0] = (level_t){.v = V_HOME};
     s_depth = 1;
