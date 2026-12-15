@@ -194,7 +194,7 @@ igual ao do Cardputer. **Barramento de eventos** no DialOS (`02`). Falta a valid
 - Gestão de energia: tela apagada, light sleep, wake pelo knob/toque.
 - Sem sons de interface: o Dial **não tem alto-falante**, só a saída de 3,5 mm. O feedback da UI é o háptico.
 
-## Fase 5: Utilitários, áudio e conversa (prioridade mais baixa)
+## Fase 5: Utilitários, desk companion, áudio e conversa (prioridade mais baixa)
 
 - **Lanterna:** tela inteira branca ou vermelha (vermelho preserva a visão noturna), brilho no knob,
   toque alterna a cor; volta ao brilho anterior ao sair.
@@ -207,6 +207,34 @@ igual ao do Cardputer. **Barramento de eventos** no DialOS (`02`). Falta a valid
   conversa do Home Assistant (sem chave de API no Dial); alternativa: API direta, com a chave guardada
   como os tokens do HA (fora dos pacotes). Entrada por texto pela WebUI/iPad e respostas prontas no
   knob; voz só se o hardware tiver microfone utilizável (a confirmar).
+
+- **Desk companion (iPad primeiro, iPhone depois):** o Dial na mesa ao lado do iPad, como periférico e
+  tela auxiliar. Ordem sugerida, do mais barato ao mais caro:
+  1. **Controle BLE (HID sobre GATT, no DialCore):** knob como **roda de scroll** (com o háptico
+     marcando os passos; modo liso e modo dentado), teclas de **mídia** (volume, play/pausa, próxima
+     faixa) e **atalhos de teclado** (⌘Tab, ⌘Z/⇧⌘Z, setas para slides). O iPadOS aceita mouse/teclado
+     BLE de fábrica; no iPhone o scroll precisa do AssistiveTouch, as teclas de mídia funcionam sempre.
+     Roda no DialCore, que já tem o NimBLE, para não tirar RAM interna do S3. Pareamento com senha
+     mostrada na tela do Dial; até 2 aparelhos pareados (iPad e iPhone), troca no knob.
+  2. **Tocando agora e notificações (AMS e ANCS da Apple, por BLE):** sem app nenhum no iPad/iPhone. O
+     AMS dá título, artista e progresso da música e aceita comandos (play, volume, pular); o ANCS
+     manda as notificações (mensagem, ligação, lembrete) para o Dial mostrar, com aceitar/recusar ou
+     limpar no toque. Filtro por app para não virar ruído.
+  3. **Painel de mesa (Wi-Fi, o que já existe):** relógio, próximo evento da agenda, clima, bateria do
+     iPad/iPhone e Foco atual (pelo app do HA no iPad), luz de "ocupado/em reunião".
+  4. **Ponte com o Atalhos:** uma API pequena em dialos.local (mostrar texto, iniciar timer, tocar
+     háptico, perguntar sim/não no knob) para Atalhos do iPad/iPhone chamarem. Ex.: ao entrar no Foco
+     Trabalho, o Dial vira Pomodoro; quando um build ou uma sessão do Claude Code termina, o Dial vibra.
+  5. **USB (modo alternativo):** o S3 como teclado/mouse USB (TinyUSB) ligado no USB-C do iPad, que
+     também alimenta o Dial. Conflita com o C6 no USB (H9): é um modo em Ajustes, um ou outro.
+  6. **Extensão para iPhone/iPad (por último, se valer):** app próprio pelo Swift Playgrounds no iPad,
+     com widget e ações do Atalhos (sem precisar do Mac). Só se os itens 1 a 4 deixarem algo de fora.
+- **Ideias para o modo companion:** Pomodoro ligado ao Foco; "jog" para vídeo e áudio (giro fino =
+  quadro a quadro, giro rápido = pular); seletor de apps no anel (gira e solta = ⌘Tab); contador de
+  metas do dia (água, pausas) com o knob; modo apresentação (toque = próximo slide, tempo restante no
+  anel).
+- Restrição: uma conexão BLE de cada vez como periférico HID, e o BLE convive com o ESP-NOW do ZProbe
+  no mesmo rádio do DialCore; durante uma medição do ZProbe o modo companion pausa.
 
 ## Fase 6: Multiboot (por último)
 
