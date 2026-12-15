@@ -110,6 +110,9 @@ static void show(int dir)
 void ui_launcher_on_knob(int steps)
 {
     sync_list();
+    /* The dots run left to right along the bottom, where clockwise moves
+       leftwards: a clockwise turn goes to the app on the left. */
+    steps = -steps;
     s_sel = ((s_sel + steps) % N_APPS + N_APPS) % N_APPS;
     dial_haptic_play(DIAL_HAPTIC_TICK);
     show(steps > 0 ? 1 : -1);
