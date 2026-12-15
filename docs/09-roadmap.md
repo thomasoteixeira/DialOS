@@ -227,12 +227,6 @@ igual ao do Cardputer. **Barramento de eventos** no DialOS (`02`). Falta a valid
      Trabalho, o Dial vira Pomodoro; quando um build ou uma sessão do Claude Code termina, o Dial vibra.
   5. **USB (modo alternativo):** o S3 como teclado/mouse USB (TinyUSB) ligado no USB-C do iPad, que
      também alimenta o Dial. Conflita com o C6 no USB (H9): é um modo em Ajustes, um ou outro.
-  6. **Extensão para iPhone/iPad (por último, se valer):** app próprio pelo Swift Playgrounds no iPad,
-     com widget e ações do Atalhos (sem precisar do Mac). Só se os itens 1 a 4 deixarem algo de fora.
-- **Ideias para o modo companion:** Pomodoro ligado ao Foco; "jog" para vídeo e áudio (giro fino =
-  quadro a quadro, giro rápido = pular); seletor de apps no anel (gira e solta = ⌘Tab); contador de
-  metas do dia (água, pausas) com o knob; modo apresentação (toque = próximo slide, tempo restante no
-  anel).
 - Restrição: uma conexão BLE de cada vez como periférico HID, e o BLE convive com o ESP-NOW do ZProbe
   no mesmo rádio do DialCore; durante uma medição do ZProbe o modo companion pausa.
 
