@@ -203,7 +203,11 @@ Ajustes → **Economia**: "na bateria" (padrão), "sempre" (para testar no USB) 
 consumo com a bateria instalada.
 - Sem sons de interface: o Dial **não tem alto-falante**, só a saída de 3,5 mm. O feedback da UI é o háptico.
 
-## Fase 5: Utilitários, desk companion, áudio e conversa (prioridade mais baixa)
+## Fase 5: Utilitários, desk companion, áudio e conversa (fechada)
+
+**Fase 5: fechada (dez/2026).** Ficou o que já está feito: Lanterna, Timer e Mesa (HID por BLE, tocando
+agora e avisos). O áudio, a conversa com o Claude e o modo USB ficam fora por ora, com os registros
+abaixo caso voltem. Daqui em diante o foco é melhorar o que já existe, com base nos testes do dono.
 
 - **Lanterna (v0.18.0):** tela inteira branca ou vermelha (vermelho preserva a visão noturna). O knob
   muda o brilho, e o nível aparece em barras no anel. O toque alterna a cor. A tela não apaga enquanto
@@ -212,10 +216,10 @@ consumo com a bateria instalada.
   muda os minutos (1 a 99; girando rápido, de 5 em 5). O botão inicia ou pausa, e o ↺ volta ao tempo
   ajustado. Continua contando com o app fechado. No fim, a tela acende e o Dial vibra a cada segundo
   até um toque ou giro (ou por 30 s).
-- **Áudio pela saída de 3,5 mm** (DAC no DialCore, cues gravados na partição `cues`): só para usos em
+- **(fora por ora) Áudio pela saída de 3,5 mm** (DAC no DialCore, cues gravados na partição `cues`): só para usos em
   que faz sentido ter fone ou caixa plugados. Ideias: alarme do timer no que estiver plugado, gerador de
   tom para testar fone/caixa/cabo, e alertas do HA (campainha, alarme) tocados no Dial.
-- **Conversa com o Claude:** tela de chat com respostas curtas. Caminho preferido: passar pelo agente de
+- **(fora por ora) Conversa com o Claude:** tela de chat com respostas curtas. Caminho preferido: passar pelo agente de
   conversa do Home Assistant (sem chave de API no Dial); alternativa: API direta, com a chave guardada
   como os tokens do HA (fora dos pacotes). Entrada por texto pela WebUI/iPad e respostas prontas no
   knob; voz só se o hardware tiver microfone utilizável (a confirmar).
@@ -232,7 +236,7 @@ consumo com a bateria instalada.
      AMS dá título, artista e progresso da música e aceita comandos (play, volume, pular); o ANCS
      manda as notificações (mensagem, ligação, lembrete) para o Dial mostrar, com aceitar/recusar ou
      limpar no toque. Filtro por app para não virar ruído.
-  3. **USB (modo alternativo):** o S3 como teclado/mouse USB (TinyUSB) ligado no USB-C do iPad, que
+  3. **(fora por ora) USB (modo alternativo):** o S3 como teclado/mouse USB (TinyUSB) ligado no USB-C do iPad, que
      também alimenta o Dial. Conflita com o C6 no USB (H9): é um modo em Ajustes, um ou outro.
   **v0.16.0 (item 1, falta testar com o iPad):** app **Mesa** no launcher. O DialCore anuncia "Dial"
   como mouse + teclado + teclas de mídia (HID sobre GATT, pareamento "just works" com vínculo guardado,
