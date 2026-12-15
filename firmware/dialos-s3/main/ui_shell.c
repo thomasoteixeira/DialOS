@@ -11,6 +11,7 @@
 #include "screen.h"
 #include "idle.h"
 #include "ui.h"
+#include "timer.h"
 #include "zp.h"
 
 static lv_obj_t *s_launcher;
@@ -334,5 +335,6 @@ void ui_shell_build(void)
     lv_timer_create(ota_overlay_tick, 150, NULL);
     screen_policy_start();
     idle_start();
+    tmr_start_engine();
     dial_ui_set_knob_cb(knob_router);
 }

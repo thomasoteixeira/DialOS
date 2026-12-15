@@ -205,10 +205,13 @@ consumo com a bateria instalada.
 
 ## Fase 5: Utilitários, desk companion, áudio e conversa (prioridade mais baixa)
 
-- **Lanterna:** tela inteira branca ou vermelha (vermelho preserva a visão noturna), brilho no knob,
-  toque alterna a cor; volta ao brilho anterior ao sair.
-- **Timer:** knob ajusta minutos/segundos no anel, toque inicia/pausa; aviso por háptico mesmo com outro
-  app aberto; continua contando em segundo plano.
+- **Lanterna (v0.18.0):** tela inteira branca ou vermelha (vermelho preserva a visão noturna). O knob
+  muda o brilho, e o nível aparece em barras no anel. O toque alterna a cor. A tela não apaga enquanto
+  o app está aberto, e ao sair o brilho volta ao normal.
+- **Timer (v0.18.0):** o tempo restante aparece no anel (30 barras) e mm:ss no centro. Parado, o knob
+  muda os minutos (1 a 99; girando rápido, de 5 em 5). O botão inicia ou pausa, e o ↺ volta ao tempo
+  ajustado. Continua contando com o app fechado. No fim, a tela acende e o Dial vibra a cada segundo
+  até um toque ou giro (ou por 30 s).
 - **Áudio pela saída de 3,5 mm** (DAC no DialCore, cues gravados na partição `cues`): só para usos em
   que faz sentido ter fone ou caixa plugados. Ideias: alarme do timer no que estiver plugado, gerador de
   tom para testar fone/caixa/cabo, e alertas do HA (campainha, alarme) tocados no Dial.
