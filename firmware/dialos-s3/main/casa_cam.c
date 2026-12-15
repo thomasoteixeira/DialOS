@@ -141,6 +141,7 @@ void cam_set(const char *id, int max_w)
 {
     if (!s_mtx) return;
     lock();
+    if (strcmp(s_want, id ? id : "")) s_err[0] = 0; /* an error was about the other camera */
     snprintf(s_want, sizeof(s_want), "%s", id ? id : "");
     s_want_w = max_w;
     unlock();

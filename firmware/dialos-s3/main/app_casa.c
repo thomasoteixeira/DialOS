@@ -1331,7 +1331,7 @@ static void cam_label(void)
     if (!shown && err[0]) snprintf(m, sizeof(m), "%.28s · %s", c->name, err);
     else if (!shown) snprintf(m, sizeof(m), "%.28s · carregando…", c->name);
     else snprintf(m, sizeof(m), "%.20s · %.28s", c->group, c->name);
-    lv_label_set_text(s_cam_lbl, m);
+    if (strcmp(lv_label_get_text(s_cam_lbl), m)) lv_label_set_text(s_cam_lbl, m);
 }
 
 /* the window: inside the ring, or the whole screen */
@@ -1409,6 +1409,7 @@ static void push(view_t v, int room, const char *id)
     l->v = v;
     l->room = room;
     if (id) snprintf(l->id, sizeof(l->id), "%s", id);
+    if (v == V_CAMFULL && s_depth >= 2) l->sel = s_st[s_depth - 2].sel; /* the camera in focus */
     dial_haptic_play(DIAL_HAPTIC_CLICK);
     if (v == V_LIGHTS) {
         if (room < 0) ha_watch_lights(s_house, NULL, 0);
@@ -1695,12 +1696,7 @@ static void do_tap(void)
     case V_ENER:
         break;
     case V_CAMS:
-        if (r) {
-            int sel = t->sel;
-            push(V_CAMFULL, 0, NULL);
-            top()->sel = sel;
-            render();
-        }
+        if (r) push(V_CAMFULL, 0, NULL);
         break;
     case V_CAMFULL:
         pop();
