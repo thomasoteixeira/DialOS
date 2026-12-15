@@ -12,6 +12,12 @@
  *   -> event (meta)           <- subscribe_entities with that list
  *   -> event {a, c, r}        cache: add / change (diff) / remove
  *
+ * Energy (from the HA energy dashboard settings):
+ *                             <- energy/get_prefs
+ *   -> result (prefs)         <- render_template "discover" (one shot: battery %, grid phases)
+ *   -> event (discover)       <- render_template "energy" with those ids, kept live
+ *                             <- recorder/statistic_during_period (today), every 5 min
+ *
  * Watch (the lights of one room, only while the Casa app shows it):
  *                             <- render_template "watch" (one shot: the ids)
  *   -> event (watch)          <- subscribe_entities with those ids (a second subscription)
@@ -20,6 +26,7 @@
 
 #include "esp_attr.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,6 +115,16 @@ typedef struct {
     /* entities the installed app packages use (mtx) */
     char extra[HA_MAX_EXTRA][64];
     int n_extra;
+
+    /* energy: ids from the HA energy settings, numbers from a live template */
+    int en_prefs_id, en_disc_id, en_tpl_id;
+    char en_pv[64], en_grid[64], en_bat[64];
+    char en_stat[5][64]; /* today: pv, import, export, battery discharge, battery charge */
+    int en_stat_id[5];
+    char en_loads[HA_MAX_LOADS][64];
+    int n_en_loads;
+    int64_t en_stat_us;
+    ha_energy_t en; /* mtx */
 
     int64_t rx_us; /* when the message being handled arrived */
     int64_t ev_us; /* when the last entity change arrived (event -> pixel) */
@@ -435,15 +452,21 @@ static void unsubscribe(house_t *h, int *sub)
 }
 
 /* render_template subscription; the template goes through cJSON for the escaping. */
-static int send_template(house_t *h, const char *tpl)
+static int send_template_vars(house_t *h, const char *tpl, cJSON *vars)
 {
     int id = h->next_id++;
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "id", id);
     cJSON_AddStringToObject(o, "type", "render_template");
     cJSON_AddStringToObject(o, "template", tpl);
+    if (vars) cJSON_AddItemToObject(o, "variables", vars);
     ws_send_json(h, o);
     return id;
+}
+
+static int send_template(house_t *h, const char *tpl)
+{
+    return send_template_vars(h, tpl, NULL);
 }
 
 /* Watched lights: in the cache (watch_idx set) and in their own subscription. */
@@ -736,6 +759,235 @@ static void on_template_result(house_t *h, const cJSON *res)
     cJSON_Delete(parsed);
 }
 
+/* ------------------------------------------------------------ energy */
+
+static void copy_id(char *dst, size_t n, const cJSON *v)
+{
+    dst[0] = 0;
+    if (cJSON_IsString(v) && safe_id(v->valuestring) && strlen(v->valuestring) < n) strcpy(dst, v->valuestring);
+}
+
+static const cJSON *first_of(const cJSON *arr)
+{
+    return cJSON_IsArray(arr) ? cJSON_GetArrayItem(arr, 0) : NULL;
+}
+
+/* power: "stat_rate", or "power_config": {"stat_rate"} (newer HA) */
+static const cJSON *rate_of(const cJSON *src)
+{
+    const cJSON *r = cJSON_GetObjectItem(src, "stat_rate");
+    if (cJSON_IsString(r)) return r;
+    return cJSON_GetObjectItem(cJSON_GetObjectItem(src, "power_config"), "stat_rate");
+}
+
+static void energy_stats(house_t *h)
+{
+    h->en_stat_us = esp_timer_get_time();
+    for (int i = 0; i < 5; i++) {
+        h->en_stat_id[i] = 0;
+        if (!h->en_stat[i][0]) continue;
+        char m[200];
+        h->en_stat_id[i] = h->next_id++;
+        snprintf(m, sizeof(m),
+                 "{\"id\":%d,\"type\":\"recorder/statistic_during_period\",\"statistic_id\":\"%s\","
+                 "\"calendar\":{\"period\":\"day\"},\"types\":[\"change\"],\"units\":{\"energy\":\"kWh\"}}",
+                 h->en_stat_id[i], h->en_stat[i]);
+        ws_send(h, m);
+    }
+}
+
+static void energy_request(house_t *h)
+{
+    unsubscribe(h, &h->en_disc_id);
+    unsubscribe(h, &h->en_tpl_id);
+    h->en_prefs_id = h->next_id++;
+    char m[64];
+    snprintf(m, sizeof(m), "{\"id\":%d,\"type\":\"energy/get_prefs\"}", h->en_prefs_id);
+    ws_send(h, m);
+}
+
+static cJSON *id_or_null(const char *id)
+{
+    return id[0] ? cJSON_CreateString(id) : cJSON_CreateNull();
+}
+
+/* The live template: only the ids it names, so HA re-renders it only when they change. */
+static void energy_subscribe(house_t *h, const char *soc, const cJSON *ph)
+{
+    unsubscribe(h, &h->en_tpl_id);
+    cJSON *v = cJSON_CreateObject();
+    cJSON_AddItemToObject(v, "pv", id_or_null(h->en_pv));
+    cJSON_AddItemToObject(v, "grid", id_or_null(h->en_grid));
+    cJSON_AddItemToObject(v, "bat", id_or_null(h->en_bat));
+    cJSON_AddItemToObject(v, "soc", id_or_null(soc));
+    cJSON *a = cJSON_AddArrayToObject(v, "ph");
+    const cJSON *it;
+    int n = 0;
+    cJSON_ArrayForEach(it, ph)
+    {
+        if (n < 3 && cJSON_IsString(it) && safe_id(it->valuestring)) {
+            cJSON_AddItemToArray(a, cJSON_CreateString(it->valuestring));
+            n++;
+        }
+    }
+    a = cJSON_AddArrayToObject(v, "loads");
+    for (int i = 0; i < h->n_en_loads; i++) cJSON_AddItemToArray(a, cJSON_CreateString(h->en_loads[i]));
+    h->en_tpl_id = send_template_vars(
+        h,
+        "{%- macro p(e) -%}{%- if e and states(e) | is_number -%}"
+        "{{ (states(e) | float * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1)) | round(0) | int }}"
+        "{%- else -%}null{%- endif -%}{%- endmacro -%}"
+        "{\"pv\":{{ p(pv) }},\"grid\":{{ p(grid) }},\"bat\":{{ p(bat) }},"
+        "\"soc\":{{ (states(soc) | float | round(0) | int) if soc and states(soc) | is_number else 'null' }},"
+        "\"ph\":[{%- for e in ph -%}{{ p(e) }}{{ ',' if not loop.last }}{%- endfor -%}],"
+        "\"loads\":[{%- for e in loads -%}[{{ (state_attr(e, 'friendly_name') or e)"
+        " | regex_replace('^\\\\[[^\\\\]]*\\\\] *', '') | truncate(24, true, '', 0) | tojson }},{{ p(e) }}]"
+        "{{ ',' if not loop.last }}{%- endfor -%}]}",
+        v);
+}
+
+static void on_energy_prefs(house_t *h, const cJSON *r)
+{
+    h->en_prefs_id = 0;
+    h->en_pv[0] = h->en_grid[0] = h->en_bat[0] = 0;
+    for (int i = 0; i < 5; i++) h->en_stat[i][0] = 0;
+    h->n_en_loads = 0;
+    const cJSON *g = first_of(cJSON_GetObjectItem(r, "grid_sources"));
+    if (g) {
+        copy_id(h->en_grid, sizeof(h->en_grid), rate_of(g));
+        const cJSON *from = cJSON_GetObjectItem(g, "stat_energy_from");
+        const cJSON *to = cJSON_GetObjectItem(g, "stat_energy_to");
+        if (!from) from = cJSON_GetObjectItem(first_of(cJSON_GetObjectItem(g, "flow_from")), "stat_energy_from");
+        if (!to) to = cJSON_GetObjectItem(first_of(cJSON_GetObjectItem(g, "flow_to")), "stat_energy_to");
+        copy_id(h->en_stat[1], sizeof(h->en_stat[1]), from);
+        copy_id(h->en_stat[2], sizeof(h->en_stat[2]), to);
+    }
+    const cJSON *s = first_of(cJSON_GetObjectItem(r, "solar_sources"));
+    if (s) {
+        copy_id(h->en_pv, sizeof(h->en_pv), rate_of(s));
+        copy_id(h->en_stat[0], sizeof(h->en_stat[0]), cJSON_GetObjectItem(s, "stat_energy_from"));
+    }
+    const cJSON *b = first_of(cJSON_GetObjectItem(r, "battery_sources"));
+    if (b) {
+        copy_id(h->en_bat, sizeof(h->en_bat), rate_of(b));
+        copy_id(h->en_stat[3], sizeof(h->en_stat[3]), cJSON_GetObjectItem(b, "stat_energy_from"));
+        copy_id(h->en_stat[4], sizeof(h->en_stat[4]), cJSON_GetObjectItem(b, "stat_energy_to"));
+    }
+    const cJSON *d;
+    cJSON_ArrayForEach(d, cJSON_GetObjectItem(r, "device_consumption"))
+    {
+        if (h->n_en_loads >= HA_MAX_LOADS) break;
+        copy_id(h->en_loads[h->n_en_loads], sizeof(h->en_loads[0]), rate_of(d));
+        if (h->en_loads[h->n_en_loads][0]) h->n_en_loads++;
+    }
+    bool any = h->en_pv[0] || h->en_grid[0] || h->en_bat[0];
+    lock(h);
+    memset(&h->en, 0, sizeof(h->en));
+    h->en.t_pv = h->en.t_imp = h->en.t_exp = h->en.t_bd = h->en.t_bc = h->en.t_home = NAN;
+    h->gen++;
+    unlock(h);
+    if (!any) return;
+    /* battery % (on the battery's device) and the phases of the grid meter (same id prefix) */
+    cJSON *v = cJSON_CreateObject();
+    cJSON_AddItemToObject(v, "grid", id_or_null(h->en_grid));
+    cJSON_AddItemToObject(v, "bat", id_or_null(h->en_bat));
+    h->en_disc_id = send_template_vars(
+        h,
+        "{%- set soc = ((device_entities(device_id(bat)) | select('is_state_attr', 'device_class', 'battery')"
+        " | list) + [''])[0] if bat and device_id(bat) else '' -%}"
+        "{%- set pre = (grid or '') | regex_replace('_power$', '') -%}"
+        "{%- set ph = (states.sensor | selectattr('entity_id', 'search', '^' ~ pre ~ '_')"
+        " | selectattr('attributes.device_class', 'eq', 'power') | map(attribute='entity_id')"
+        " | reject('eq', grid) | sort | list)[:3] if grid else [] -%}"
+        "{{ {'soc': soc, 'ph': ph} | tojson }}",
+        v);
+    energy_stats(h);
+}
+
+static void on_energy_disc(house_t *h, const cJSON *res)
+{
+    unsubscribe(h, &h->en_disc_id); /* one shot */
+    cJSON *parsed = NULL;
+    if (cJSON_IsString(res)) res = parsed = cJSON_Parse(res->valuestring);
+    char soc[64];
+    copy_id(soc, sizeof(soc), cJSON_GetObjectItem(res, "soc"));
+    energy_subscribe(h, soc, cJSON_GetObjectItem(res, "ph"));
+    cJSON_Delete(parsed);
+}
+
+static bool get_w(const cJSON *o, const char *k, int32_t *out)
+{
+    const cJSON *v = k ? cJSON_GetObjectItem(o, k) : o;
+    if (!cJSON_IsNumber(v)) return false;
+    *out = (int32_t)v->valuedouble;
+    return true;
+}
+
+static void on_energy_result(house_t *h, const cJSON *res)
+{
+    cJSON *parsed = NULL;
+    if (cJSON_IsString(res)) res = parsed = cJSON_Parse(res->valuestring);
+    if (cJSON_IsObject(res)) {
+        lock(h);
+        ha_energy_t *e = &h->en;
+        e->has_pv = get_w(res, "pv", &e->pv);
+        e->has_grid = get_w(res, "grid", &e->grid);
+        e->has_bat = get_w(res, "bat", &e->bat);
+        int32_t soc = 0;
+        e->has_soc = get_w(res, "soc", &soc);
+        e->soc = (int8_t)(soc < 0 ? 0 : soc > 100 ? 100 : soc);
+        e->home = (e->has_pv ? e->pv : 0) + (e->has_grid ? e->grid : 0) + (e->has_bat ? e->bat : 0);
+        if (e->home < 0) e->home = 0;
+        e->n_ph = 0;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, cJSON_GetObjectItem(res, "ph"))
+        {
+            if (e->n_ph < 3 && get_w(it, NULL, &e->ph[e->n_ph])) e->n_ph++;
+        }
+        e->n_loads = 0;
+        cJSON_ArrayForEach(it, cJSON_GetObjectItem(res, "loads"))
+        {
+            if (e->n_loads >= HA_MAX_LOADS) break;
+            snprintf(e->loads[e->n_loads].name, sizeof(e->loads[0].name), "%s", str_at(it, 0));
+            if (!get_w(cJSON_GetArrayItem(it, 1), NULL, &e->loads[e->n_loads].w)) e->loads[e->n_loads].w = INT32_MIN;
+            e->n_loads++;
+        }
+        e->ok = e->has_pv || e->has_grid || e->has_bat;
+        h->gen++;
+        unlock(h);
+    }
+    cJSON_Delete(parsed);
+}
+
+static void on_energy_stat(house_t *h, int i, const cJSON *r)
+{
+    h->en_stat_id[i] = 0;
+    const cJSON *c = cJSON_GetObjectItem(r, "change");
+    lock(h);
+    ha_energy_t *e = &h->en;
+    float *t[5] = {&e->t_pv, &e->t_imp, &e->t_exp, &e->t_bd, &e->t_bc};
+    *t[i] = cJSON_IsNumber(c) ? (float)c->valuedouble : NAN;
+    float sum = 0;
+    bool any = false;
+    for (int k = 0; k < 5; k++) {
+        if (isnan(*t[k])) continue;
+        any = true;
+        sum += (k == 2 || k == 4) ? -*t[k] : *t[k]; /* export and battery charge leave the house */
+    }
+    e->has_today = any;
+    e->t_home = any && sum > 0 ? sum : (any ? 0 : NAN);
+    h->gen++;
+    unlock(h);
+}
+
+static int energy_stat_index(house_t *h, int id)
+{
+    for (int i = 0; id && i < 5; i++) {
+        if (h->en_stat_id[i] == id) return i;
+    }
+    return -1;
+}
+
 static void on_message(house_t *h, const char *data, size_t len)
 {
     cJSON *m = cJSON_ParseWithLength(data, len);
@@ -763,6 +1015,7 @@ static void on_message(house_t *h, const char *data, size_t len)
         request_meta(h);
         request_rooms(h);
         if (h->watch_on) watch_request(h);
+        energy_request(h);
     } else if (!strcmp(t, "auth_invalid")) {
         set_conn(h, HA_AUTH_FAILED, "token recusado: troque em dialos.local");
         ESP_LOGW(TAG, "%s: token refused", s_names[h->house]);
@@ -772,8 +1025,14 @@ static void on_message(house_t *h, const char *data, size_t len)
         else if (id && id == h->tpl_id) on_template_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->rooms_id) on_rooms_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->watch_tpl_id) on_watch_result(h, cJSON_GetObjectItem(ev, "result"));
+        else if (id && id == h->en_disc_id) on_energy_disc(h, cJSON_GetObjectItem(ev, "result"));
+        else if (id && id == h->en_tpl_id) on_energy_result(h, cJSON_GetObjectItem(ev, "result"));
     } else if (!strcmp(t, "result")) {
-        if (!cJSON_IsTrue(cJSON_GetObjectItem(m, "success"))) {
+        bool ok = cJSON_IsTrue(cJSON_GetObjectItem(m, "success"));
+        int si = energy_stat_index(h, id);
+        if (ok && id && id == h->en_prefs_id) on_energy_prefs(h, cJSON_GetObjectItem(m, "result"));
+        else if (ok && si >= 0) on_energy_stat(h, si, cJSON_GetObjectItem(m, "result"));
+        if (!ok) {
             const cJSON *err = cJSON_GetObjectItem(cJSON_GetObjectItem(m, "error"), "message");
             const char *em = cJSON_IsString(err) ? err->valuestring : "erro";
             ESP_LOGW(TAG, "%s: request %d failed: %s", s_names[h->house], id, em);
@@ -782,6 +1041,14 @@ static void on_message(house_t *h, const char *data, size_t len)
                 h->meta_failed = true;
                 if (h->ents_cfg[0]) subscribe_cfg(h); /* no areas, but the list still works */
                 else set_conn(h, HA_ONLINE, "rótulos exigem HA 2024.4+: liste as entidades em dialos.local");
+            } else if (id == h->en_prefs_id || si >= 0) {
+                if (id == h->en_prefs_id) h->en_prefs_id = 0; /* no energy dashboard (or no rights): no Energia */
+                else h->en_stat_id[si] = 0;
+            } else if (id == h->en_disc_id) {
+                h->en_disc_id = 0;
+                energy_subscribe(h, "", NULL); /* without the battery % and phases */
+            } else if (id == h->en_tpl_id) {
+                h->en_tpl_id = 0;
             } else if (id == h->rooms_id || id == h->watch_tpl_id) {
                 if (id == h->rooms_id) h->rooms_id = 0; /* no rooms: the lights come from the panel only */
                 else h->watch_tpl_id = 0, h->watch_ready = true;
@@ -806,6 +1073,8 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
         h->next_id = 1;
         h->sub_id = h->tpl_id = h->rooms_id = h->watch_tpl_id = h->watch_sub_id = 0;
+        h->en_prefs_id = h->en_disc_id = h->en_tpl_id = 0;
+        memset(h->en_stat_id, 0, sizeof(h->en_stat_id));
         h->have_base = false;
         h->watch_ready = false;
         xSemaphoreGiveRecursive(h->proto);
@@ -959,6 +1228,12 @@ static void engine_task(void *arg)
                 /* A refused token will not get better by retrying. */
                 if (h->conn == HA_AUTH_FAILED && esp_websocket_client_is_connected(h->ws)) {
                     esp_websocket_client_stop(h->ws);
+                }
+                /* today's energy: HA statistics move every 5 min */
+                if (h->conn == HA_ONLINE && h->en.ok && esp_timer_get_time() - h->en_stat_us > 300000000LL) {
+                    xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
+                    energy_stats(h);
+                    xSemaphoreGiveRecursive(h->proto);
                 }
                 continue;
             }
@@ -1165,4 +1440,14 @@ void ha_unwatch(int house)
 bool ha_watch_ready(int house)
 {
     return house >= 0 && house < HA_HOUSES && s_h[house].watch_ready;
+}
+
+bool ha_energy(int house, ha_energy_t *out)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx) return false;
+    house_t *h = &s_h[house];
+    lock(h);
+    *out = h->en;
+    unlock(h);
+    return out->ok;
 }

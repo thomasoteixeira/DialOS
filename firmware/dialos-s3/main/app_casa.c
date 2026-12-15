@@ -7,6 +7,8 @@
  *   Luzes       rooms (bars by floor: share of lights on), then the lights of
  *               one room (bars: brightness), then the brightness ring
  *   Clima       air conditioners (bars by floor), then the temperature ring
+ *   Energia     pages in slices: Agora, Bateria, Hoje, Fases, Cargas (what the
+ *               HA energy dashboard has; nothing to set up on the Dial)
  *   Segurança   alarm (arm: one tap; disarm: Dial PIN), gates and locks (hold
  *               to open, no PIN unless HA asks for a code)
  *   Mídia       players; one player opens straight in the volume ring
@@ -30,7 +32,7 @@
 
 /* ------------------------------------------------------------ categories */
 
-typedef enum { CAT_LUZ, CAT_CLIMA, CAT_SEG, CAT_MIDIA, CAT_UTIL, CAT_N } cat_t;
+typedef enum { CAT_LUZ, CAT_CLIMA, CAT_ENER, CAT_SEG, CAT_MIDIA, CAT_UTIL, CAT_N } cat_t;
 
 static const struct {
     const char *name;
@@ -39,6 +41,7 @@ static const struct {
 } CATS[CAT_N] = {
     [CAT_LUZ] = {"Luzes", DIAL_SYM_BULB, 0xFFC24A},
     [CAT_CLIMA] = {"Clima", DIAL_SYM_THERMO, 0x4AA3FF},
+    [CAT_ENER] = {"Energia", LV_SYMBOL_CHARGE, 0x3DDC97},
     [CAT_SEG] = {"Segurança", DIAL_SYM_SHIELD, 0xFF5D6C},
     [CAT_MIDIA] = {"Mídia", LV_SYMBOL_AUDIO, 0xFF7EC2},
     [CAT_UTIL] = {"Utilidades", DIAL_SYM_PLUG, 0xC9D36A},
@@ -51,7 +54,21 @@ static const struct {
 
 /* ------------------------------------------------------------ state */
 
-typedef enum { V_HOME, V_ROOMS, V_LIGHTS, V_CLIMA, V_SEC, V_ALARM, V_PIN, V_MEDIA, V_UTIL, V_EDIT } view_t;
+typedef enum { V_HOME, V_ROOMS, V_LIGHTS, V_CLIMA, V_ENER, V_SEC, V_ALARM, V_PIN, V_MEDIA, V_UTIL, V_EDIT } view_t;
+
+/* Energia pages */
+typedef enum { EP_NOW, EP_BAT, EP_TODAY, EP_PHASES, EP_LOADS, EP_N } epage_t;
+static const struct {
+    const char *name;
+    const char *icon;
+    uint32_t color;
+} EPAGES[EP_N] = {
+    [EP_NOW] = {"Agora", LV_SYMBOL_CHARGE, 0x3DDC97},
+    [EP_BAT] = {"Bateria", LV_SYMBOL_BATTERY_FULL, 0x5BD1D7},
+    [EP_TODAY] = {"Hoje", LV_SYMBOL_LIST, 0xFFC24A},
+    [EP_PHASES] = {"Fases", LV_SYMBOL_SHUFFLE, 0x4AA3FF},
+    [EP_LOADS] = {"Cargas", DIAL_SYM_PLUG, 0xC9D36A},
+};
 
 typedef struct {
     view_t v;
@@ -82,9 +99,10 @@ static int s_n_rooms;
 static char s_floors[6][24]; /* floor order, from the rooms template */
 static int s_n_floors;
 static uint32_t s_gen;
+static ha_energy_t s_en;
 
 /* what the ring shows now */
-typedef enum { R_CAT, R_ALL, R_ROOM, R_ENT, R_OPT, R_DIGIT } ref_kind_t;
+typedef enum { R_CAT, R_ALL, R_ROOM, R_ENT, R_OPT, R_DIGIT, R_PAGE } ref_kind_t;
 typedef struct {
     uint8_t kind;
     int16_t idx;
@@ -279,6 +297,39 @@ static void dec1(float v, char *out, size_t n)
     snprintf(out, n, "%d,%d", t / 10, abs(t % 10));
 }
 
+/* 380 -> "380" + "W"; 2400 -> "2,4" + "kW" (dial_font_56 has digits and the comma only) */
+static const char *pw(int32_t w, char *out, size_t n)
+{
+    int32_t a = w < 0 ? -w : w;
+    if (a < 1000) {
+        snprintf(out, n, "%s%d", w < 0 ? "-" : "", (int)a);
+        return "W";
+    }
+    char b[16];
+    dec1(a / 1000.0f, b, sizeof(b));
+    snprintf(out, n, "%s%.12s", w < 0 ? "-" : "", b);
+    return "kW";
+}
+
+static void pw_text(int32_t w, char *out, size_t n)
+{
+    char b[16];
+    const char *u = pw(w, b, sizeof(b));
+    snprintf(out, n, "%s %s", b, u);
+}
+
+static bool page_has(int p)
+{
+    switch (p) {
+    case EP_NOW: return s_en.ok;
+    case EP_BAT: return s_en.has_bat || s_en.has_soc;
+    case EP_TODAY: return s_en.has_today;
+    case EP_PHASES: return s_en.n_ph >= 2;
+    case EP_LOADS: return s_en.n_loads > 0;
+    default: return false;
+    }
+}
+
 static ha_entity_t *ent(const char *id)
 {
     for (int i = 0; i < s_n_ent; i++) {
@@ -459,7 +510,9 @@ static ring_mode_t items_for(const level_t *t)
         int on, ron;
         lights_total(&on, &ron);
         for (int c = 0; c < CAT_N; c++) {
-            bool have = c == CAT_LUZ ? (s_n_rooms > 0 || count_cat(CAT_LUZ) > 0) : count_cat(c) > 0;
+            bool have = c == CAT_LUZ    ? (s_n_rooms > 0 || count_cat(CAT_LUZ) > 0)
+                        : c == CAT_ENER ? s_en.ok
+                                        : count_cat(c) > 0;
             if (!have) continue;
             memset(&it, 0, sizeof(it));
             it.color = CATS[c].color;
@@ -470,6 +523,11 @@ static ring_mode_t items_for(const level_t *t)
                 act += is_active(&s_ent[i]);
             }
             if (c == CAT_LUZ) snprintf(it.val, sizeof(it.val), "%d", on);
+            else if (c == CAT_ENER) {
+                char b[12];
+                const char *u = pw(s_en.home, b, sizeof(b));
+                snprintf(it.val, sizeof(it.val), "%.5s%s", b, u[0] == 'k' ? "k" : "");
+            }
             else if (c == CAT_SEG) {
                 const char *w = "ok";
                 for (int i = 0; i < s_n_ent; i++) {
@@ -547,6 +605,35 @@ static ring_mode_t items_for(const level_t *t)
         }
         return RING_BARS;
     }
+    case V_ENER:
+        for (int p = 0; p < EP_N; p++) {
+            if (!page_has(p)) continue;
+            memset(&it, 0, sizeof(it));
+            it.color = EPAGES[p].color;
+            it.icon = EPAGES[p].icon;
+            char b[12];
+            const char *u;
+            switch (p) {
+            case EP_NOW:
+                u = pw(s_en.home, b, sizeof(b));
+                snprintf(it.val, sizeof(it.val), "%.5s%s", b, u[0] == 'k' ? "k" : "");
+                break;
+            case EP_BAT:
+                if (s_en.has_soc) snprintf(it.val, sizeof(it.val), "%d%%", s_en.soc);
+                break;
+            case EP_TODAY:
+                if (!isnan(s_en.t_pv)) dec1(s_en.t_pv, it.val, sizeof(it.val));
+                break;
+            case EP_PHASES:
+                snprintf(it.val, sizeof(it.val), "%u", (unsigned)(uint8_t)s_en.n_ph);
+                break;
+            case EP_LOADS:
+                snprintf(it.val, sizeof(it.val), "%u", (unsigned)(uint8_t)s_en.n_loads);
+                break;
+            }
+            add_item(R_PAGE, p, &it);
+        }
+        return RING_SLICES;
     case V_SEC:
     case V_MEDIA:
     case V_UTIL: {
@@ -690,6 +777,16 @@ static void home_center(center_t *c, cat_t cat)
         }
         break;
     }
+    case CAT_ENER: {
+        char t[24];
+        pw_text(s_en.home, t, sizeof(t));
+        snprintf(c->sub, sizeof(c->sub), "casa %s", t);
+        if (s_en.has_pv) {
+            pw_text(s_en.pv, t, sizeof(t));
+            snprintf(c->sub2, sizeof(c->sub2), "solar %s", t);
+        }
+        break;
+    }
     case CAT_SEG: {
         int closed = 0, n = 0;
         for (int i = 0; i < s_n_ent; i++) {
@@ -742,6 +839,99 @@ static void climate_line(const ha_entity_t *e, char *out, size_t n)
 }
 
 static void editor_value_text(char *big, size_t n);
+
+static void kwh(float v, char *out, size_t n)
+{
+    if (isnan(v)) snprintf(out, n, "—");
+    else dec1(v, out, n);
+}
+
+static void energy_center(epage_t p, center_t *c)
+{
+    char b[16], t[24];
+    const char *u;
+    snprintf(c->kick, sizeof(c->kick), "%s", EPAGES[p].name);
+    c->color = EPAGES[p].color;
+    switch (p) {
+    case EP_NOW:
+        u = pw(s_en.home, c->big, sizeof(c->big));
+        snprintf(c->sub, sizeof(c->sub), "%s na casa", u);
+        if (s_en.has_pv) {
+            pw_text(s_en.pv, t, sizeof(t));
+            snprintf(c->sub2, sizeof(c->sub2), "solar %s", t);
+        }
+        if (s_en.has_grid) {
+            pw_text(s_en.grid < 0 ? -s_en.grid : s_en.grid, t, sizeof(t));
+            if (s_en.grid < -20) snprintf(c->hint, sizeof(c->hint), "exportando %s", t);
+            else if (s_en.grid > 20) snprintf(c->hint, sizeof(c->hint), "importando %s", t);
+            else snprintf(c->hint, sizeof(c->hint), "rede parada");
+            c->hint_color = s_en.grid > 20 ? C_WARN : C_OK;
+        }
+        break;
+    case EP_BAT:
+        if (s_en.has_soc) snprintf(c->big, sizeof(c->big), "%d%%", s_en.soc);
+        else snprintf(c->bigt, sizeof(c->bigt), "Bateria");
+        if (s_en.has_bat) {
+            pw_text(s_en.bat < 0 ? -s_en.bat : s_en.bat, t, sizeof(t));
+            if (s_en.bat < -20) snprintf(c->sub, sizeof(c->sub), "carregando %s", t);
+            else if (s_en.bat > 20) snprintf(c->sub, sizeof(c->sub), "descarregando %s", t);
+            else snprintf(c->sub, sizeof(c->sub), "parada");
+        }
+        if (s_en.has_today && (!isnan(s_en.t_bc) || !isnan(s_en.t_bd))) {
+            char a[12];
+            kwh(s_en.t_bc, a, sizeof(a));
+            kwh(s_en.t_bd, b, sizeof(b));
+            snprintf(c->sub2, sizeof(c->sub2), "hoje +%s / -%s kWh", a, b);
+        }
+        break;
+    case EP_TODAY:
+        if (!isnan(s_en.t_pv)) {
+            dec1(s_en.t_pv, c->big, sizeof(c->big));
+            snprintf(c->sub, sizeof(c->sub), "kWh gerados");
+        } else {
+            kwh(s_en.t_home, c->big, sizeof(c->big));
+            snprintf(c->sub, sizeof(c->sub), "kWh na casa");
+        }
+        if (!isnan(s_en.t_pv) && !isnan(s_en.t_home)) {
+            kwh(s_en.t_home, b, sizeof(b));
+            snprintf(c->sub2, sizeof(c->sub2), "casa %s kWh", b);
+        }
+        if (!isnan(s_en.t_exp) || !isnan(s_en.t_imp)) {
+            char a[12];
+            kwh(s_en.t_exp, a, sizeof(a));
+            kwh(s_en.t_imp, b, sizeof(b));
+            snprintf(c->hint, sizeof(c->hint), "exportou %.10s · importou %.10s", a, b);
+        }
+        break;
+    case EP_PHASES: {
+        int32_t sum = 0;
+        size_t l = 0;
+        for (int i = 0; i < s_en.n_ph; i++) {
+            sum += s_en.ph[i];
+            u = pw(s_en.ph[i], b, sizeof(b));
+            l += (size_t)snprintf(c->sub + l, sizeof(c->sub) - l, "%s%c %s", i ? " · " : "", 'A' + i, b);
+            if (l >= sizeof(c->sub)) break;
+        }
+        (void)u;
+        pw_text(sum, c->bigt, sizeof(c->bigt));
+        snprintf(c->sub2, sizeof(c->sub2), "%s", sum < 0 ? "negativo = exportando" : "da rede");
+        break;
+    }
+    case EP_LOADS: {
+        char *lines[3] = {c->sub, c->sub2, c->hint};
+        size_t sizes[3] = {sizeof(c->sub), sizeof(c->sub2), sizeof(c->hint)};
+        for (int i = 0; i < s_en.n_loads && i < 3; i++) {
+            if (s_en.loads[i].w == INT32_MIN) snprintf(t, sizeof(t), "—");
+            else pw_text(s_en.loads[i].w, t, sizeof(t));
+            snprintf(lines[i], sizes[i], "%.24s %s", s_en.loads[i].name, t);
+        }
+        c->hint_color = 0xC5CCD8;
+        break;
+    }
+    default:
+        break;
+    }
+}
 
 static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
 {
@@ -846,6 +1036,9 @@ static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
         snprintf(c->hint, sizeof(c->hint), "segure: liga/desliga o cômodo");
         break;
     }
+    case V_ENER:
+        if (r) energy_center((epage_t)r->idx, c);
+        break;
     case V_SEC: {
         if (!e) break;
         clean_name(e, c->title, sizeof(c->title));
@@ -1302,6 +1495,7 @@ static void enter_cat(cat_t c)
     switch (c) {
     case CAT_LUZ: push(V_ROOMS, 0, NULL); break;
     case CAT_CLIMA: push(V_CLIMA, 0, NULL); break;
+    case CAT_ENER: push(V_ENER, 0, NULL); break;
     case CAT_SEG: push(V_SEC, 0, NULL); break;
     case CAT_UTIL: push(V_UTIL, 0, NULL); break;
     case CAT_MIDIA:
@@ -1350,6 +1544,8 @@ static void do_tap(void)
     const ref_t *r = t->sel < s_n_items ? &s_refs[t->sel] : NULL;
     const ha_entity_t *e = r && r->kind == R_ENT ? &s_ent[r->idx] : NULL;
     switch (t->v) {
+    case V_ENER:
+        break;
     case V_HOME:
         if (r) enter_cat((cat_t)r->idx);
         break;
@@ -1466,6 +1662,7 @@ static void tap_item(int i)
     level_t *t = top();
     if (i < 0 || i >= s_n_items) return;
     bool slices = t->v == V_HOME || t->v == V_PIN || t->v == V_ALARM;
+    if (t->v == V_ENER) slices = false; /* a page: the tap only shows it */
     if (i != t->sel) {
         t->sel = i;
         dial_haptic_play(DIAL_HAPTIC_TICK);
@@ -1590,6 +1787,7 @@ static void reload(void)
 {
     s_n_ent = ha_entities(s_house, s_ent, HA_MAX_ENT);
     build_rooms();
+    ha_energy(s_house, &s_en);
 }
 
 static void timer_cb(lv_timer_t *t)

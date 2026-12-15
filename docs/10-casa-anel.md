@@ -34,7 +34,7 @@ igualmente bons. Substitui a lista única de entidades do app Casa (`app_casa.c`
 ## 2. Árvore de telas
 
 ```
-Início (uma fatia por categoria que a casa tem; hoje 5, Câmeras e Energia entram depois)
+Início (uma fatia por categoria que a casa tem; hoje 6, Câmeras entra depois)
 ├─ Luzes ─ cômodos (barrinhas; Casa toda + Térreo | Superior | Externo)
 │    toque = acende/apaga o cômodo (grupo "Todas as Luzes") · segurar = luz por luz
 │    └─ luzes do cômodo (barrinhas = intensidade) · toque = liga/desliga · segurar = intensidade
@@ -46,8 +46,9 @@ Início (uma fatia por categoria que a casa tem; hoje 5, Câmeras e Energia entr
 │       (Frio → Seco → Ventilar → Quente → Auto), toque no centro = liga/desliga
 ├─ Câmeras ─ anel de câmeras (Interfones | Muro | Casa | Interno), snapshot no centro
 │    knob = próxima câmera · toque = tela cheia (knob continua trocando) · segurar (interfone) = abrir portão
-├─ Energia ─ 5 páginas no anel: Agora (fluxo solar/casa/bateria/rede, setas no sentido real),
-│    Bateria, Hoje (gerado/consumo/exportado/importado), Fases (L1–L3), Cargas (boiler)
+├─ Energia ─ páginas em fatias (só as que existem): Agora (casa, solar, exportando/importando),
+│    Bateria (%, carregando/descarregando, hoje +/−), Hoje (gerado, casa, exportado, importado),
+│    Fases (A/B/C do medidor da rede), Cargas (os aparelhos do painel de energia do HA)
 ├─ Segurança ─ fatias: Alarme, Portão Frente, Portão Fundo
 │    Alarme → Armar casa / Armar fora (um toque) / Desarmar (PIN)
 │    portão/fechadura fechado: segurar = abrir (sem PIN) · aberto: toque = fechar · andando: toque = parar
@@ -74,8 +75,11 @@ Segurança `#FF5D6C`, Mídia `#FF7EC2`, Utilidades `#C9D36A`.
     cancelado ao sair); "só as acesas" usa um template `states.light | selectattr('state','eq','on')`;
   - cache em PSRAM (`EXT_RAM_BSS_ATTR`), `HA_MAX_ENT` sobe para 128.
 - **Categoria de cada entidade**: pelo domínio (light, climate, camera, alarm_control_panel/lock,
-  media_player, scene/script, switch) e, para Energia, por um mapa fixo de sensores configurado em
-  dialos.local (solar, casa, bateria W, bateria %, rede, L1–L3, hoje gerado/consumo/import/export).
+  media_player, scene/script, switch). Energia não pede configuração: vem do painel de energia do HA
+  (`energy/get_prefs`: potência de solar, rede e bateria; bateria % achada no mesmo aparelho; fases
+  pelo prefixo do sensor da rede), num template vivo que só escuta esses ~8 sensores. "Hoje" vem das
+  estatísticas do HA (`recorder/statistic_during_period`, dia corrente), a cada 5 min: os mesmos
+  números do painel de energia do HA. Casa = solar + rede + bateria.
   O rótulo `dial` continua decidindo *o que entra*; o domínio decide *onde*.
 - **Câmeras**: snapshot por `GET /api/camera_proxy/<id>` (token no header), JPEG decodificado em PSRAM
   (esp_jpeg) e recortado em círculo; ~2 qps em tela cheia, 1 a cada 10 s no anel. Streams "Fluent"
@@ -97,7 +101,8 @@ Segurança `#FF5D6C`, Mídia `#FF7EC2`, Utilidades `#C9D36A`.
 3. Canais sem nome ("Interruptor L5", "Escada Inferior L2"): esconder ou renomear no HA.
 4. Clima: aparelho por aparelho (padrão) ou um item por cômodo (Sala = 4).
 5. Fatia "Favoritos/Agora" (9ª) e troca Araruama ↔ São Paulo pelo topo do Início.
-6. Energia: quais cargas além do boiler; fases do Shelly do muro ou do inversor.
+6. Energia: cargas = os "aparelhos individuais" do painel de energia do HA (com sensor de potência);
+   fases = as do medidor da rede (Shelly do muro).
 7. ~~PIN para abrir portões~~: retirado (dez/2026); abrir = segurar 400 ms. PIN só no desarme.
 
 ## 6. Saída

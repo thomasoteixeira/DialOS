@@ -74,6 +74,24 @@ typedef struct {
     uint8_t n, on;
 } ha_room_t;
 
+/* Energy, from the HA energy dashboard settings (no setup on the Dial). */
+#define HA_MAX_LOADS 6
+typedef struct {
+    bool ok;                      /* HA has solar, grid or battery in its energy settings */
+    bool has_pv, has_grid, has_bat, has_soc;
+    int32_t pv, grid, bat, home;  /* W; grid > 0 = importing, bat > 0 = discharging, home = sum */
+    int8_t soc;                   /* battery % */
+    int n_ph;
+    int32_t ph[3];                /* W per phase of the grid meter */
+    bool has_today;               /* today, as the HA energy dashboard counts it (kWh, NAN = none) */
+    float t_pv, t_imp, t_exp, t_bd, t_bc, t_home;
+    int n_loads;
+    struct {
+        char name[32];
+        int32_t w; /* INT32_MIN = unknown */
+    } loads[HA_MAX_LOADS];
+} ha_energy_t;
+
 void ha_start(void);
 
 const char *ha_house_name(int house);
@@ -105,6 +123,8 @@ int ha_rooms(int house, ha_room_t *out, int max);
 void ha_watch_lights(int house, const char *const *area_ids, int n);
 void ha_unwatch(int house);
 bool ha_watch_ready(int house);
+/* Copy of the energy numbers; false when HA has no energy dashboard. */
+bool ha_energy(int house, ha_energy_t *out);
 /* Re-read the "dial" label list (no-op when a list is saved). */
 void ha_refresh(int house);
 /* Last error answered by HA for a call ("" if none); cleared when read. */
