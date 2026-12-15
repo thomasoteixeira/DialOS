@@ -44,6 +44,7 @@ docs/                     documentação (PT-BR)
 | [07 Performance e testes](docs/07-performance-testes.md) | metas, diag, benchmarks |
 | [08 CI e iPad](docs/08-ci-ipad.md) | pipeline, release → OTA, primeira gravação |
 | [09 Roadmap](docs/09-roadmap.md) | fases e critérios de saída |
+| [10 Casa 2](docs/10-casa-anel.md) | app Casa em anéis: spec da POC aprovada, na fila |
 
 ## Começo rápido
 

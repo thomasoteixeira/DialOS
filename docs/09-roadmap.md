@@ -153,6 +153,25 @@ metas de saída em segundo plano, com os medidores no Dial, revistas só se houv
 - Ações seguras com PIN no knob.
 - **Saída:** duas instâncias simultâneas, evento → pixel < 100 ms, 24 h sem vazamento de heap.
 
+## Fase 2b: Casa 2, navegação por anel (próxima na fila)
+
+Conceito aprovado em dez/2026 a partir de uma POC interativa; spec completa em
+[10 Casa 2](10-casa-anel.md). O app Casa deixa de ser uma lista única e vira **anéis**: Início com 8
+fatias fixas (Luzes, Clima, Câmeras, Energia, Segurança, Mídia, Cenas, Utilidades) e submenus em
+barrinhas como o Interferência do ZProbe (cômodos por andar, aparelhos, câmeras), editores em anel
+(intensidade, temperatura, volume) e PIN em anel. Mesmo gesto em toda tela: knob = foco, toque = ação,
+segurar = aprofundar, toque no segmento = direto.
+
+Ordem de entrega:
+1. Motor: áreas/andares por entidade, categorias por domínio, cache em PSRAM (`HA_MAX_ENT` 128) e
+   assinatura sob demanda das luzes de um cômodo.
+2. Componente de anel (fatias e barrinhas) + pilha de telas; Início, Luzes (cômodo → luz → intensidade).
+3. Clima (lista + editor), Segurança (alarme, portões, PIN em anel), Mídia, Utilidades, Cenas.
+4. Energia (5 páginas, mapa de sensores em dialos.local).
+5. Câmeras: snapshot pelo `camera_proxy`, JPEG em PSRAM, tela cheia a ~2 qps.
+- **Saída:** qualquer luz em ≤ 3 gestos, knob → pixel < 25 ms p95 com 24 itens, snapshot < 1 s,
+  24 h sem vazamento de heap. Decisões em aberto listadas em `10` §5.
+
 ## Fase 3: ZProbe (o ZigProbe do Cardputer, versão Dial)
 
 **v0.12.0 (falta testar no hardware):** relay ESP-NOW + monitor Wi-Fi no DialCore, núcleo `zprobe`
@@ -255,7 +274,7 @@ consumo com a bateria instalada.
 ## Dependências
 
 ```
-Fase 0 ──► Fase 1 ──► Fase 2
+Fase 0 ──► Fase 1 ──► Fase 2 ──► Fase 2b (Casa 2)
               │  └──► Fase 3 (precisa da UART S3↔DialCore e/ou do USB Host validados na Fase 0)
               └─────► Fase 4 (precisa da UART validada na Fase 0)
 Fase 1 ──────────────► Fase 5 (áudio precisa do DAC validado na Fase 0; conversa via HA precisa da Fase 2)
