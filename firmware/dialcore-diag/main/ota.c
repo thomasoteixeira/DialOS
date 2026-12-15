@@ -43,6 +43,11 @@ static uint8_t s_sha[32];
 static psa_hash_operation_t s_ctx;
 static bool s_active;
 
+bool dc_ota_active(void)
+{
+    return s_active;
+}
+
 static void finish(const ota_msg_t *m, int16_t code, const char *msg)
 {
     if (code) ESP_LOGW(TAG, "%s", msg ? msg : "error");

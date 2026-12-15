@@ -167,6 +167,11 @@ static esp_err_t start(const dl_espnow_start_t *c)
     return e;
 }
 
+bool espnow_active(void)
+{
+    return s_on;
+}
+
 static void stop(void)
 {
     if (!s_on) return;

@@ -989,6 +989,11 @@ void zp_stop(void)
     s_run = false;
 }
 
+bool zp_active(void)
+{
+    return s_run;
+}
+
 bool zp_busy(void)
 {
     return z && s_run && z->walking;

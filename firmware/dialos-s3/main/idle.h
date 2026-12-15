@@ -19,6 +19,8 @@ enum { IDLE_SET_DIM, IDLE_SET_OFF, IDLE_SET_CLOCK, IDLE_SET_UNLOCK };
 
 void idle_start(void);
 void idle_keep_awake(bool on);
+/* Screen off or on the always-on clock (any task). */
+bool idle_screen_dark(void);
 
 /* Ajustes rows: current value as text, and tap = next option. */
 const char *idle_setting_text(int which);

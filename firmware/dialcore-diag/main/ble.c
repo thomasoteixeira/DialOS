@@ -39,6 +39,11 @@ static dl_node_t *s_node;
 static QueueHandle_t s_q;
 static volatile bool s_synced, s_busy;
 static bool s_up;
+
+bool ble_busy(void)
+{
+    return s_busy;
+}
 static dev_t s_dev[MAX_DEV];
 static int s_ndev;
 static uint32_t s_adv;
@@ -126,6 +131,18 @@ static int up(void)
     nimble_port_freertos_init(host_task);
     s_up = true;
     return 0;
+}
+
+/* Low power: the BLE controller would keep the chip out of light sleep.
+   The next scan starts it again (up()). */
+void ble_down(void)
+{
+    if (!s_up || s_busy) return;
+    nimble_port_stop();
+    nimble_port_deinit();
+    s_up = false;
+    s_synced = false;
+    ESP_LOGI(TAG, "off (low power)");
 }
 
 static void scan(uint16_t ms)

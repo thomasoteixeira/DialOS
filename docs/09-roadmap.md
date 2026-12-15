@@ -187,11 +187,20 @@ igual ao do Cardputer. **Barramento de eventos** no DialOS (`02`). Falta a valid
 - **Saída:** o mesmo ponto medido no Cardputer e no Dial dá a mesma nota (±5), teste A/B do ESP-NOW com
   perda total < 5%, e os CSVs abrem nas mesmas ferramentas.
 
-## Fase 4: Rádios do DialCore e experiências
+## Fase 4: Gestão de energia
 
-- ESP-NOW / TH-NOW (canal independente do Wi-Fi do S3).
-- Universal Dial (o Dial como controle remoto de outros dispositivos via DialLink sobre ESP-NOW/TCP).
 - Gestão de energia: tela apagada, light sleep, wake pelo knob/toque.
+
+**v0.15.0 (software pronto, validar com a bateria):** com a tela escura (apagada ou no relógio) e nada
+precisando de velocidade (atualização, ZProbe aberto, configuração do Wi-Fi), o Dial economiza
+(`energy.c`): CPU do S3 cai de 240 para 80 MHz, Wi-Fi em economia máxima (o HA continua conectado),
+toque lido a 20 Hz em vez de 100 Hz, painel dormindo (só com a tela apagada, depois do fade) e o
+**DialCore em baixo consumo** (`DL_SYS_POWER`): 80 MHz, BLE desligado e light sleep entre os heartbeats,
+acordado pela linha RX (o S3 manda dois pulsos de delimitadores antes de cada quadro). Qualquer pedido de
+rádio, áudio ou OTA volta o DialCore ao normal sozinho. O S3 não entra em light sleep: o toque não tem
+linha de interrupção utilizável (é lido por polling) e o knob é lido por bordas, perdidas no light sleep.
+Ajustes → **Economia**: "na bateria" (padrão), "sempre" (para testar no USB) ou "nunca". Falta medir o
+consumo com a bateria instalada.
 - Sem sons de interface: o Dial **não tem alto-falante**, só a saída de 3,5 mm. O feedback da UI é o háptico.
 
 ## Fase 5: Utilitários, desk companion, áudio e conversa (prioridade mais baixa)

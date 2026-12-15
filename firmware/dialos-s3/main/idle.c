@@ -1,6 +1,7 @@
 /* Idle policy and the always-on clock (see idle.h). */
 #include "idle.h"
 #include "power.h"
+#include "energy.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -102,6 +103,11 @@ void idle_setting_next(int which)
     case IDLE_SET_UNLOCK: settings_set_u8("unlk", (uint8_t)((unlock_level() + 1) % 3)); break;
     default: settings_set_u8("aod", (uint8_t)((clock_mode() + 1) % 3)); break;
     }
+}
+
+bool idle_screen_dark(void)
+{
+    return s_state == ST_CLOCK || s_state == ST_OFF;
 }
 
 void idle_keep_awake(bool on)
@@ -249,6 +255,7 @@ static void attempt_start(void)
     s_attempt = true;
     s_prog = 0;
     s_last_quarter = 0;
+    dial_ui_set_panel_sleep(false); /* the ring and the clock must show */
     if (s_state == ST_OFF) {
         s_last_time[0] = 0;
         clock_update();
@@ -394,6 +401,8 @@ static void tick(lv_timer_t *t)
     }
     enter(want);
     if (s_state == ST_CLOCK) clock_update();
+    /* Panel asleep once the screen is off and faded out (energy.h). */
+    dial_ui_set_panel_sleep(s_state == ST_OFF && dial_ui_backlight_shown() == 0 && energy_allowed());
 }
 
 void idle_start(void)

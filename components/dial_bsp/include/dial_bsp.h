@@ -55,6 +55,8 @@ typedef void (*dial_lcd_done_cb_t)(void *ctx);
 esp_err_t dial_lcd_init(int pclk_mhz, bool rotate180, dial_lcd_done_cb_t done, void *ctx);
 void dial_lcd_backlight(uint8_t pct);
 void dial_lcd_set_rotate180(bool on);
+/* Panel sleep (screen off): a few mA less. No transfer may be in flight. */
+void dial_lcd_sleep(bool on);
 /* QSPI pixel clock (40 = bench value, 80 = twice the frame rate if the panel
  * takes it). No transfer may be in flight: dial_ui calls it between frames. */
 esp_err_t dial_lcd_set_pclk(int mhz);
@@ -70,6 +72,8 @@ void dial_input_set_rotate180(bool on);
 i2c_master_bus_handle_t dial_i2c_bus(void);
 /* Latest touch sample (polled at 100 Hz). */
 bool dial_touch_read(uint16_t *x, uint16_t *y);
+/* Touch polling period, 10 ms (default) .. 200 ms; slower with the screen off. */
+void dial_touch_set_period(int ms);
 /* Knob steps since the previous call (+ clockwise). */
 int dial_knob_take(void);
 /* Timestamp (esp_timer us) of the most recent knob step. */

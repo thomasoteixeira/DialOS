@@ -39,4 +39,8 @@ bool link_alive(void);
 /* Passive BLE scan on DialCore (listens only). Returns 0 once it started;
    the result comes later as a bus event BUS_LINK/BUS_LINK_BLE (dl_ble_sum_t). */
 int link_ble_scan(uint16_t ms);
+/* DialCore low power (screen off, nothing using its radio): it sleeps between
+   heartbeats. Returns 0 ok, <0 error (an old DialCore answers -38). */
+int link_set_low_power(bool low);
+bool link_low_power(void);
 uint32_t link_peer_gen(void); /* bumped on every DialCore HELLO (it rebooted: radio state lost) */

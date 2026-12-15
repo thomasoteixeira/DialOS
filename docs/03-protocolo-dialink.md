@@ -7,7 +7,6 @@ Um único protocolo para todos os enlaces entre processadores:
 | DialOS ↔ DialCore | UART 921600 8N1 | ~90 KB/s úteis |
 | DialOS ↔ C6 (teste de bancada `zprobe-c6-usb-test`) | USB CDC-ACM (S3 host, C6 USB-Serial-JTAG) | USB FS, ~400 KB/s+ |
 | PC ↔ qualquer nó | serial (`tools/dialink_cli.py`) | conforme o transporte |
-| Futuro: Cardputer / Universal Dial | ESP-NOW ou TCP | o mesmo framing |
 
 A implementação de referência é portátil (C99, sem alocação dinâmica): `components/dialink`.
 O endpoint FreeRTOS fica em `components/dialink_node`. Testes de host com ASan/UBSan estão em
@@ -82,7 +81,7 @@ sempre rejeitados pelo CRC.
 | BT | 0x08 | DialCore |
 | WIFI | 0x09 | coprocessadores |
 | ZB | 0x10 | C6 |
-| UI | 0x20 | Universal Dial |
+| UI | 0x20 | reservado |
 
 ### SYS
 
@@ -98,6 +97,7 @@ sempre rejeitados pelo CRC.
 | 0x0009 | REBOOT | `u8 modo` (0 normal, 1 slot anterior) |
 | 0x000A | GET_STATS | contadores de enlace |
 | 0x000B | TIME_SYNC | `u64 unix_us` (S3 → par) |
+| 0x000C | POWER | `u8` 0 normal, 1 baixo consumo (S3 → DialCore) → RESULT; ocupado (rádio, OTA) = -16 |
 | 0x007F | RESULT | `dl_result_t` (código i16 + mensagem de 32 B) |
 
 `dl_hello_t`: versão do protocolo, papel (DialOS/DialCore/ZProbe/…), chip, revisão, **boot_id

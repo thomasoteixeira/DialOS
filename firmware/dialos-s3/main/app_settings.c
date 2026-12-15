@@ -23,6 +23,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "energy.h"
 #include "idle.h"
 #include "link.h"
 #include "net.h"
@@ -55,7 +56,7 @@ static const char *const s_keys[R_N] = {"Versão", "Wi-Fi", "Endereço", "Energi
                                         "RAM em 24 h", "PSRAM", "microSD",
                                         "Partição", "Ligado há"};
 static lv_obj_t *s_list, *s_vals[R_N];
-static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd, *s_v_dim, *s_v_off, *s_v_clock, *s_v_clockb, *s_v_unlock;
+static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd, *s_v_dim, *s_v_off, *s_v_clock, *s_v_clockb, *s_v_unlock, *s_v_eco;
 
 /* ------------------------------------------------------------ ring editor */
 
@@ -274,6 +275,12 @@ static void unlock_cb(lv_event_t *e)
     refresh_rows();
 }
 
+static void eco_cb(lv_event_t *e)
+{
+    energy_setting_next();
+    refresh_rows();
+}
+
 static void clockb_cb(lv_event_t *e)
 {
     editor_open(lv_obj_get_screen(s_list), &ED_CLOCK, 0x9AA4B5);
@@ -314,6 +321,7 @@ static void refresh_rows(void)
     lv_label_set_text(s_v_clock, idle_setting_text(IDLE_SET_CLOCK));
     lv_label_set_text_fmt(s_v_clockb, "%d%%", idle_clock_brightness());
     lv_label_set_text(s_v_unlock, idle_setting_text(IDLE_SET_UNLOCK));
+    lv_label_set_text(s_v_eco, energy_setting_text());
 }
 
 static void tick(void)
@@ -407,6 +415,7 @@ static void open(lv_obj_t *scr)
     s_v_clock = setting_row(s_list, "Relógio", clock_cb);
     s_v_clockb = setting_row(s_list, "Brilho relógio", clockb_cb);
     s_v_unlock = setting_row(s_list, "Desbloqueio", unlock_cb);
+    s_v_eco = setting_row(s_list, "Economia", eco_cb);
     refresh_rows();
 
     for (int i = 0; i < R_N; i++) {

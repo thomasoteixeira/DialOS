@@ -59,6 +59,7 @@ typedef struct {
 void zp_start(void);
 void zp_stop(void);
 bool zp_busy(void); /* measuring a point: keep the screen on */
+bool zp_active(void); /* the app is open: DialCore's radio is in use */
 void zp_status(zp_status_t *out);
 int zp_live_rows(zp_live_row_t *rows, int max);
 

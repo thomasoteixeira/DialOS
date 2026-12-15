@@ -37,7 +37,7 @@ de canal.
 ### Relay ESP-NOW no DialCore (serviço DialLink `ESPNOW`, genérico)
 
 O DialCore é um rádio "burro": a lógica `ZF2` (sequência, reenvio de comandos a cada 70 ms, `KA` a cada
-3 s, busca alternando 1↔13) roda no S3, no app ZProbe. O mesmo relay serve depois ao TH-NOW.
+3 s, busca alternando 1↔13) roda no S3, no app ZProbe.
 
 | Tipo | Mensagem | Payload |
 |---|---|---|

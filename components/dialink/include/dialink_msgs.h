@@ -26,12 +26,12 @@ enum {
     DL_SVC_OTA = 0x03,    /* firmware update of the peer                         */
     DL_SVC_INPUT = 0x04,  /* second encoder etc. (DialCore)                      */
     DL_SVC_AUDIO = 0x05,  /* DAC / tones / A2DP (DialCore)                       */
-    DL_SVC_ESPNOW = 0x06, /* ESP-NOW / TH-NOW (DialCore)                         */
+    DL_SVC_ESPNOW = 0x06, /* ESP-NOW relay (DialCore)                             */
     DL_SVC_BLE = 0x07,    /* BLE scan / GATT (DialCore)                          */
     DL_SVC_BT = 0x08,     /* Bluetooth Classic (DialCore)                        */
     DL_SVC_WIFI = 0x09,   /* Wi-Fi scan/sniff on the coprocessor                 */
     DL_SVC_ZB = 0x10,     /* IEEE 802.15.4 / ZProbe radio (C6)                   */
-    DL_SVC_UI = 0x20,     /* Universal Dial remote UI                            */
+    DL_SVC_UI = 0x20,     /* reserved                                            */
 };
 
 /* ------------------------------------------------------------- SYS */
@@ -47,6 +47,7 @@ enum {
     DL_SYS_REBOOT = DL_TYPE(DL_SVC_SYS, 0x09),       /* u8 mode (0 normal, 1 previous slot)  */
     DL_SYS_GET_STATS = DL_TYPE(DL_SVC_SYS, 0x0A),    /* -> dl_link_stats_wire_t              */
     DL_SYS_TIME_SYNC = DL_TYPE(DL_SVC_SYS, 0x0B),    /* u64 unix_us (S3 -> peer)             */
+    DL_SYS_POWER = DL_TYPE(DL_SVC_SYS, 0x0C),        /* u8 mode (0 normal, 1 low) -> result  */
     DL_SYS_RESULT = DL_TYPE(DL_SVC_SYS, 0x7F),       /* generic dl_result_t                  */
 };
 
@@ -71,7 +72,7 @@ enum {
 /* ------------------------------------------------------------- ESPNOW (DialCore radio relay)
  * DialCore is a "dumb" radio: it joins no AP, sends what the S3 asks and
  * forwards every ESP-NOW packet that starts with the magic. The protocol on
- * top (ZProbe ZF2, TH-NOW) runs on the S3. The Wi-Fi monitor sniffs the same
+ * top (ZProbe ZF2) runs on the S3. The Wi-Fi monitor sniffs the same
  * channel and reports once per second. */
 enum {
     DL_ESPNOW_START = DL_TYPE(DL_SVC_ESPNOW, 0x01),       /* dl_espnow_start_t -> result          */

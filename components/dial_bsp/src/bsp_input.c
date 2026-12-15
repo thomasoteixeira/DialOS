@@ -27,6 +27,12 @@ static volatile uint16_t s_x, s_y;
 static volatile int s_knob_acc;
 static volatile int64_t s_knob_last, s_edge[2], s_rise[2];
 static TaskHandle_t s_knob_notify;
+static volatile int s_touch_period_ms = 10;
+
+void dial_touch_set_period(int ms)
+{
+    s_touch_period_ms = ms < 10 ? 10 : ms > 200 ? 200 : ms;
+}
 
 void dial_knob_set_notify(TaskHandle_t task)
 {
@@ -93,7 +99,7 @@ i2c_master_bus_handle_t dial_i2c_bus(void)
 static void touch_task(void *arg)
 {
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(10));
+        vTaskDelay(pdMS_TO_TICKS(s_touch_period_ms));
         uint8_t reg = 0x00, d[7];
         if (i2c_master_transmit_receive(s_tp, &reg, 1, d, sizeof(d), 20) != ESP_OK) continue;
         bool down = d[2] != 0;

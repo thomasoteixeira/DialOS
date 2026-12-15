@@ -86,6 +86,8 @@ void dial_ui_set_rotate180(bool on);
 void dial_ui_set_lcd_mhz(int mhz);
 int dial_ui_lcd_mhz(void);
 bool dial_ui_rotate180(void);
+/* Panel sleep while the screen is off (applied between frames; waking takes ~10 ms). */
+void dial_ui_set_panel_sleep(bool on);
 uint8_t dial_ui_brightness(void);
 
 /* Idle handling (the policy lives in the app):

@@ -5,7 +5,6 @@
  *   - ESP32-S3 (DialOS)  <-> ESP32 classic (DialCore)   internal UART
  *   - ESP32-S3 (DialOS)  <-> ESP32-C6 (ZProbe Radio)    USB CDC
  *   - Cardputer          <-> ESP32-C6 (ZProbe Radio)    UART
- *   - Universal Dial clients (ESP-NOW / WebSocket)      datagram adapters
  *
  * Wire format of one frame (see docs/03-protocolo-dialink.md):
  *

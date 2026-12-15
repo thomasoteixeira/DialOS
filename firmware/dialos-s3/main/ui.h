@@ -19,7 +19,7 @@ typedef struct {
     bool (*back)(void);         /* optional: true = handled inside the app (e.g. close an editor) */
 } dial_app_t;
 
-extern const dial_app_t app_casa_araruama, app_casa_sp, app_zprobe, app_thnow;
+extern const dial_app_t app_casa_araruama, app_casa_sp, app_zprobe;
 extern const dial_app_t app_settings;
 
 /* Knob sensitivity setting (Ajustes): level 1..5 and the matching divisor. */

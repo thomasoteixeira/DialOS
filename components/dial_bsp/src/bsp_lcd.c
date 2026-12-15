@@ -137,6 +137,20 @@ int dial_lcd_pclk(void)
     return s_pclk_mhz;
 }
 
+void dial_lcd_sleep(bool on)
+{
+    /* Display off + sleep in (the frame memory is kept); back: sleep out, then
+       display on. tx_param waits for queued pixel transfers. */
+    if (on) {
+        wr_reg(0x28, NULL, 0);
+        wr_reg(0x10, NULL, 0);
+    } else {
+        wr_reg(0x11, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        wr_reg(0x29, NULL, 0);
+    }
+}
+
 void dial_lcd_set_rotate180(bool on)
 {
     /* tx_param waits for queued pixel transfers, so this is safe between flushes. */

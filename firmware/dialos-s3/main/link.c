@@ -11,6 +11,7 @@
 #include "driver/uart.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "freertos/semphr.h"
 #include "link.h"
 
@@ -35,9 +36,28 @@ static int rd(uint8_t *buf, size_t cap, uint32_t timeout_ms, void *ctx)
     return uart_read_bytes(LINK_UART, buf, cap, pdMS_TO_TICKS(timeout_ms));
 }
 
+/* DialCore in low power sleeps between its heartbeats and wakes on the RX
+   line, losing what woke it: two bursts of delimiters (harmless to the
+   decoder) first, the second one landing while it is awake, so it stays up
+   for the frame. */
+static volatile bool s_core_low;
+static SemaphoreHandle_t s_wr_mx;
+
 static bool wr(const uint8_t *d, size_t n, void *ctx)
 {
-    return uart_write_bytes(LINK_UART, d, n) == (int)n;
+    static const uint8_t wake[8] = {0};
+    if (s_wr_mx) xSemaphoreTake(s_wr_mx, portMAX_DELAY);
+    if (s_core_low) {
+        uart_write_bytes(LINK_UART, wake, sizeof(wake));
+        uart_wait_tx_done(LINK_UART, pdMS_TO_TICKS(5));
+        esp_rom_delay_us(1500);
+        uart_write_bytes(LINK_UART, wake, sizeof(wake));
+        uart_wait_tx_done(LINK_UART, pdMS_TO_TICKS(5));
+        esp_rom_delay_us(500);
+    }
+    bool ok = uart_write_bytes(LINK_UART, d, n) == (int)n;
+    if (s_wr_mx) xSemaphoreGive(s_wr_mx);
+    return ok;
 }
 
 static void on_peer(dl_node_t *n, const dl_hello_t *p, bool rebooted, void *ctx)
@@ -45,6 +65,7 @@ static void on_peer(dl_node_t *n, const dl_hello_t *p, bool rebooted, void *ctx)
     s_peer_gen++;
     snprintf(s_peer, sizeof(s_peer), "%.16s %.12s", p->fw_name, p->fw_version);
     snprintf(s_peer_ver, sizeof(s_peer_ver), "%.15s", p->fw_version);
+    if (rebooted) s_core_low = false; /* it starts in normal mode */
     ESP_LOGI(TAG, "DialCore HELLO: %s%s", s_peer, rebooted ? " (rebooted)" : "");
     /* Tell DialCore its image works, so its bootloader keeps it (rollback guard). */
     dl_node_send(n, DL_OTA_CONFIRM, 0, DL_PRIO_CONTROL, NULL, 0, true, NULL);
@@ -102,6 +123,7 @@ void link_start(void)
                          .on_peer_lost = on_lost, .heartbeat_ms = 1000, .task_stack = 4096,
                          .core = 0};
     s_req_mutex = xSemaphoreCreateMutex();
+    s_wr_mx = xSemaphoreCreateMutex();
     s_req_done = xSemaphoreCreateBinary();
     s_node = dl_node_start(&cfg);
 }
@@ -194,6 +216,20 @@ int link_espnow_start(uint8_t channel, const char *magic, char *msg, size_t msg_
     memcpy(c.magic, magic, c.magic_len);
     /* the first start initializes Wi-Fi on DialCore (NVS, PHY calibration): slow */
     return link_request(DL_ESPNOW_START, &c, sizeof(c), 8000, msg, msg_len);
+}
+
+int link_set_low_power(bool low)
+{
+    if (low == s_core_low) return 0;
+    uint8_t m = low ? 1 : 0;
+    int r = link_request(DL_SYS_POWER, &m, 1, 3000, NULL, 0);
+    if (r == 0) s_core_low = low; /* waking failed: keep the bursts, the next try needs them */
+    return r;
+}
+
+bool link_low_power(void)
+{
+    return s_core_low;
 }
 
 int link_ble_scan(uint16_t ms)

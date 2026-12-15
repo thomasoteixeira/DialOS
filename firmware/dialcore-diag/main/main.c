@@ -32,6 +32,7 @@
 #include "freertos/task.h"
 #include "ota.h"
 #include "ble.h"
+#include "power.h"
 #include "espnow.h"
 
 static const char *TAG = "dialcore";
@@ -54,13 +55,24 @@ static const char *TAG = "dialcore";
 static int uart_rd(uint8_t *buf, size_t cap, uint32_t timeout_ms, void *ctx)
 {
     (void)ctx;
-    return uart_read_bytes(LINK_UART, buf, cap, pdMS_TO_TICKS(timeout_ms));
+    /* Low power: poll less often, so the chip sleeps in longer stretches. */
+    if (power_quiet()) timeout_ms = 50;
+    int n = uart_read_bytes(LINK_UART, buf, cap, pdMS_TO_TICKS(timeout_ms));
+    power_rx_seen(n > 0 ? (size_t)n : 0);
+    return n;
 }
 
 static bool uart_wr(const uint8_t *data, size_t len, void *ctx)
 {
     (void)ctx;
-    return uart_write_bytes(LINK_UART, data, len) == (int)len;
+    /* Low power: no light sleep until the bytes are out of the FIFO. */
+    bool hold = power_tx_begin();
+    bool ok = uart_write_bytes(LINK_UART, data, len) == (int)len;
+    if (hold) {
+        uart_wait_tx_done(LINK_UART, pdMS_TO_TICKS(20));
+        power_tx_end();
+    }
+    return ok;
 }
 
 /* ------------------------------------------------------------ second encoder */
@@ -205,7 +217,7 @@ static void on_frame(dl_node_t *node, const dl_frame_t *f, void *ctx)
     if (f->hdr.flags & DL_F_RESPONSE) {
         return;
     }
-    if (dc_ota_frame(node, f) || espnow_on_frame(node, f) || ble_on_frame(node, f)) {
+    if (power_on_frame(node, f) || dc_ota_frame(node, f) || espnow_on_frame(node, f) || ble_on_frame(node, f)) {
         return;
     }
     switch (f->hdr.type) {
@@ -282,6 +294,7 @@ void app_main(void)
     ESP_ERROR_CHECK(uart_set_pin(LINK_UART, PIN_LINK_TX, PIN_LINK_RX, UART_PIN_NO_CHANGE,
                                  UART_PIN_NO_CHANGE));
 
+    power_init(PIN_LINK_RX);
     knob_init();
     audio_init();
     s_tone_q = xQueueCreate(4, sizeof(dl_tone_t));

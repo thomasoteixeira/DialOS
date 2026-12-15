@@ -31,6 +31,7 @@ static SemaphoreHandle_t s_flush_sem;
 static volatile dial_knob_cb_t s_knob_cb;
 static volatile int s_knob_div = 1; /* knob pulses per UI step */
 static volatile bool s_rot180, s_rot_pending;
+static volatile bool s_sleep_want, s_sleep_on;
 static volatile int s_mhz_pending; /* 0 = no change asked */
 static void (*s_build)(void);
 static uint8_t s_bright = 70;
@@ -102,6 +103,11 @@ void dial_ui_set_rotate180(bool on)
 {
     s_rot180 = on;
     s_rot_pending = true; /* applied by the UI task between frames */
+}
+
+void dial_ui_set_panel_sleep(bool on)
+{
+    s_sleep_want = on; /* applied by the UI task between frames */
 }
 
 bool dial_ui_rotate180(void)
@@ -376,6 +382,11 @@ static void ui_task(void *arg)
                 lv_obj_invalidate(lv_layer_top());
             }
             s_mhz_pending = 0;
+        }
+        if (s_sleep_want != s_sleep_on) {
+            for (int i = 0; i < 100 && s_xfer_done != s_xfer_queued; i++) vTaskDelay(1);
+            s_sleep_on = s_sleep_want;
+            dial_lcd_sleep(s_sleep_on);
         }
         if (s_rot_pending) {
             s_rot_pending = false;

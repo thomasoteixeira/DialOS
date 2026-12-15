@@ -18,6 +18,7 @@
 #include "settings.h"
 #include "apps.h"
 #include "bus.h"
+#include "energy.h"
 #include "metrics.h"
 #include "power.h"
 #include "ui.h"
@@ -48,6 +49,7 @@ void app_main(void)
     bus_start(); /* event bus: before the UI and every producer */
     ESP_ERROR_CHECK(dial_ui_start(&ui, ui_shell_build));
     power_start(); /* battery %, warnings, low-battery limits */
+    energy_start(); /* screen dark: slower CPU, Wi-Fi and touch, panel and DialCore asleep */
 
     link_start();
     net_start();

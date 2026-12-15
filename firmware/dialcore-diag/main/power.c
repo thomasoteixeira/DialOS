@@ -1,0 +1,118 @@
+/* Low power (power.h). */
+#include "power.h"
+
+#include "ble.h"
+#include "dialink_msgs.h"
+#include "driver/gpio.h"
+#include "esp_log.h"
+#include "esp_pm.h"
+#include "esp_sleep.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "espnow.h"
+#include "ota.h"
+
+static const char *TAG = "power";
+static int s_rx = -1;
+static volatile bool s_low;
+static esp_pm_lock_handle_t s_awake; /* held for a while after RX traffic */
+static volatile bool s_held;
+static volatile int64_t s_hold_until;
+static QueueHandle_t s_q;
+
+static void set_low(bool low)
+{
+    if (low == s_low) return;
+    if (low) {
+        ble_down();
+        esp_pm_config_t c = {.max_freq_mhz = 80, .min_freq_mhz = 80, .light_sleep_enable = true};
+        gpio_wakeup_enable(s_rx, GPIO_INTR_LOW_LEVEL); /* a start bit wakes it */
+        esp_sleep_enable_gpio_wakeup();
+        s_low = true;
+        esp_pm_configure(&c);
+    } else {
+        esp_pm_config_t c = {.max_freq_mhz = 240, .min_freq_mhz = 240, .light_sleep_enable = false};
+        esp_pm_configure(&c);
+        s_low = false;
+        gpio_wakeup_disable(s_rx);
+    }
+    ESP_LOGI(TAG, "%s", low ? "low (light sleep between heartbeats)" : "normal");
+}
+
+static esp_pm_lock_handle_t s_tx;
+
+bool power_tx_begin(void)
+{
+    if (!s_low || !s_tx) return false;
+    esp_pm_lock_acquire(s_tx);
+    return true;
+}
+
+void power_tx_end(void)
+{
+    esp_pm_lock_release(s_tx);
+}
+
+bool power_quiet(void)
+{
+    return s_low && !s_held;
+}
+
+void power_rx_seen(size_t n)
+{
+    if (!s_awake) return;
+    int64_t now = esp_timer_get_time();
+    if (n && s_low) {
+        s_hold_until = now + 100000;
+        if (!s_held) {
+            s_held = true;
+            esp_pm_lock_acquire(s_awake);
+        }
+    } else if (s_held && now > s_hold_until) {
+        s_held = false;
+        esp_pm_lock_release(s_awake);
+    }
+}
+
+bool power_on_frame(dl_node_t *node, const dl_frame_t *f)
+{
+    uint16_t svc = DL_SVC(f->hdr.type);
+    /* Anything that needs the radio, the DAC or the flash: back to normal first. */
+    if (s_low && (svc == DL_SVC_ESPNOW || svc == DL_SVC_BLE || svc == DL_SVC_OTA || svc == DL_SVC_AUDIO))
+        set_low(false); /* fast: no BLE to stop on the way up */
+    if (f->hdr.type != DL_SYS_POWER) return false;
+    bool low = f->len && f->payload[0] == 1;
+    if (low && (espnow_active() || ble_busy() || dc_ota_active())) {
+        dl_node_result(node, f, -16, "busy");
+        return true;
+    }
+    dl_node_result(node, f, 0, NULL);
+    if (low) xQueueOverwrite(s_q, &low);
+    else set_low(false);
+    return true;
+}
+
+/* Going down waits 200 ms (the S3's ACK and its switch to wake bursts) and
+   stops BLE: not in the DialLink task. */
+static void task(void *arg)
+{
+    bool low;
+    for (;;) {
+        if (xQueueReceive(s_q, &low, portMAX_DELAY) != pdTRUE) continue;
+        vTaskDelay(pdMS_TO_TICKS(200));
+        if (!espnow_active() && !ble_busy() && !dc_ota_active()) set_low(true);
+    }
+}
+
+void power_init(int rx_pin)
+{
+    s_rx = rx_pin;
+    esp_pm_config_t c = {.max_freq_mhz = 240, .min_freq_mhz = 240, .light_sleep_enable = false};
+    esp_pm_configure(&c);
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "rx", &s_awake);
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "tx", &s_tx);
+    s_q = xQueueCreate(1, sizeof(bool));
+    xTaskCreate(task, "power", 3072, NULL, 4, NULL);
+}

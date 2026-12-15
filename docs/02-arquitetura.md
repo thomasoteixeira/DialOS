@@ -24,7 +24,6 @@
 | Áudio (DAC, cues, tons) | | ✔ | |
 | Encoder 2 | | ✔ | |
 | BLE scan / GATT, Bluetooth Classic (A2DP) | | ✔ | |
-| ESP-NOW / TH-NOW (canal independente do Wi-Fi do S3) | | ✔ | |
 | ESP-NOW `ZF2` com o C6 do ZProbe + monitor Wi-Fi do canal sobreposto | | ✔ (relay) | |
 | IEEE 802.15.4: sniff, ED scan (ZProbe) | | | ✔ (`c6-probe`, o mesmo do Cardputer) |
 
@@ -39,7 +38,7 @@ eventos, resumos e comandos, não para streams brutos.
 ┌────────────────────────────────────────────────────────────────────────┐
 │ Launcher · Apps nativos · Apps declarativos (runtime)                  │  apps
 ├────────────────────────────────────────────────────────────────────────┤
-│ Engines: HA · ZProbe · Survey · Universal Dial · TH-NOW                │  engines
+│ Engines: HA · ZProbe · Survey · Companion (BLE/USB)                    │  engines
 ├────────────────────────────────────────────────────────────────────────┤
 │ Serviços: ui (LVGL) · input · haptic · net · ota · storage · power ·   │  serviços
 │           link (DialLink → DialCore) · usbhost (DialLink → C6) · log   │
@@ -129,7 +128,7 @@ O háptico confirma cada passo de knob em listas (efeito curto) e cada ação (e
 | `RES_AUDIO` | qualquer um, via DialCore | fila com prioridade (alerta > feedback > mídia) |
 | `RES_HAPTIC` | input, apps | preempção pelo mais recente |
 | `RES_SD` | storage | FATFS com locks; apps usam a API de storage |
-| `RES_BT_RADIO` (DialCore) | Survey (BLE), Universal Dial, TH-NOW | o DialCore arbitra; o S3 pede via `SYS_START_SERVICE` |
+| `RES_BT_RADIO` (DialCore) | ZProbe (ESP-NOW, BLE passivo), desk companion (BLE HID) | o DialCore arbitra; o S3 pede via `SYS_START_SERVICE` |
 
 Cada pedido retorna `GRANTED`, `QUEUED` ou `DENIED(motivo)`. Um app que não recebe o recurso mostra o
 motivo e não fica travado.
