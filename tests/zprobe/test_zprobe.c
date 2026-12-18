@@ -106,9 +106,34 @@ int main(void)
     zp_summary_csv(&z, &r, 3, 7, "Cozinha", 123456, true, "dial", row, sizeof(row));
     CHECK(commas(row) == commas(ZP_SUMMARY_HDR));
     CHECK(!strncmp(row, "3,7,Cozinha,123456,baseline,dial,66,3,2,1,-60,COORDENADOR,-75,Escrit Int,-60,", 76));
+    CHECK(r.quality == ZP_Q_OK && r.why[0] == 0);
+    CHECK(strstr(row, ",21,ok,") && row[strlen(row) - 1] == ',');
     int rows = 0;
     zp_detail_csv(&z, 3, 7, "Cozinha", emit_count, &rows);
     CHECK(rows == 3);
+
+    /* capture quality: a dropped link is not a dead spot */
+    zp_walk_start(&z, 50000);
+    for (int s = 0; s < 10; s++) CHECK(feed("H,0.7.1,25,100,0,3,40,13,20000", 50000 + s * 1000) == 'H');
+    zp_walk_finish(&z, &r);
+    CHECK(r.quality == ZP_Q_INVALID && r.score == -1 && !strcmp(r.why, "link 10/30 s"));
+    zp_summary_csv(&z, &r, 3, 8, "Sala", 1, true, "dial", row, sizeof(row));
+    CHECK(commas(row) == commas(ZP_SUMMARY_HDR) && strstr(row, ",invalida,link 10/30 s"));
+    zp_walk_start(&z, 90000);
+    for (int s = 0; s < 30; s++) CHECK(feed("H,0.7.1,15,100,0,3,40,13,20000", 90000 + s * 1000) == 'H');
+    zp_walk_finish(&z, &r);
+    CHECK(r.quality == ZP_Q_INVALID && r.score == -1 && !strncmp(r.why, "C6 fora do canal", 16));
+    zp_walk_start(&z, 130000);
+    for (int s = 0; s < 25; s++) CHECK(feed("H,0.7.1,25,100,0,3,40,13,20000", 130000 + s * 1000) == 'H');
+    for (int k = 0; k < 4; k++) CHECK(feed("I,25,40,-88,-90,-80,-75,5", 160000) == 'I');
+    zp_walk_link(&z, 100, 2);
+    zp_walk_finish(&z, &r);
+    CHECK(r.quality == ZP_Q_PARTIAL && r.score >= 0 && !strcmp(r.why, "link 25/30 s"));
+    char why[32];
+    CHECK(zp_walk_quality(30, 0, 4, 80, 20, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ESP-NOW perdeu 20%"));
+    CHECK(zp_walk_quality(30, 0, 1, 0, 0, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ED 1/4"));
+    CHECK(zp_walk_quality(30, 2, 4, 0, 0, why, sizeof(why)) == ZP_Q_OK);
+    CHECK(!strcmp(zp_quality_text(ZP_Q_INVALID), "invalida"));
 
     /* unknown device gets a label; beacon makes it a router */
     CHECK(feed("B,25,-70,150,238b,abcd,1,1,1,1122334455667788,26", 40000) == 'B');

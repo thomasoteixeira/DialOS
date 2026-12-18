@@ -269,6 +269,8 @@ char zp_line(zp_core_t *z, char *line, uint32_t now)
             z->wk_frames += z->fps;
             z->wk_air += z->air_us;
             z->wk_h++;
+            int hch = atoi(f[2]);
+            if (z->channel >= 11 && hch >= 11 && hch != z->channel) z->wk_bad_ch++;
         }
     } else if (t == 'N' && n >= 5) {
         snprintf(z->nstate, sizeof(z->nstate), "%s", f[1]);
@@ -364,6 +366,51 @@ void zp_walk_start(zp_core_t *z, uint32_t now)
     z->wk_ed_max = -128;
     z->wifi_acc_pps = z->wifi_acc_n = 0;
     z->wifi_acc_max = -127;
+    z->wk_bad_ch = 0;
+    z->wk_link_rx = z->wk_link_lost = 0;
+}
+
+void zp_walk_link(zp_core_t *z, uint32_t rx, uint32_t lost)
+{
+    z->wk_link_rx = rx;
+    z->wk_link_lost = lost;
+}
+
+/* Invalid (no score): the link was gone for more than a third of the 30 s,
+ * or the probe was on another channel. Partial (scored, flagged): a few
+ * seconds missing, fewer than 3 of the 4 ED answers, or ESP-NOW lost more
+ * than 10% of the packets. */
+int zp_walk_quality(int secs, int bad_ch, int ed_n, uint32_t link_rx, uint32_t link_lost, char *why, size_t n)
+{
+    uint32_t tot = link_rx + link_lost;
+    int loss = tot ? (int)(100 * link_lost / tot) : 0;
+    if (secs < 20) {
+        snprintf(why, n, "link %d/30 s", secs);
+        return ZP_Q_INVALID;
+    }
+    if (bad_ch >= 3) {
+        snprintf(why, n, "C6 fora do canal %d s", bad_ch);
+        return ZP_Q_INVALID;
+    }
+    if (secs < 27) {
+        snprintf(why, n, "link %d/30 s", secs);
+        return ZP_Q_PARTIAL;
+    }
+    if (loss > 10) {
+        snprintf(why, n, "ESP-NOW perdeu %d%%", loss);
+        return ZP_Q_PARTIAL;
+    }
+    if (ed_n < 3) {
+        snprintf(why, n, "ED %d/4", ed_n);
+        return ZP_Q_PARTIAL;
+    }
+    if (n) why[0] = 0;
+    return ZP_Q_OK;
+}
+
+const char *zp_quality_text(int q)
+{
+    return q == ZP_Q_INVALID ? "invalida" : q == ZP_Q_PARTIAL ? "parcial" : "ok";
 }
 
 void zp_walk_wifi(zp_core_t *z, int pps, int max_rssi)
@@ -495,6 +542,9 @@ void zp_walk_finish(zp_core_t *z, zp_result_t *r)
     int link = clampi((r->best + 95) * 60 / 45, 0, 60);
     int red = (r->routers_ok < 4 ? r->routers_ok : 4) * 10;
     r->score = link + red;
+    r->quality = zp_walk_quality(r->secs, z->wk_bad_ch, z->wk_ed_n, z->wk_link_rx, z->wk_link_lost, r->why,
+                                 sizeof(r->why));
+    if (r->quality == ZP_Q_INVALID) r->score = -1;
 }
 
 /* ------------------------------------------------------------ CSV (walkFinish) */
@@ -502,7 +552,7 @@ void zp_walk_finish(zp_core_t *z, zp_result_t *r)
 const char ZP_SUMMARY_HDR[] =
     "session,point,location,ms,phase,transport,score,routers_heard,routers_ok,routers_good,"
     "best_rssi,best,second_rssi,second,coord_rssi,frames,secs,fps,air_pct,mmw_orig_pct,mmw_tx_pct,"
-    "ed_p50,ed_max,ed_busy,wifi_ch,wifi_pps,wifi_max_rssi,interf";
+    "ed_p50,ed_max,ed_busy,wifi_ch,wifi_pps,wifi_max_rssi,interf,quality,quality_why";
 const char ZP_DETAIL_HDR[] =
     "session,point,location,nwk,label,type,median,max,count,tx_frames,tx_bytes,orig_frames,mmw";
 const char ZP_NOTES_HDR[] = "session,point,location,ms,note";
@@ -512,12 +562,12 @@ int zp_summary_csv(const zp_core_t *z, const zp_result_t *r, uint32_t session, u
 {
     (void)z;
     return snprintf(out, n,
-                    "%u,%u,%s,%u,%s,%s,%d,%d,%d,%d,%d,%s,%d,%s,%d,%u,%d,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%d,%d,%d,%d",
+                    "%u,%u,%s,%u,%s,%s,%d,%d,%d,%d,%d,%s,%d,%s,%d,%u,%d,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%d,%d,%d,%d,%s,%s",
                     (unsigned)session, (unsigned)point, loc, (unsigned)ms, baseline ? "baseline" : "depois",
                     transport, r->score, r->routers_heard, r->routers_ok, r->routers_good, r->best, r->best_lab,
                     r->second, r->second_lab, r->coord, (unsigned)r->frames, r->secs, (double)r->fps,
                     (double)r->air_pct, (double)r->mmw_org_pct, (double)r->mmw_tx_pct, r->ed_p50, r->ed_max,
-                    r->ed_busy, r->wifi_ch, r->wifi_pps, r->wifi_max, r->interf);
+                    r->ed_busy, r->wifi_ch, r->wifi_pps, r->wifi_max, r->interf, zp_quality_text(r->quality), r->why);
 }
 
 void zp_detail_csv(const zp_core_t *z, uint32_t session, uint32_t point, const char *loc,

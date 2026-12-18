@@ -16,6 +16,7 @@
 
 #include "dialink_msgs.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "host/ble_hs.h"
@@ -265,19 +266,64 @@ void hid_on_sync(void)
 
 /* ------------------------------------------------------------ reports */
 
-static void notify(uint16_t h, const uint8_t *v, size_t n)
+static int notify(uint16_t h, const uint8_t *v, size_t n)
 {
-    if (s_conn == BLE_HS_CONN_HANDLE_NONE || !s_encrypted) return;
+    if (s_conn == BLE_HS_CONN_HANDLE_NONE || !s_encrypted) return BLE_HS_ENOTCONN;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(v, n);
-    if (om) ble_gatts_notify_custom(s_conn, h, om);
+    if (!om) return BLE_HS_ENOMEM;
+    return ble_gatts_notify_custom(s_conn, h, om); /* consumes om, also on error */
+}
+
+/* The keyboard report is a state (⌘ down, ⌘ up): when a notification cannot
+ * go out (no mbuf while AMS/ANCS use the link), the latest state is sent
+ * again every 20 ms for up to 1 s, so a ⌘ release (Mesa Apps: confirm the
+ * app) is never lost and ⌘ never stays down on the Mac. */
+static esp_timer_handle_t s_kbd_timer;
+static int s_kbd_tries;
+static portMUX_TYPE s_kbd_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void kbd_flush(void)
+{
+    uint8_t r[sizeof(s_kbd)];
+    portENTER_CRITICAL(&s_kbd_mux);
+    memcpy(r, s_kbd, sizeof(r));
+    portEXIT_CRITICAL(&s_kbd_mux);
+    int rc = notify(h_kbd, r, sizeof(r));
+    if (rc == 0 || rc == BLE_HS_ENOTCONN) {
+        s_kbd_tries = 0;
+        return;
+    }
+    if (++s_kbd_tries > 50) {
+        ESP_LOGW(TAG, "teclado: relatorio perdido (rc %d)", rc);
+        s_kbd_tries = 0;
+        return;
+    }
+    if (s_kbd_timer) {
+        esp_timer_stop(s_kbd_timer);
+        esp_timer_start_once(s_kbd_timer, 20000);
+    }
+}
+
+static void kbd_retry(void *arg)
+{
+    (void)arg;
+    kbd_flush();
 }
 
 static void key_report(uint8_t mods, uint8_t key)
 {
+    if (!s_kbd_timer) {
+        const esp_timer_create_args_t a = {.callback = kbd_retry, .name = "kbd"};
+        esp_timer_create(&a, &s_kbd_timer);
+    }
+    portENTER_CRITICAL(&s_kbd_mux);
     memset(s_kbd, 0, sizeof(s_kbd));
     s_kbd[0] = mods;
     s_kbd[2] = key;
-    notify(h_kbd, s_kbd, sizeof(s_kbd));
+    portEXIT_CRITICAL(&s_kbd_mux);
+    if (s_kbd_timer) esp_timer_stop(s_kbd_timer); /* the newest state replaces a pending one */
+    s_kbd_tries = 0;
+    kbd_flush();
 }
 
 bool hid_enabled(void)

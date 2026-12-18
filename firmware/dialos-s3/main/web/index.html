@@ -154,7 +154,7 @@ label{font-size:13px;color:var(--dim)}
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
-let info=null,busy=false,selSsid=null,expectVer=null;
+let info=null,busy=false,selSsid=null,expectVer=null,expT=0;
 const toast=(m,ms=3500)=>{const t=$('#toast');t.innerHTML=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),ms)};
 const ring=p=>{$('#arc').style.strokeDashoffset=553*(1-Math.max(0,Math.min(100,p))/100)};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -172,7 +172,12 @@ function render(){
   const b=info.battery_mv;$('#sys').innerHTML=`<span>Firmware</span><span>${esc(info.version)}</span><span>ESP-IDF</span><span>${esc(info.idf)}</span><span>Compilado</span><span>${esc(info.built)}</span><span>Partição</span><span>${esc(info.running)}</span><span>Ligado há</span><span>${Math.floor(info.uptime_s/60)} min</span>${info.ui_fps!==undefined?`<span>Tela</span><span>${info.ui_fps} fps · ${info.ui_frame_ms} ms</span><span>RAM livre</span><span>${(info.heap_internal/1024)|0} KB interna · ${(info.heap_psram/1048576).toFixed(1)} MB PSRAM</span>`:''}<span>Alimentação</span><span>${b>4600?'USB ('+b+' mV)':(b/1000).toFixed(2)+' V bateria'}</span>`;
 }
 async function refresh(){try{info=await j('/api/info');render();
-  if(expectVer){ if(info.version===expectVer||!info.pending_verify){busy=false;ring(100);$('#phase').innerHTML='<span class="okc">atualizado ✓</span>';$('#ver').textContent=info.version;toast(`Versão <b>${esc(info.version)}</b> instalada e confirmada.`);expectVer=null} }
+  if(expectVer){ if(!expT)expT=Date.now();
+    /* only after the Dial really restarted (uptime newer than the request); success = the expected version, confirmed */
+    const rebooted=info.uptime_s*1000<Date.now()-expT+5000;
+    if(rebooted&&expectVer!=='?'&&info.version!==expectVer){busy=false;$('#phase').innerHTML='<span class="badc">não atualizou</span>';$('#ver').textContent=info.version;toast(`Não atualizou: continua na <b>${esc(info.version)}</b>.`);expectVer=null;expT=0}
+    else if(rebooted&&info.pending_verify){$('#phase').textContent='confirmando…'}
+    else if(rebooted){busy=false;ring(100);$('#phase').innerHTML='<span class="okc">atualizado ✓</span>';$('#ver').textContent=info.version;toast(`Versão <b>${esc(info.version)}</b> instalada e confirmada.`);expectVer=null;expT=0} }
 }catch(e){ if(expectVer){$('#phase').textContent='reiniciando…'} }}
 async function followOta(){
   for(;;){await new Promise(r=>setTimeout(r,400));let s;try{s=await j('/api/ota/status')}catch(e){break}

@@ -800,6 +800,7 @@ static esp_err_t h_ha_set(httpd_req_t *req)
     const cJSON *t = j ? cJSON_GetObjectItem(j, "token") : NULL;
     const cJSON *e = j ? cJSON_GetObjectItem(j, "entities") : NULL;
     esp_err_t r = ESP_ERR_INVALID_ARG;
+    int house = cJSON_IsNumber(h) ? h->valueint : -1; /* h dies with j */
     if (cJSON_IsNumber(h) && cJSON_IsString(u) && u->valuestring[0]) {
         r = ha_config_set(h->valueint, u->valuestring, cJSON_IsString(t) ? t->valuestring : NULL,
                           cJSON_IsString(e) ? e->valuestring : NULL);
@@ -811,7 +812,7 @@ static esp_err_t h_ha_set(httpd_req_t *req)
         return httpd_resp_sendstr(req, r == ESP_ERR_INVALID_SIZE ? "{\"ok\":false,\"error\":\"texto longo demais\"}"
                                                                  : "{\"ok\":false,\"error\":\"endereço ou token inválido\"}");
     }
-    report_line("ha: house %d saved", cJSON_IsNumber(h) ? h->valueint : -1);
+    report_line("ha: house %d saved", house);
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 

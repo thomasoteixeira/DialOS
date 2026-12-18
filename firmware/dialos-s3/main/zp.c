@@ -58,6 +58,7 @@ static volatile bool s_run;
 
 /* written by the DialLink callbacks */
 static volatile uint32_t s_pk, s_lost, s_ovf;
+static uint32_t s_wk_pk0, s_wk_lost0; /* at the start of the point */
 static volatile uint16_t s_last_seq;
 static volatile bool s_seq_reset = true;
 static volatile int s_ack = -1;
@@ -343,6 +344,49 @@ static bool exists(const char *p)
     return stat(p, &st) == 0;
 }
 
+/* The header grew columns at the end (v0.21: quality,quality_why): copy the
+ * file with empty fields added, so the points measured before stay in
+ * PONTOS. Through a temporary file; the original is only replaced at the
+ * end. Returns false when it is another header. */
+static bool upgrade_header(const char *p, const char *old, const char *hdr)
+{
+    size_t lo = strlen(old);
+    if (!lo || strncmp(hdr, old, lo) || hdr[lo] != ',') return false;
+    int extra = 0;
+    for (const char *c = hdr + lo; *c; c++) extra += *c == ',';
+    char tmp[72], bak[72];
+    snprintf(tmp, sizeof(tmp), "%.*s.tmp", (int)(strlen(p) - 4), p);
+    snprintf(bak, sizeof(bak), "%.*s.bak", (int)(strlen(p) - 4), p);
+    FILE *in = fopen(p, "r"), *out = in ? fopen(tmp, "w") : NULL;
+    char *line = malloc(512);
+    bool ok = in && out && line;
+    if (ok) {
+        fgets(line, 512, in);
+        fprintf(out, "%s\n", hdr);
+        while (fgets(line, 512, in)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (!line[0]) continue;
+            fprintf(out, "%s%.*s\n", line, extra, ",,,,,,,,");
+        }
+        ok = !ferror(out);
+    }
+    free(line);
+    if (in) fclose(in);
+    if (out && fclose(out) != 0) ok = false;
+    if (!ok) {
+        remove(tmp);
+        return false;
+    }
+    remove(bak);
+    if (rename(p, bak) != 0 || rename(tmp, p) != 0) {
+        rename(bak, p);
+        remove(tmp);
+        return false;
+    }
+    remove(bak);
+    return true;
+}
+
 /* An old header: rename to <name>_old<n>.csv, like the Cardputer. */
 static void check_header(const char *p, const char *hdr)
 {
@@ -353,6 +397,7 @@ static void check_header(const char *p, const char *hdr)
     fclose(f);
     h[strcspn(h, "\r\n")] = 0;
     if (!strcmp(h, hdr)) return;
+    if (upgrade_header(p, h, hdr)) return;
     char np[96];
     for (int i = 1; i < 100; i++) {
         snprintf(np, sizeof(np), "%.*s_old%d.csv", (int)(strlen(p) - 4), p, i);
@@ -544,6 +589,7 @@ static void load_pontos(void)
         zp_point_t *r = &s_pt[s_npt++];
         snprintf(r->loc, sizeof(r->loc), "%s", s_points[i]);
         r->b_score = r->b_interf = r->a_score = r->a_interf = -1;
+        r->b_partial = r->a_partial = r->b_cable = r->a_cable = false;
     }
     char p[64];
     path(p, sizeof(p), "walk_summary.csv");
@@ -556,7 +602,9 @@ static void load_pontos(void)
         return;
     }
     char h2[512];
-    int c_loc, c_ph, c_sc, c_in;
+    int c_loc, c_ph, c_sc, c_in, c_q, c_tr;
+    snprintf(h2, sizeof(h2), "%s", buf); c_q = col_of(h2, "quality");
+    snprintf(h2, sizeof(h2), "%s", buf); c_tr = col_of(h2, "transport");
     snprintf(h2, sizeof(h2), "%s", buf); c_loc = col_of(h2, "location");
     snprintf(h2, sizeof(h2), "%s", buf); c_ph = col_of(h2, "phase");
     snprintf(h2, sizeof(h2), "%s", buf); c_sc = col_of(h2, "score");
@@ -577,17 +625,27 @@ static void load_pontos(void)
             r = &s_pt[s_npt++];
             snprintf(r->loc, sizeof(r->loc), "%.31s", fl[c_loc]);
             r->b_score = r->b_interf = r->a_score = r->a_interf = -1;
+            r->b_partial = r->a_partial = r->b_cable = r->a_cable = false;
         }
         if (!r) continue;
         bool base = c_ph < 0 || nf <= c_ph || strcmp(fl[c_ph], "depois") != 0;
-        int sc = atoi(fl[c_sc]);
+        int sc = fl[c_sc][0] ? atoi(fl[c_sc]) : -1;
         int in = (c_in >= 0 && nf > c_in) ? atoi(fl[c_in]) : -1;
+        const char *q = (c_q >= 0 && nf > c_q) ? fl[c_q] : "";
+        /* an invalid capture never replaces a measurement */
+        if (sc < 0 || !strcmp(q, "invalida")) continue;
+        bool part = !strcmp(q, "parcial");
+        bool cable = c_tr >= 0 && nf > c_tr && !strcmp(fl[c_tr], "cabo");
         if (base) {
             r->b_score = sc;
             r->b_interf = in;
+            r->b_partial = part;
+            r->b_cable = cable;
         } else {
             r->a_score = sc;
             r->a_interf = in;
+            r->a_partial = part;
+            r->a_cable = cable;
         }
     }
     free(buf);
@@ -701,6 +759,7 @@ static void walk_tick(uint32_t now)
     }
     /* wait for the last ED answer (over ESP-NOW it can take ~2 s) */
     if (el >= ZP_WALK_MS && (z->wk_ed_n >= 4 || el >= ZP_WALK_MS + 3000)) {
+        zp_walk_link(z, s_pk - s_wk_pk0, s_lost - s_wk_lost0);
         zp_walk_finish(z, &s_res);
         snprintf(s_res_loc, sizeof(s_res_loc), "%s", s_loc);
         s_have_res = true;
@@ -1085,6 +1144,8 @@ bool zp_walk_begin(const char *loc)
         snprintf(s_loc, sizeof(s_loc), "%s", loc);
         s_beacons = s_eds = 0;
         zp_walk_start(z, now_ms());
+        s_wk_pk0 = s_pk;
+        s_wk_lost0 = s_lost;
     }
     xSemaphoreGive(s_mx);
     return ok;

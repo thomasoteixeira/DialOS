@@ -65,6 +65,7 @@ bool notif_media(dl_media_t *out)
 int notif_list(dl_notif_t *out, int max)
 {
     int k = 0;
+    (void)notif_filter(); /* the first read goes to NVS: never inside the critical section */
     taskENTER_CRITICAL(&s_mux);
     for (int i = 0; i < s_nn && k < max; i++)
         if (notif_passes(&s_n[i])) out[k++] = s_n[i];

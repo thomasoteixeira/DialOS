@@ -32,7 +32,7 @@
 #define C_ACCENT 0x8B5CF6
 #define C_ORANGE lv_color_hex(0xFF8A3D)
 
-typedef enum { V_MAIN, V_LIVE, V_POINTS, V_CAPTURE, V_RESULT, V_INTERF } view_t;
+typedef enum { V_MAIN, V_LIVE, V_POINTS, V_CAPTURE, V_RESULT, V_INTERF, V_LINK } view_t;
 enum { M_LIVE, M_POINTS, M_INTERF, M_NET, M_PHASE, M_LINK, M_N };
 
 static lv_obj_t *s_scr, *s_view;
@@ -67,6 +67,13 @@ static bool s_cap_done_seen;
 /* interference */
 static lv_obj_t *s_bar[16], *s_if_net_mark, *s_if_title, *s_if_l1, *s_if_l2, *s_if_l3, *s_if_l4, *s_if_l5;
 static int s_if_sel = -1;
+
+/* link check */
+#define LK_SEG 4
+static lv_obj_t *s_lk_seg[LK_SEG], *s_lk_verdict, *s_lk_l1, *s_lk_l2, *s_lk_l3;
+static uint32_t s_lk_pk[11], s_lk_lost[11]; /* 1 s samples, the last 10 s */
+static int s_lk_n;
+static int64_t s_lk_t;
 
 static void show(view_t v);
 
@@ -327,6 +334,7 @@ static void update_points(void)
     else if (p->a_score < 0) snprintf(b, sizeof(b), "antes %d", p->b_score);
     else if (p->b_score < 0) snprintf(b, sizeof(b), "depois %d", p->a_score);
     else snprintf(b, sizeof(b), "antes %d → depois %d", p->b_score, p->a_score);
+    if ((st.baseline ? p->b_partial : p->a_partial) && sc >= 0) strncat(b, " · parcial", sizeof(b) - strlen(b) - 1);
     lv_label_set_text(s_pts_ba, b);
     if (s_npts > PTS_SEG)
         lv_label_set_text_fmt(s_pts_phase, "%s · %d/%d", st.baseline ? "baseline" : "depois", s_sel + 1, s_npts);
@@ -395,7 +403,7 @@ static void update_capture(const zp_status_t *s)
         zp_result_t r;
         char loc[32];
         if (zp_last_result(&r, loc, NULL) && !strcmp(loc, s_loc)) {
-            dial_haptic_play(r.score >= 50 ? DIAL_HAPTIC_SOFT : DIAL_HAPTIC_BUZZ);
+            dial_haptic_play(r.quality != ZP_Q_INVALID && r.score >= 50 ? DIAL_HAPTIC_SOFT : DIAL_HAPTIC_BUZZ);
             show(V_RESULT);
         } else {
             ui_toast("Medição interrompida");
@@ -409,6 +417,18 @@ static void update_capture(const zp_status_t *s)
     if (s->walk_pct >= 100) lv_label_set_text(s_cap_sec, "0");
     else lv_label_set_text_fmt(s_cap_sec, "%d", left);
     lv_label_set_text_fmt(s_cap_info, "%d dispositivos · %d routers", s->live_n, s->routers);
+}
+
+static bool s_res_invalid; /* the last result had no score: tap stays on the point */
+
+static void result_tail(lv_obj_t *v, lv_obj_t *l, const char *hint)
+{
+    ui_label(l, &dial_font_16, lv_color_hex(C_ACCENT), hint);
+    list_pad(l);
+    lv_obj_set_clickable(l, true);
+    lv_obj_add_event_cb(l, tap_act0, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_set_clickable(v, true);
+    lv_obj_add_event_cb(v, tap_act0, LV_EVENT_SHORT_CLICKED, NULL);
 }
 
 static void build_result(void)
@@ -433,11 +453,28 @@ static void build_result(void)
     lv_obj_t *t = ui_label(l, &dial_font_20, DIAL_COLOR_TEXT, loc);
     lv_obj_set_width(t, 240);
     lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_DOTS);
+    char b[160];
+    if (r.quality == ZP_Q_INVALID) {
+        /* no score: a dropped link is not a dead spot */
+        ui_label(l, &dial_font_56, DIAL_COLOR_MUTED, "-");
+        ui_label(l, &dial_font_20, C_ORANGE, "captura inválida");
+        snprintf(b, sizeof(b), "%s · não gravou nota\nmeça este ponto de novo", r.why);
+        lv_obj_t *w = ui_label(l, &dial_font_16, DIAL_COLOR_MUTED, b);
+        lv_obj_set_width(w, 250);
+        lv_label_set_long_mode(w, LV_LABEL_LONG_MODE_WRAP);
+        s_res_invalid = true;
+        result_tail(v, l, "toque: voltar ao ponto");
+        return;
+    }
+    s_res_invalid = false;
     lv_obj_t *sc = ui_label(l, &dial_font_56, score_color(r.score), "");
     lv_label_set_text_fmt(sc, "%d", r.score);
     lv_obj_t *tx = ui_label(l, &dial_font_20, score_color(r.score), zp_score_text(r.score));
     (void)tx;
-    char b[160];
+    if (r.quality == ZP_Q_PARTIAL) {
+        snprintf(b, sizeof(b), "captura parcial: %s", r.why);
+        ui_label(l, &dial_font_16, C_ORANGE, b);
+    }
     lv_obj_t *in = ui_label(l, &dial_font_16, interf_color(r.interf), "");
     if (r.interf >= 0) snprintf(b, sizeof(b), "interferência %s (%d)", zp_interf_text(r.interf), r.interf);
     else snprintf(b, sizeof(b), "interferência ?");
@@ -452,6 +489,9 @@ static void build_result(void)
         if (s_pts[i].b_score >= 0 && s_pts[i].a_score >= 0) {
             lv_obj_t *ba = ui_label(l, &dial_font_16, DIAL_COLOR_TEXT, "");
             lv_label_set_text_fmt(ba, "antes %d → depois %d", s_pts[i].b_score, s_pts[i].a_score);
+            /* the cable gives a median of frames, ESP-NOW of 1 s summaries */
+            if (s_pts[i].b_cable != s_pts[i].a_cable)
+                ui_label(l, &dial_font_16, C_ORANGE, "antes pelo cabo: compare com cuidado");
         }
         break;
     }
@@ -464,7 +504,7 @@ static void build_result(void)
     lv_obj_t *d = ui_label(l, &dial_font_16, DIAL_COLOR_MUTED, b);
     lv_obj_set_width(d, 250);
     lv_label_set_long_mode(d, LV_LABEL_LONG_MODE_WRAP);
-    snprintf(b, sizeof(b), "%.0f f/s · ar %.1f%%\nmmWave: %.0f%% do tráfego", (double)r.fps, (double)r.air_pct,
+    snprintf(b, sizeof(b), "%.0f f/s · canal ocupado %.1f%%\nmmWave: %.0f%% do tráfego", (double)r.fps, (double)r.air_pct,
              (double)r.mmw_org_pct);
     lv_obj_t *a = ui_label(l, &dial_font_16, r.mmw_org_pct >= 50 ? C_ORANGE : DIAL_COLOR_MUTED, b);
     lv_obj_set_width(a, 250);
@@ -477,13 +517,86 @@ static void build_result(void)
             (void)tk;
         }
     }
-    lv_obj_t *ok = ui_label(l, &dial_font_16, lv_color_hex(C_ACCENT), "toque: próximo ponto");
-    (void)ok;
-    list_pad(l);
-    lv_obj_set_clickable(l, true);
-    lv_obj_add_event_cb(l, tap_act0, LV_EVENT_SHORT_CLICKED, NULL);
-    lv_obj_set_clickable(v, true);
-    lv_obj_add_event_cb(v, tap_act0, LV_EVENT_SHORT_CLICKED, NULL);
+    result_tail(v, l, "toque: próximo ponto");
+}
+
+
+/* ------------------------------------------------------------ Link */
+
+/* Before measuring: is the C6 there, on the right channel, with ESP-NOW
+ * losing little? Same thresholds as the capture quality (zp_walk_quality):
+ * heartbeat every second, loss up to 10%. Ring: link, loss, heartbeat, Wi-Fi. */
+static void build_link(void)
+{
+    lv_obj_t *v = new_view();
+    for (int i = 0; i < LK_SEG; i++) s_lk_seg[i] = ui_ring_seg(v, i, LK_SEG, 8, DIAL_COLOR_SURFACE, LV_OPA_COVER);
+    lv_obj_t *t = centre_label(v, &dial_font_16, DIAL_COLOR_MUTED, -84);
+    lv_label_set_text(t, "link com o C6");
+    s_lk_verdict = centre_label(v, &dial_font_20, DIAL_COLOR_TEXT, -46);
+    s_lk_l1 = centre_label(v, &dial_font_16, DIAL_COLOR_TEXT, -8);
+    s_lk_l2 = centre_label(v, &dial_font_16, DIAL_COLOR_MUTED, 20);
+    s_lk_l3 = centre_label(v, &dial_font_16, DIAL_COLOR_MUTED, 48);
+    s_lk_n = 0;
+    s_lk_t = 0;
+}
+
+static void update_link(const zp_status_t *s)
+{
+    if (!s_lk_verdict) return;
+    int64_t now = esp_timer_get_time();
+    if (!s_lk_t || now - s_lk_t >= 1000000) {
+        s_lk_t = now;
+        if (s_lk_n == 11) {
+            memmove(s_lk_pk, s_lk_pk + 1, 10 * sizeof(s_lk_pk[0]));
+            memmove(s_lk_lost, s_lk_lost + 1, 10 * sizeof(s_lk_lost[0]));
+            s_lk_n = 10;
+        }
+        s_lk_pk[s_lk_n] = s->enow_pk;
+        s_lk_lost[s_lk_n++] = s->enow_lost;
+    }
+    uint32_t rx = s_lk_n > 1 ? s_lk_pk[s_lk_n - 1] - s_lk_pk[0] : 0;
+    uint32_t lost = s_lk_n > 1 ? s_lk_lost[s_lk_n - 1] - s_lk_lost[0] : 0;
+    int loss = rx + lost ? (int)(100 * lost / (rx + lost)) : -1;
+    bool up = s->link == ZP_OK || s->link == ZP_STAY1;
+    bool hb = up && s->hb_age_ms < 2500;
+    bool chan = up && s->zb_ch >= 11;
+    char b[64];
+
+    lv_color_t c_link = up ? DIAL_COLOR_OK : s->link == ZP_NO_CORE ? DIAL_COLOR_BAD : DIAL_COLOR_WARN;
+    lv_color_t c_loss = loss < 0 ? DIAL_COLOR_MUTED : loss <= 2 ? DIAL_COLOR_OK : loss <= 10 ? DIAL_COLOR_WARN
+                                                                                             : DIAL_COLOR_BAD;
+    lv_color_t c_hb = hb ? DIAL_COLOR_OK : up ? DIAL_COLOR_WARN : DIAL_COLOR_MUTED;
+    lv_color_t c_mon = s->mon_on ? DIAL_COLOR_OK : DIAL_COLOR_MUTED;
+    ui_ring_seg_style(s_lk_seg[0], up ? 30 : 10, c_link, LV_OPA_COVER);
+    ui_ring_seg_style(s_lk_seg[1], loss < 0 ? 8 : 30 - (loss > 22 ? 22 : loss), c_loss, LV_OPA_COVER);
+    ui_ring_seg_style(s_lk_seg[2], hb ? 30 : 10, c_hb, LV_OPA_COVER);
+    ui_ring_seg_style(s_lk_seg[3], s->mon_on ? 30 : 10, c_mon, LV_OPA_COVER);
+
+    bool ready = up && hb && chan && loss >= 0 && loss <= 10;
+    if (ready) {
+        lv_label_set_text(s_lk_verdict, "pronto para medir");
+        lv_obj_set_style_text_color(s_lk_verdict, DIAL_COLOR_OK, 0);
+    } else {
+        lv_label_set_text(s_lk_verdict, !up ? "C6 não conectado" : !hb ? "C6 calado" : loss > 10 ? "perdendo pacotes"
+                                                                                                 : "aguarde...");
+        lv_obj_set_style_text_color(s_lk_verdict, up ? DIAL_COLOR_WARN : DIAL_COLOR_BAD, 0);
+    }
+    if (up) {
+        if (loss >= 0) snprintf(b, sizeof(b), "perda %d%% (10 s) · canal %d", loss, s->enow_ch);
+        else snprintf(b, sizeof(b), "medindo a perda · canal %d", s->enow_ch);
+        lv_label_set_text(s_lk_l1, b);
+    } else {
+        char t[64];
+        lv_label_set_text(s_lk_l1, link_text(s, t, sizeof(t)));
+    }
+    if (up)
+        snprintf(b, sizeof(b), "sinal há %u,%u s · Zigbee %d", (unsigned)(s->hb_age_ms / 1000),
+                 (unsigned)(s->hb_age_ms % 1000 / 100), s->zb_ch);
+    else snprintf(b, sizeof(b), "ESP-NOW pelo DialCore");
+    lv_label_set_text(s_lk_l2, b);
+    snprintf(b, sizeof(b), "C6 %s · Wi-Fi %s", s->probe_ver[0] ? s->probe_ver : "?",
+             s->mon_on ? "medindo" : s->mon_disabled ? "desligado" : "parado");
+    lv_label_set_text(s_lk_l3, b);
 }
 
 /* ------------------------------------------------------------ navigation */
@@ -632,6 +745,7 @@ static void show(view_t v)
 {
     s_v = v;
     s_pts_name = NULL;
+    s_lk_verdict = NULL;
     switch (v) {
     case V_MAIN: build_main(); break;
     case V_LIVE: build_live(); break;
@@ -639,6 +753,7 @@ static void show(view_t v)
     case V_CAPTURE: build_capture(); break;
     case V_RESULT: build_result(); break;
     case V_INTERF: build_interf(); break;
+    case V_LINK: build_link(); break;
     }
     zp_status_t s;
     zp_status(&s);
@@ -646,6 +761,8 @@ static void show(view_t v)
         update_main(&s);
     } else if (v == V_LIVE) {
         update_live(&s);
+    } else if (v == V_LINK) {
+        update_link(&s);
     } else if (v == V_INTERF) {
         update_interf();
     }
@@ -683,7 +800,7 @@ static void act(int i)
             zp_status(&s);
             update_main(&s);
         } else {
-            dial_haptic_play(DIAL_HAPTIC_TICK);
+            show(V_LINK);
         }
         break;
     case V_LIVE:
@@ -704,7 +821,7 @@ static void act(int i)
         }
         break;
     case V_RESULT:
-        if (s_sel + 1 < s_npts) s_sel++; /* the next point, like the Cardputer */
+        if (!s_res_invalid && s_sel + 1 < s_npts) s_sel++; /* the next point, like the Cardputer */
         show(V_POINTS);
         break;
     default:
@@ -743,6 +860,7 @@ static void zp_tick(void)
     case V_LIVE: update_live(&s); break;
     case V_CAPTURE: update_capture(&s); break;
     case V_INTERF: update_interf(); break;
+    case V_LINK: update_link(&s); break;
     default: break;
     }
 }
@@ -820,6 +938,7 @@ static void zp_close(void)
     zp_stop();
     s_view = NULL;
     s_pts_name = NULL;
+    s_lk_verdict = NULL;
     memset(&s_menu, 0, sizeof(s_menu));
     if (s_pts) {
         heap_caps_free(s_pts);

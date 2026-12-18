@@ -54,6 +54,8 @@ typedef struct {
 typedef struct {
     char loc[32];
     int b_score, b_interf, a_score, a_interf; /* -1 = not measured */
+    bool b_partial, a_partial; /* the capture was partial (scored, flagged) */
+    bool b_cable, a_cable;     /* measured by the Cardputer over the cable (per frame, not 1 s summaries) */
 } zp_point_t;
 
 void zp_start(void);

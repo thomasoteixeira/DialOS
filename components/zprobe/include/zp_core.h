@@ -65,7 +65,13 @@ typedef struct {
     int interf;                  /* 0-100, -1 = no data */
     uint32_t org_total;
     int talk_idx[8], talk_n;
+    /* capture quality: an invalid capture has no score (score = -1), so a
+       dropped link is never recorded as a dead spot */
+    int quality;  /* ZP_Q_* */
+    char why[32]; /* reason, no commas ("" when ok) */
 } zp_result_t;
+
+enum { ZP_Q_OK = 0, ZP_Q_PARTIAL = 1, ZP_Q_INVALID = 2 };
 
 typedef struct {
     /* configuration */
@@ -99,6 +105,8 @@ typedef struct {
     uint32_t wifi_acc_pps, wifi_acc_n;
     int wifi_acc_max;
     int wifi_ch;
+    int wk_bad_ch;                /* heartbeats with the probe on another channel */
+    uint32_t wk_link_rx, wk_link_lost; /* ESP-NOW packets during the walk (zp_walk_link) */
 } zp_core_t;
 
 void zp_init(zp_core_t *z, uint16_t pan, int channel);
@@ -142,6 +150,13 @@ int zp_live(const zp_core_t *z, uint32_t now_ms, int *idx, int max, int *routers
 void zp_walk_start(zp_core_t *z, uint32_t now_ms);
 void zp_walk_wifi(zp_core_t *z, int pps, int max_rssi);
 void zp_walk_finish(zp_core_t *z, zp_result_t *r);
+/* ESP-NOW packets received / lost (sequence gaps) during the walk; call
+ * before zp_walk_finish (cable: leave at 0). */
+void zp_walk_link(zp_core_t *z, uint32_t rx, uint32_t lost);
+/* The quality rules (pure, for tests): heartbeats in 30 s, heartbeats on
+ * another channel, ED answers (of 4), ESP-NOW rx/lost. */
+int zp_walk_quality(int secs, int bad_ch, int ed_n, uint32_t link_rx, uint32_t link_lost, char *why, size_t n);
+const char *zp_quality_text(int q); /* "ok", "parcial", "invalida" */
 
 int zp_interf_score(int ed_p50, int wifi_max, int wifi_pps, bool wifi_on);
 const char *zp_interf_text(int v);

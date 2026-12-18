@@ -112,6 +112,15 @@ borda, e as informações e as ações no centro.
 | Interferência | gira o espectro 11–26 desenhado **ao redor do círculo** | survey |
 | Router | rola os vizinhos do ZigRouter | pede vizinhos |
 | Fase | BASELINE ↔ DEPOIS | confirma (toque duplo) |
+| Link (v0.21) | — | — (só leitura). 4 barras: link, perda ESP-NOW dos últimos 10 s, sinal (heartbeat) e monitor Wi-Fi; no centro "pronto para medir" quando o C6 está no canal, mandando H e perdendo ≤ 10% |
+
+**Qualidade da captura (v0.21, core `zp_walk_quality`, igual ao Cardputer v0.9):** `invalida` = menos
+de 20 heartbeats nos 30 s ou o C6 em outro canal por 3 s ou mais → **sem nota** (score −1; link caído
+não é ponto morto) e o toque volta ao mesmo ponto; `parcial` = 20–26 s de link, ESP-NOW perdeu > 10% ou
+menos de 3 das 4 leituras de ED → nota com aviso. Colunas `quality,quality_why` no fim do
+`walk_summary.csv`; o arquivo antigo é migrado no lugar (por um `.tmp`), sem virar `_old`. Medir ponto
+ignora linhas inválidas, marca as parciais e avisa quando o antes foi pelo cabo (mediana por quadro) e o
+depois não (mediana de resumos de 1 s).
 
 Texto (nota de um ponto, ponto novo): o Dial não tem teclado. Isso vai pela **WebUI no iPad**, ou por
 etiquetas prontas escolhidas no knob ("porta aberta", "router novo", …).
