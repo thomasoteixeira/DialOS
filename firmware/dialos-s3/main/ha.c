@@ -1541,6 +1541,59 @@ int ha_cameras(int house, ha_camera_t *out, int max)
 
 #define HA_JPEG_MAX (768 * 1024)
 
+/* One kept-alive connection to HA for the camera (cam task only): the frames
+ * follow each other on the same socket, without a new TCP/TLS handshake. */
+static esp_http_client_handle_t s_cam_cl;
+static int s_cam_house = -1;
+
+void ha_camera_close(void)
+{
+    if (s_cam_cl) {
+        esp_http_client_close(s_cam_cl);
+        esp_http_client_cleanup(s_cam_cl);
+        s_cam_cl = NULL;
+    }
+    s_cam_house = -1;
+}
+
+/* One request on the kept connection. ESP_ERR_INVALID_RESPONSE: the socket was
+ * gone before anything came back, worth one retry on a new connection. */
+static esp_err_t cam_get(const char *url, const char *auth, uint8_t **jpeg, size_t *len)
+{
+    esp_http_client_handle_t cl = s_cam_cl;
+    if (esp_http_client_set_url(cl, url) != ESP_OK) return ESP_FAIL;
+    esp_http_client_set_header(cl, "Authorization", auth);
+    if (esp_http_client_open(cl, 0) != ESP_OK) return ESP_ERR_INVALID_RESPONSE;
+    int64_t total = esp_http_client_fetch_headers(cl);
+    int st = esp_http_client_get_status_code(cl);
+    if (total < 0 || st <= 0) return ESP_ERR_INVALID_RESPONSE;
+    if (st != 200) return st == 401 || st == 403 ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
+    if (total > HA_JPEG_MAX) return ESP_ERR_INVALID_SIZE;
+    size_t got = 0, cap = total > 0 ? (size_t)total : 128 * 1024;
+    uint8_t *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    while (buf) {
+        if (got == cap) { /* chunked: grow */
+            if (cap >= HA_JPEG_MAX) break;
+            size_t nc = cap * 2 > HA_JPEG_MAX ? HA_JPEG_MAX : cap * 2;
+            uint8_t *n = heap_caps_realloc(buf, nc, MALLOC_CAP_SPIRAM);
+            if (!n) break;
+            buf = n;
+            cap = nc;
+        }
+        int n = esp_http_client_read(cl, (char *)buf + got, cap - got);
+        if (n <= 0) break;
+        got += n;
+        if (total > 0 && got == (size_t)total) break;
+    }
+    if (!buf || !got || (total > 0 && got != (size_t)total) || !esp_http_client_is_complete_data_received(cl)) {
+        free(buf);
+        return ESP_FAIL;
+    }
+    *jpeg = buf;
+    *len = got;
+    return ESP_OK;
+}
+
 esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, size_t *len)
 {
     *jpeg = NULL;
@@ -1567,52 +1620,27 @@ esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, s
     }
     snprintf(url, HA_URL_LEN + 160, "%s%s/api/camera_proxy/%s?width=%d", scheme, host, id, width);
     snprintf(auth, HA_TOK_LEN + 16, "Bearer %s", h->token);
-    esp_http_client_config_t c = {.url = url, .crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 8000,
-                                  .buffer_size = 4096, .buffer_size_tx = 1024};
-    esp_http_client_handle_t cl = esp_http_client_init(&c);
     esp_err_t r = ESP_FAIL;
-    uint8_t *buf = NULL;
-    size_t got = 0, cap = 0;
-    if (cl) {
-        esp_http_client_set_header(cl, "Authorization", auth);
-        if (esp_http_client_open(cl, 0) == ESP_OK) {
-            int64_t total = esp_http_client_fetch_headers(cl);
-            int st = esp_http_client_get_status_code(cl);
-            if (st != 200) {
-                r = st == 401 || st == 403 ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
-            } else if (total > HA_JPEG_MAX) {
-                r = ESP_ERR_INVALID_SIZE;
-            } else {
-                cap = total > 0 ? (size_t)total : 128 * 1024;
-                buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-                while (buf) {
-                    if (got == cap) { /* chunked: grow */
-                        if (cap >= HA_JPEG_MAX) break;
-                        uint8_t *n = heap_caps_realloc(buf, cap * 2 > HA_JPEG_MAX ? HA_JPEG_MAX : cap * 2,
-                                                       MALLOC_CAP_SPIRAM);
-                        if (!n) break;
-                        buf = n;
-                        cap = cap * 2 > HA_JPEG_MAX ? HA_JPEG_MAX : cap * 2;
-                    }
-                    int n = esp_http_client_read(cl, (char *)buf + got, cap - got);
-                    if (n <= 0) break;
-                    got += n;
-                    if (total > 0 && got == (size_t)total) break;
-                }
-                if (buf && got > 0 && (total <= 0 || got == (size_t)total)) r = ESP_OK;
-            }
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (s_cam_cl && s_cam_house != house) ha_camera_close();
+        bool fresh = !s_cam_cl;
+        if (fresh) {
+            esp_http_client_config_t c = {.url = url, .crt_bundle_attach = esp_crt_bundle_attach,
+                                          .timeout_ms = 8000, .buffer_size = 4096, .buffer_size_tx = 1024,
+                                          .keep_alive_enable = true};
+            s_cam_cl = esp_http_client_init(&c);
+            if (!s_cam_cl) break;
+            s_cam_house = house;
         }
-        esp_http_client_close(cl);
-        esp_http_client_cleanup(cl);
+        r = cam_get(url, auth, jpeg, len);
+        if (r == ESP_OK) break;
+        ha_camera_close(); /* anything left on the socket is unusable */
+        /* a kept socket the server had closed: once more on a new one */
+        if (fresh || r != ESP_ERR_INVALID_RESPONSE) break;
     }
+    if (r == ESP_ERR_INVALID_RESPONSE) r = ESP_FAIL;
     memset(auth, 0, HA_TOK_LEN + 16);
     free(auth);
     free(url);
-    if (r != ESP_OK) {
-        free(buf);
-        return r;
-    }
-    *jpeg = buf;
-    *len = got;
-    return ESP_OK;
+    return r;
 }

@@ -141,6 +141,8 @@ int ha_cameras(int house, ha_camera_t *out, int max);
 /* Snapshot of a camera through HA (camera_proxy, resized by HA to about `width` px):
  * a JPEG in a PSRAM buffer the caller frees. Blocking (an HTTP request): never from the UI task. */
 esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, size_t *len);
+/* Drop the camera's kept connection (cam task, when it stops). */
+void ha_camera_close(void);
 /* Re-read the "dial" label list (no-op when a list is saved). */
 void ha_refresh(int house);
 /* Last error answered by HA for a call ("" if none); cleared when read. */

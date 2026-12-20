@@ -42,9 +42,18 @@ static void set_err(const char *m)
 }
 
 /* JPEG -> RGB565, scaled down by 2/4/8 until it is at most max_w wide. */
+/* The decoder's own 3100-byte work area is too small for the cameras' JPEGs
+ * (jd_prepare fails with JDR_MEM1, checked on the PC); 8 kB leaves room. */
+#define CAM_WORK 8192
+static uint8_t *s_work;
+
 static bool decode(uint8_t *jpg, size_t len, int max_w, cam_frame_t *f)
 {
-    esp_jpeg_image_cfg_t cfg = {.indata = jpg, .indata_size = len, .out_format = JPEG_IMAGE_FORMAT_RGB565};
+    if (!s_work) s_work = heap_caps_malloc(CAM_WORK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_work) s_work = heap_caps_malloc(CAM_WORK, MALLOC_CAP_SPIRAM);
+    if (!s_work) return false;
+    esp_jpeg_image_cfg_t cfg = {.indata = jpg, .indata_size = len, .out_format = JPEG_IMAGE_FORMAT_RGB565,
+                                .advanced = {.working_buffer = s_work, .working_buffer_size = CAM_WORK}};
     esp_jpeg_image_output_t info;
     if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK || !info.width || !info.height) return false;
     int s = 0;
@@ -76,6 +85,15 @@ static void cam_task(void *arg)
         if (!s_run) {
             free(s_frame.px);
             s_frame.px = NULL;
+            unlock();
+            ha_camera_close();
+            free(s_work);
+            s_work = NULL;
+            lock();
+            if (s_run) { /* started again meanwhile: keep going */
+                unlock();
+                continue;
+            }
             s_task = NULL;
             unlock();
             vTaskDelete(NULL);
@@ -113,9 +131,11 @@ static void cam_task(void *arg)
         s_err[0] = 0;
         unlock();
         ESP_LOGD(TAG, "%s %dx%d in %d ms", id, f.w, f.h, (int)((esp_timer_get_time() - t0) / 1000));
-        /* at most ~2 per second; the next request starts as soon as this one is shown */
+        /* live: the next frame right away (on the same connection), at most
+         * ~8 per second so HA and the camera are not hammered */
         int64_t dt = esp_timer_get_time() - t0;
-        if (dt < 500000) vTaskDelay(pdMS_TO_TICKS((500000 - dt) / 1000));
+        if (dt < 125000) vTaskDelay(pdMS_TO_TICKS((125000 - dt) / 1000));
+        else vTaskDelay(1); /* let the UI task draw */
     }
 }
 
