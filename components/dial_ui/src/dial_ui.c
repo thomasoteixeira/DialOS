@@ -31,8 +31,8 @@ static lv_display_t *s_disp;
 static SemaphoreHandle_t s_flush_sem;
 static volatile dial_knob_cb_t s_knob_cb;
 static volatile int s_knob_div = 1; /* knob pulses per UI step */
-static kd_t s_kd;                    /* acceleration and inertia (knob_dyn.c), UI task */
-static int s_kd_accel = 2, s_kd_inertia = 1;
+static kd_t s_kd;                    /* the knob's flywheel (knob_dyn.c), UI task */
+static int s_kd_accel = 2;
 static volatile bool s_kd_dirty = true;
 static volatile bool s_rot180, s_rot_pending;
 static volatile bool s_sleep_want, s_sleep_on;
@@ -88,10 +88,9 @@ void dial_ui_set_knob_cb(dial_knob_cb_t cb)
     s_knob_cb = cb;
 }
 
-void dial_ui_set_knob_dynamics(int accel, int inertia)
+void dial_ui_set_knob_accel(int accel)
 {
     s_kd_accel = accel;
-    s_kd_inertia = inertia;
     s_kd_dirty = true; /* applied by the UI task */
 }
 
@@ -110,6 +109,7 @@ void dial_ui_knob_stop(void)
 void dial_ui_set_knob_divisor(int pulses_per_step)
 {
     s_knob_div = pulses_per_step < 1 ? 1 : pulses_per_step;
+    s_kd_dirty = true;
 }
 
 void dial_ui_set_lcd_mhz(int mhz)
@@ -337,7 +337,7 @@ static void touch_read_cb(lv_indev_t *in, lv_indev_data_t *data)
 {
     uint16_t x, y;
     if (dial_touch_read(&x, &y)) {
-        if (s_kd.coasting) kd_stop(&s_kd); /* a finger stops the coast */
+        if (kd_busy(&s_kd)) kd_stop(&s_kd); /* a finger stops the coast */
         /* A touch that wakes the screen is ignored until the finger lifts. */
         if (s_gate || s_touch_gated) {
             if (!s_touch_gated) {
@@ -375,35 +375,25 @@ static void ui_task(void *arg)
     dial_ui_lock();
     if (s_build) s_build();
     dial_ui_unlock();
-    int acc = 0;
-    int64_t acc_t = 0;
     for (;;) {
-        /* Pulses -> steps. A half-made step is dropped after 600 ms of rest, so
-         * the knob never "remembers" a nudge from long ago. */
+        /* Pulses -> the flywheel (knob_dyn.c): Sensibilidade sets pulses per
+         * item, Aceleração how much a fast turn speeds up and coasts. */
         int pulses = dial_knob_take();
         int64_t now_us = esp_timer_get_time();
+        if (s_kd_dirty) {
+            s_kd_dirty = false;
+            uint8_t mode = s_kd.mode;
+            kd_init(&s_kd, s_kd_accel, s_knob_div);
+            s_kd.mode = mode;
+        }
         if (pulses) {
             dial_ui_lock();
             bool woke = input_seen(DIAL_WAKE_KNOB, pulses);
             dial_ui_unlock();
-            if (woke) pulses = 0, acc = 0;
+            if (woke) pulses = 0, kd_stop(&s_kd);
         }
-        if (pulses) {
-            if ((acc > 0) != (pulses > 0) || now_us - acc_t > 600000) acc = 0;
-            acc += pulses;
-            acc_t = now_us;
-        }
-        int steps = acc / s_knob_div;
-        acc -= steps * s_knob_div;
-        if (s_kd_dirty) {
-            s_kd_dirty = false;
-            uint8_t mode = s_kd.mode;
-            kd_init(&s_kd, s_kd_accel, s_kd_inertia);
-            s_kd.mode = mode;
-        }
-        /* acceleration on the turn, then the coast once the hand lets go */
-        if (steps) steps = kd_turn(&s_kd, steps, now_us);
-        else steps = kd_tick(&s_kd, now_us);
+        if (pulses) kd_input(&s_kd, pulses, now_us);
+        int steps = kd_take(&s_kd, now_us);
         dial_ui_lock();
         if (s_mhz_pending) {
             int mhz = s_mhz_pending;
@@ -430,7 +420,8 @@ static void ui_task(void *arg)
         }
         if (steps && s_knob_cb) {
             if (!s_knob_t) s_knob_t = dial_knob_last_us();
-            s_knob_cb(steps);
+            /* one item at a time: every item crossed gets its own tick */
+            for (int i = 0; i < abs(steps); i++) s_knob_cb(steps > 0 ? 1 : -1);
             /* Draw now instead of waiting for the next refresh period. */
             lv_refr_now(s_disp);
         }
@@ -451,7 +442,7 @@ static void ui_task(void *arg)
         /* Sleep until LVGL needs us or the knob ISR wakes us. */
         if (wait > 50) wait = 50;
         if (s_fading && wait > 10) wait = 10;
-        if (kd_busy(&s_kd, esp_timer_get_time()) && wait > 16) wait = 16; /* the coast moves at frame rate */
+        if (kd_busy(&s_kd) && wait > 16) wait = 16; /* the coast moves at frame rate */
         if (wait < 1) wait = 1;
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait));
     }

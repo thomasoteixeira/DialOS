@@ -1,5 +1,5 @@
-/* Knob dynamics (knob_dyn.c): slow turns stay 1:1, fast turns accelerate,
- * the coast after letting go is short and only in KD_FREE. */
+/* Knob flywheel (knob_dyn.c): a slow turn is exactly the hand; a flick
+ * accelerates and coasts, more with more impulse; items go out one by one. */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -8,18 +8,26 @@
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
-/* n detents, one every `gap_us`; then let go and run the coast for 1 s. */
+/* n pulses, one every gap_us, ticking every 16 ms like the UI task; then 2 s
+ * without the hand. Counts the items handed out while turning and after. */
 static void spin(kd_t *k, int n, int dir, int64_t gap_us, int64_t *t, int *turned, int *coast)
 {
     *turned = *coast = 0;
-    for (int i = 0; i < n; i++) {
-        *t += gap_us;
-        *turned += kd_turn(k, dir, *t);
-        for (int64_t u = 16000; u < gap_us; u += 16000) CHECK(kd_tick(k, *t + u) == 0); /* no coast mid-turn */
+    int64_t next = *t + gap_us, end = *t + n * gap_us;
+    for (int64_t u = *t; u <= end; u += 1000) {
+        if (u >= next && next <= end) {
+            kd_input(k, dir, u);
+            next += gap_us;
+        }
+        if (u % 16000 == 0) {
+            int s = kd_take(k, u);
+            CHECK(abs(s) <= KD_MAX_PER_TICK);
+            *turned += s;
+        }
     }
-    int64_t t0 = *t;
-    for (int64_t u = 16000; u <= 1000000; u += 16000) *coast += kd_tick(k, t0 + u);
-    *t = t0 + 1000000;
+    for (int64_t u = end + 16000; u <= end + 2000000; u += 16000) *coast += kd_take(k, u);
+    CHECK(!kd_busy(k));
+    *t = end + 2000000;
 }
 
 int main(void)
@@ -28,53 +36,59 @@ int main(void)
     int64_t t = 1000000;
     int turned, coast;
 
-    /* off: always 1:1, nothing after */
-    kd_init(&k, 0, 0);
+    /* off: exactly the hand */
+    kd_init(&k, 0, 1);
     spin(&k, 30, 1, 20000, &t, &turned, &coast);
-    CHECK(turned == 30 && coast == 0);
+    CHECK(turned + coast == 30 && coast == 0);
 
-    /* slow turn (5 detents/s): 1:1 and no coast, even with everything on */
-    kd_init(&k, 3, 3);
-    spin(&k, 10, 1, 200000, &t, &turned, &coast);
-    CHECK(turned == 10 && coast == 0);
+    /* slow (4 pulses/s), even forte: exact, nothing after */
+    kd_init(&k, 3, 1);
+    spin(&k, 10, 1, 250000, &t, &turned, &coast);
+    CHECK(turned + coast == 10 && coast <= 1);
 
-    /* fast turn (50 detents/s): média accelerates, leve coasts a little */
-    kd_init(&k, 2, 1);
-    spin(&k, 30, 1, 20000, &t, &turned, &coast);
-    printf("media/leve 50/s: 30 detents -> %d, coast %d\n", turned, coast);
-    CHECK(turned > 40 && turned < 70);
-    CHECK(coast >= 1 && coast <= 4);
+    /* Sensibilidade 2 pulses per item: 10 slow pulses = 5 items */
+    kd_init(&k, 3, 2);
+    spin(&k, 10, -1, 250000, &t, &turned, &coast);
+    CHECK(turned + coast == -5 && coast >= -1);
 
-    /* forte coasts more than leve, the same way round */
-    kd_init(&k, 2, 3);
-    spin(&k, 30, -1, 20000, &t, &turned, &coast);
-    printf("media/forte 50/s: 30 detents -> %d, coast %d\n", turned, coast);
-    CHECK(turned < -40 && coast <= -3 && coast >= -7);
+    /* more impulse, more of everything; forte > média > leve */
+    int tot[4][2];
+    for (int a = 1; a <= 3; a++) {
+        for (int s = 0; s < 2; s++) {
+            kd_init(&k, a, 1);
+            int64_t gap = s ? 33000 : 66000; /* 30/s, 15/s */
+            spin(&k, s ? 30 : 15, 1, gap, &t, &turned, &coast);
+            tot[a][s] = turned + coast;
+            printf("accel %d at %2d/s, 1 s of turning: %3d items (%d while turning, %d coasting)\n", a,
+                   s ? 30 : 15, turned + coast, turned, coast);
+            CHECK(coast >= 0);
+        }
+        CHECK(tot[a][1] > 30);
+    }
+    CHECK(tot[3][1] > tot[2][1] && tot[2][1] > tot[1][1]);
+    CHECK(tot[3][1] >= 90); /* forte: a real flick goes far */
 
-    /* KD_VALUE: accelerates, never coasts; KD_PRECISE: 1:1 */
-    kd_init(&k, 3, 3);
+    /* KD_VALUE accelerates but stops with the hand; KD_PRECISE is the hand */
+    kd_init(&k, 3, 1);
     k.mode = KD_VALUE;
-    spin(&k, 30, 1, 20000, &t, &turned, &coast);
-    CHECK(turned > 30 && coast == 0);
+    spin(&k, 30, 1, 33000, &t, &turned, &coast);
+    CHECK(turned > 30 && coast <= KD_MAX_PER_TICK /* only the last pulse's items */);
     k.mode = KD_PRECISE;
-    spin(&k, 30, 1, 20000, &t, &turned, &coast);
-    CHECK(turned == 30 && coast == 0);
+    spin(&k, 30, 1, 33000, &t, &turned, &coast);
+    CHECK(turned + coast == 30);
 
-    /* a touch (kd_stop) ends the coast at once */
-    kd_init(&k, 2, 3);
-    for (int i = 0; i < 20; i++) kd_turn(&k, 1, t += 20000);
-    int got = 0;
-    for (int64_t u = 16000; u < 200000; u += 16000) got += kd_tick(&k, t + u);
+    /* a touch stops it at once */
+    kd_init(&k, 3, 1);
+    for (int i = 0; i < 30; i++) kd_input(&k, 1, t += 33000), kd_take(&k, t);
     kd_stop(&k);
-    int after = 0;
-    for (int64_t u = 200000; u < 1000000; u += 16000) after += kd_tick(&k, t + u);
-    CHECK(after == 0);
+    CHECK(kd_take(&k, t + 16000) == 0 && !kd_busy(&k));
     t += 1000000;
 
-    /* reversing direction never carries the old speed */
-    kd_init(&k, 3, 3);
-    for (int i = 0; i < 20; i++) kd_turn(&k, 1, t += 15000);
-    CHECK(kd_turn(&k, -1, t += 15000) == -1);
+    /* reversing brakes: the first pulse back is one item back */
+    kd_init(&k, 3, 1);
+    for (int i = 0; i < 30; i++) kd_input(&k, 1, t += 20000), kd_take(&k, t);
+    kd_input(&k, -1, t += 20000);
+    CHECK(kd_take(&k, t) == -1 && !kd_busy(&k));
 
     printf(fails ? "knob: %d failures\n" : "knob: ok\n", fails);
     return fails != 0;

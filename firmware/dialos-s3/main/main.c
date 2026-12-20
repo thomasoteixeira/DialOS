@@ -47,7 +47,7 @@ void app_main(void)
                         .brightness = settings_get_u8("bright", 70),
                         .knob_divisor = (uint8_t)ajustes_knob_divisor(ajustes_knob_level())};
     if (settings_get_u8("rot", 0)) ui.rotate180 = true;
-    dial_ui_set_knob_dynamics(ajustes_knob_accel(), ajustes_knob_inertia());
+    dial_ui_set_knob_accel(ajustes_knob_accel());
     bus_start(); /* event bus: before the UI and every producer */
     ESP_ERROR_CHECK(dial_ui_start(&ui, ui_shell_build));
     power_start(); /* battery %, warnings, low-battery limits */

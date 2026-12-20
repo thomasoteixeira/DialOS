@@ -3,106 +3,94 @@
 #include <math.h>
 #include <stdlib.h>
 
-/* Extra gain at full speed per level (1 + this), and the speed range it ramps over:
- * up to 8 steps/s every detent is exactly one step, from 40 steps/s the full gain. */
-static const float A_GAIN[KD_LEVELS] = {0.0f, 0.5f, 1.0f, 2.0f}; /* full speed: 1.5x, 2x, 3x */
-#define A_FROM 8.0f
-#define A_TO 40.0f
-/* Coast: starts at this share of the hand's speed (detents/s, not the
- * accelerated output), fades with this time constant. Distance ~ speed *
- * share * tau: at 50 detents/s, leve ~1, média ~2, forte ~5 steps. */
-static const float I_SHARE[KD_LEVELS] = {0.0f, 0.35f, 0.45f, 0.6f};
-static const float I_TAU[KD_LEVELS] = {0.0f, 0.1f, 0.13f, 0.18f};
-#define I_MIN_SPEED 15.0f /* slower turns stop dead */
-#define I_STOP 2.0f       /* steps/s where the coast ends */
-#define REST_US 250000    /* a pause this long: the next turn starts slow */
+/* Flywheel speed added per pulse, per pulse/s above H0 (items/s), before /div.
+ * While spinning at h pulses/s the flywheel settles at TAU * h * K * (h - H0) / div:
+ *            h = 15/s        h = 30/s          coast after letting go (~ v * TAU)
+ *   leve     +2.7 items/s    +11 (1.4x)        ~1 item at 15/s, ~3 at 30/s
+ *   média    +8              +32 (2x)          ~2, ~8
+ *   forte    +20             +81 (3.7x)        ~5, ~20
+ * Below H0 nothing is added: a slow turn is exactly the hand. */
+static const float K[KD_LEVELS] = {0.0f, 0.06f, 0.18f, 0.45f};
+#define H0 6.0f       /* pulses/s where the impulse starts */
+#define TAU 0.25f     /* friction: the flywheel loses 63% in 0.25 s */
+#define V_MAX 250.0f  /* items/s */
+#define V_STOP 1.5f   /* below this the flywheel stops */
+#define REST_US 600000 /* a half-made item is forgotten after this pause */
+#define HAND_GAP_US 250000 /* a longer gap: the next pulse starts slow */
 
-static float clampf(float v, float lo, float hi)
-{
-    return v < lo ? lo : v > hi ? hi : v;
-}
-
-void kd_init(kd_t *k, int accel, int inertia)
+void kd_init(kd_t *k, int accel, int div)
 {
     *k = (kd_t){0};
     k->accel = (uint8_t)(accel < 0 ? 0 : accel >= KD_LEVELS ? KD_LEVELS - 1 : accel);
-    k->inertia = (uint8_t)(inertia < 0 ? 0 : inertia >= KD_LEVELS ? KD_LEVELS - 1 : inertia);
+    k->div = div < 1 ? 1 : div;
 }
 
 void kd_stop(kd_t *k)
 {
-    k->coasting = false;
-    k->coasted = true; /* no coast until the next turn */
-    k->vc = 0;
-    k->frac = 0;
+    k->v = 0;
+    k->pending = 0;
+    k->pos = 0;
+    k->hand = 0;
 }
 
-int kd_turn(kd_t *k, int steps, int64_t now)
+void kd_input(kd_t *k, int pulses, int64_t now)
 {
-    if (!steps) return 0;
-    int dir = steps > 0 ? 1 : -1;
-    k->coasting = false;
-    k->coasted = false;
-    int64_t dt = k->last_us ? now - k->last_us : REST_US;
-    if (dt >= REST_US || dir != k->dir) {
-        k->rate = 0;
-        k->frac = 0;
+    if (!pulses) return;
+    int dir = pulses > 0 ? 1 : -1;
+    int64_t dt = k->last_pulse ? now - k->last_pulse : HAND_GAP_US;
+    if (dir != k->dir) {
+        /* reversing brakes at once: no flywheel, nothing queued the old way */
+        k->v = 0;
+        k->pending = 0;
+        k->pos = 0;
+        k->hand = 0;
+    } else if (dt >= REST_US && !k->v && !k->pending) {
+        k->pos = 0; /* the knob never remembers a nudge from long ago */
+    }
+    if (dt >= HAND_GAP_US || dir != k->dir) {
+        k->hand = 0;
     } else {
-        float inst = (float)abs(steps) * 1e6f / (float)(dt < 2000 ? 2000 : dt);
-        k->rate = k->rate > 0 ? 0.5f * k->rate + 0.5f * inst : inst;
+        float inst = (float)abs(pulses) * 1e6f / (float)(dt < 2000 ? 2000 : dt);
+        k->hand = k->hand > 0 ? 0.5f * k->hand + 0.5f * inst : inst;
     }
-    k->last_us = now;
     k->dir = dir;
-    float gain = 1.0f;
-    if (k->mode != KD_PRECISE) gain += A_GAIN[k->accel] * clampf((k->rate - A_FROM) / (A_TO - A_FROM), 0, 1);
-    float out = (float)steps * gain + k->frac;
-    int o = (int)out; /* toward zero; |out| >= 1 since gain >= 1 and frac has the same sign */
-    if (!o) o = dir;
-    k->frac = out - (float)o;
-    k->out_rate = (float)dir * k->rate; /* the coast follows the hand, not the gain */
-    return o;
-}
-
-/* The coast waits for a gap longer than the turn's own rhythm. */
-static int64_t start_after(const kd_t *k)
-{
-    float r = fabsf(k->rate);
-    int64_t gap = r > 0 ? (int64_t)(1.5e6f / r) : 0;
-    return gap > 60000 ? gap : 60000;
-}
-
-bool kd_busy(const kd_t *k, int64_t now)
-{
-    if (k->coasting) return true;
-    return !k->coasted && k->last_us && now - k->last_us < 300000 && k->mode == KD_FREE && k->inertia;
-}
-
-int kd_tick(kd_t *k, int64_t now)
-{
-    if (!k->coasting) {
-        if (k->coasted || !k->last_us || k->mode != KD_FREE || !k->inertia) return 0;
-        int64_t idle = now - k->last_us;
-        if (idle < start_after(k)) return 0;
-        k->coasted = true;
-        if (idle > 300000 || fabsf(k->out_rate) < I_MIN_SPEED) return 0;
-        k->coasting = true;
-        k->vc = k->out_rate * I_SHARE[k->inertia];
-        k->coast_us = now;
-        k->frac = 0;
-        return 0;
+    k->last_pulse = now;
+    /* the hand: exact */
+    k->pos += (float)pulses / (float)k->div;
+    /* a value moves only with the pulses: the flywheel's share of the time
+     * since the last one, so it stops dead with the hand */
+    if (k->mode == KD_VALUE && k->v) k->pos += k->v * (float)(dt < 60000 ? dt : 60000) / 1e6f;
+    /* the impulse */
+    if (k->mode != KD_PRECISE && k->hand > H0) {
+        k->v += (float)dir * K[k->accel] * (k->hand - H0) * (float)abs(pulses) / (float)k->div;
+        if (k->v > V_MAX) k->v = V_MAX;
+        if (k->v < -V_MAX) k->v = -V_MAX;
     }
-    float dt = (float)(now - k->coast_us) / 1e6f;
-    k->coast_us = now;
-    if (dt <= 0) return 0;
+}
+
+int kd_take(kd_t *k, int64_t now)
+{
+    float dt = k->last_tick ? (float)(now - k->last_tick) / 1e6f : 0;
+    k->last_tick = now;
     if (dt > 0.1f) dt = 0.1f;
-    k->frac += k->vc * dt;
-    k->vc *= expf(-dt / I_TAU[k->inertia]);
-    int o = (int)k->frac;
-    k->frac -= (float)o;
-    if (fabsf(k->vc) < I_STOP) {
-        k->coasting = false;
-        k->vc = 0;
-        k->frac = 0;
+    if (k->v) {
+        /* exact integral of v * exp(-t / TAU) over dt */
+        float decay = expf(-dt / TAU);
+        if (k->mode != KD_VALUE) k->pos += k->v * TAU * (1.0f - decay);
+        k->v *= decay;
+        if (fabsf(k->v) < V_STOP && now - k->last_pulse > 100000) k->v = 0;
     }
-    return o;
+    int whole = (int)k->pos; /* toward zero */
+    k->pos -= (float)whole;
+    k->pending += whole;
+    int out = k->pending;
+    if (out > KD_MAX_PER_TICK) out = KD_MAX_PER_TICK;
+    if (out < -KD_MAX_PER_TICK) out = -KD_MAX_PER_TICK;
+    k->pending -= out;
+    return out;
+}
+
+bool kd_busy(const kd_t *k)
+{
+    return k->v != 0 || k->pending != 0;
 }
