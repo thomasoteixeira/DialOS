@@ -14,6 +14,7 @@
 
 #include "dial_bsp.h"
 #include "dial_ui.h"
+#include "knob_dyn.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -30,6 +31,9 @@ static lv_display_t *s_disp;
 static SemaphoreHandle_t s_flush_sem;
 static volatile dial_knob_cb_t s_knob_cb;
 static volatile int s_knob_div = 1; /* knob pulses per UI step */
+static kd_t s_kd;                    /* acceleration and inertia (knob_dyn.c), UI task */
+static int s_kd_accel = 2, s_kd_inertia = 1;
+static volatile bool s_kd_dirty = true;
 static volatile bool s_rot180, s_rot_pending;
 static volatile bool s_sleep_want, s_sleep_on;
 static volatile int s_mhz_pending; /* 0 = no change asked */
@@ -82,6 +86,25 @@ void dial_ui_unlock(void)
 void dial_ui_set_knob_cb(dial_knob_cb_t cb)
 {
     s_knob_cb = cb;
+}
+
+void dial_ui_set_knob_dynamics(int accel, int inertia)
+{
+    s_kd_accel = accel;
+    s_kd_inertia = inertia;
+    s_kd_dirty = true; /* applied by the UI task */
+}
+
+void dial_ui_set_knob_mode(int mode)
+{
+    if (s_kd.mode == (uint8_t)mode) return;
+    kd_stop(&s_kd);
+    s_kd.mode = (uint8_t)mode;
+}
+
+void dial_ui_knob_stop(void)
+{
+    kd_stop(&s_kd);
 }
 
 void dial_ui_set_knob_divisor(int pulses_per_step)
@@ -314,6 +337,7 @@ static void touch_read_cb(lv_indev_t *in, lv_indev_data_t *data)
 {
     uint16_t x, y;
     if (dial_touch_read(&x, &y)) {
+        if (s_kd.coasting) kd_stop(&s_kd); /* a finger stops the coast */
         /* A touch that wakes the screen is ignored until the finger lifts. */
         if (s_gate || s_touch_gated) {
             if (!s_touch_gated) {
@@ -371,6 +395,15 @@ static void ui_task(void *arg)
         }
         int steps = acc / s_knob_div;
         acc -= steps * s_knob_div;
+        if (s_kd_dirty) {
+            s_kd_dirty = false;
+            uint8_t mode = s_kd.mode;
+            kd_init(&s_kd, s_kd_accel, s_kd_inertia);
+            s_kd.mode = mode;
+        }
+        /* acceleration on the turn, then the coast once the hand lets go */
+        if (steps) steps = kd_turn(&s_kd, steps, now_us);
+        else steps = kd_tick(&s_kd, now_us);
         dial_ui_lock();
         if (s_mhz_pending) {
             int mhz = s_mhz_pending;
@@ -418,6 +451,7 @@ static void ui_task(void *arg)
         /* Sleep until LVGL needs us or the knob ISR wakes us. */
         if (wait > 50) wait = 50;
         if (s_fading && wait > 10) wait = 10;
+        if (kd_busy(&s_kd, esp_timer_get_time()) && wait > 16) wait = 16; /* the coast moves at frame rate */
         if (wait < 1) wait = 1;
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait));
     }

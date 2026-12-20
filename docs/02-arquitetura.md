@@ -119,6 +119,22 @@ typedef struct {
 
 O háptico confirma cada passo de knob em listas (efeito curto) e cada ação (efeito "click forte").
 
+### Peso do knob: aceleração e inércia (v0.22)
+
+`components/dial_ui/src/knob_dyn.c` (C puro, testado no PC em `tests/knob`) fica entre os pulsos do
+knob (já divididos pela Sensibilidade) e o app, para todos os apps:
+
+- **Aceleração:** até 8 cliques/s cada clique é exatamente um passo; de 8 a 40 cliques/s o passo cresce
+  até 1,5× (leve), 2× (média) ou 3× (forte). Uma pausa de 250 ms ou a troca de sentido zera a velocidade.
+- **Inércia:** ao soltar depois de um giro rápido (≥ 15 cliques/s), o knob "desliza" um pouco: começa
+  com 35/45/60% da velocidade da mão e para em 0,10/0,13/0,18 s (a 50 cliques/s: ~1, ~3 e ~5 passos).
+  Um toque na tela para o deslize na hora.
+- **Modo por tela** (`dial_ui_set_knob_mode`): `KD_FREE` em listas e menus (as duas coisas);
+  `KD_VALUE` ao ajustar um valor (brilho, luz %, temperatura, minutos do Timer, volume): acelera, não
+  desliza; `KD_PRECISE` um passo por clique (PIN, Slides, Apps, Desfazer, escalas curtas dos Ajustes).
+  O shell volta a `KD_FREE` em cada troca de app.
+- Ajustes → **Aceleração** e **Inércia**: desligada / leve / média / forte (padrão média e leve).
+
 ### Menus em anel (padrão visual dos apps)
 
 Desde a v0.17.0, menus e submenus dos apps seguem um padrão só (`ui_ring.c`):

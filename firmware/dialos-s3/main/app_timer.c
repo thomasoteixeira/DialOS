@@ -5,6 +5,7 @@
  * app closed (timer.c) and wakes the screen and buzzes at the end.
  */
 #include "timer.h"
+#include "knob_dyn.h"
 #include "ui.h"
 
 #define C_TIMER 0xFBBF24
@@ -61,6 +62,7 @@ static void reset_cb(lv_event_t *e)
 
 static void timer_open(lv_obj_t *scr)
 {
+    dial_ui_set_knob_mode(KD_VALUE); /* minutes: faster when turned fast, no coast */
     lv_obj_t *v = lv_obj_create(scr);
     lv_obj_remove_style_all(v);
     lv_obj_set_size(v, 360, 360);
@@ -99,8 +101,7 @@ static void timer_open(lv_obj_t *scr)
 static void timer_knob(int steps)
 {
     if (tmr_state() != TMR_STOPPED || !steps) return;
-    int n = steps < 0 ? -steps : steps;
-    int m = tmr_duration() / 60 + steps * (n >= 3 ? 5 : 1);
+    int m = tmr_duration() / 60 + steps; /* a fast turn: the knob acceleration (Ajustes) */
     if (m < 1) m = 1;
     if (m > 99) m = 99;
     if (m * 60 == tmr_duration()) return;

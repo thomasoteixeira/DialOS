@@ -32,6 +32,7 @@
 #include "esp_timer.h"
 #include "ha.h"
 #include "pin.h"
+#include "knob_dyn.h"
 #include "ui.h"
 
 /* ------------------------------------------------------------ categories */
@@ -1392,6 +1393,8 @@ static void render(void)
     if (t->sel < 0) t->sel = 0;
     ring_set_sel(t->sel);
     bool edit = t->v == V_EDIT;
+    /* a value (light %, setpoint): no coast; the PIN: one digit per detent */
+    dial_ui_set_knob_mode(t->v == V_PIN ? KD_PRECISE : edit ? KD_VALUE : KD_FREE);
     lv_obj_set_hidden(s_arc, !edit);
     if (edit) {
         const ha_entity_t *e = ent(t->id);

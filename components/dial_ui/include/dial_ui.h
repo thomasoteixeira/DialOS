@@ -106,6 +106,15 @@ void dial_ui_set_knob_cb(dial_knob_cb_t cb);
 void dial_ui_set_brightness(uint8_t pct);
 /* Knob sensitivity: how many knob pulses make one UI step (1 = most sensitive). */
 void dial_ui_set_knob_divisor(int pulses_per_step);
+/* Knob feel: acceleration (faster turn = bigger steps) and inertia (a short
+ * coast after letting go), each 0 off .. 3 forte. Safe before dial_ui_start. */
+void dial_ui_set_knob_dynamics(int accel, int inertia);
+/* What the knob drives now (knob_dyn.h kd_mode_t): KD_FREE lists and menus,
+ * KD_VALUE a value being set (no coast), KD_PRECISE one step per detent.
+ * The shell sets KD_FREE on every app change. UI task only. */
+void dial_ui_set_knob_mode(int mode);
+/* Stop a coast now (screen change). UI task only. */
+void dial_ui_knob_stop(void);
 /* Turn display and touch upside down (applied before the next frame). */
 void dial_ui_set_rotate180(bool on);
 /* LCD pixel clock, 40 or 80 MHz, switched between frames. */

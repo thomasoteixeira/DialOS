@@ -6,6 +6,7 @@
  */
 #include "idle.h"
 #include "settings.h"
+#include "knob_dyn.h"
 #include "ui.h"
 
 #define C_LIGHT 0xFDE68A
@@ -36,6 +37,7 @@ static void tap_cb(lv_event_t *e)
 
 static void light_open(lv_obj_t *scr)
 {
+    dial_ui_set_knob_mode(KD_VALUE); /* brightness: no coast */
     s_scr = scr;
     uint8_t l = settings_get_u8("lanb", 100);
     s_level = l >= 5 && l <= 100 ? l : 100;

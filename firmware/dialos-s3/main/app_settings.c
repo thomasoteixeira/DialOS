@@ -4,6 +4,8 @@
  *   Atualizar do GitHub   DialOS; DialCore follows by itself (dcota autosync)
  *   Brilho                tap -> ring editor, knob changes it
  *   Sensibilidade do knob tap -> ring editor, 1 (lenta) .. 5 (rápida)
+ *   Aceleração / Inércia  tap -> ring editor, 0 (desligada) .. 3 (forte):
+ *                         giro rápido anda mais; ao soltar, desliza um pouco
  *   Girar a tela          tap toggles 0° / 180°
  *   Escurecer / Apagar    tap cycles the idle times (idle.c)
  *   Relógio em descanso   sempre / só no USB / não; its brightness in the ring
@@ -31,6 +33,7 @@
 #include "settings.h"
 #include "metrics.h"
 #include "power.h"
+#include "knob_dyn.h"
 #include "ui.h"
 
 /* ------------------------------------------------------------ sensitivity */
@@ -48,6 +51,21 @@ int ajustes_knob_divisor(uint8_t level)
     return 6 - level; /* level 5 = every pulse is a step */
 }
 
+/* Knob feel (knob_dyn.c): 0 desligada .. 3 forte */
+static const char *const s_dyn_name[] = {"desligada", "leve", "média", "forte"};
+
+uint8_t ajustes_knob_accel(void)
+{
+    uint8_t l = settings_get_u8("kacc", 2);
+    return l > 3 ? 2 : l;
+}
+
+uint8_t ajustes_knob_inertia(void)
+{
+    uint8_t l = settings_get_u8("kine", 1);
+    return l > 3 ? 1 : l;
+}
+
 /* ------------------------------------------------------------ status rows */
 
 enum { R_VER, R_WIFI, R_IP, R_POWER, R_CORE, R_UI, R_LAT, R_HALAT, R_BOOT, R_RAM, R_TREND, R_PSRAM, R_SD, R_PART, R_UP, R_N };
@@ -56,6 +74,7 @@ static const char *const s_keys[R_N] = {"Versão", "Wi-Fi", "Endereço", "Energi
                                         "RAM em 24 h", "PSRAM", "microSD",
                                         "Partição", "Ligado há"};
 static lv_obj_t *s_list, *s_vals[R_N];
+static lv_obj_t *s_v_acc, *s_v_ine;
 static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd, *s_v_dim, *s_v_off, *s_v_clock, *s_v_clockb, *s_v_unlock, *s_v_eco;
 
 /* ------------------------------------------------------------ ring editor */
@@ -90,6 +109,7 @@ static void editor_close(void)
     lv_obj_delete(s_ed_box);
     s_ed_box = NULL;
     s_ed = NULL;
+    dial_ui_set_knob_mode(KD_FREE);
     refresh_rows();
 }
 
@@ -107,6 +127,8 @@ static void editor_arc_cb(lv_event_t *e)
 static void editor_open(lv_obj_t *scr, const editor_t *ed, uint32_t color)
 {
     s_ed = ed;
+    /* a value: no coast; a short scale (0..3, 1..5): one step per detent */
+    dial_ui_set_knob_mode((ed->max - ed->min) / ed->step <= 10 ? KD_PRECISE : KD_VALUE);
     s_ed_box = lv_obj_create(scr);
     lv_obj_remove_style_all(s_ed_box);
     lv_obj_set_size(s_ed_box, DIAL_LCD_W, DIAL_LCD_H);
@@ -168,6 +190,33 @@ static const char *sens_word(int v)
     return s_sens_name[v];
 }
 
+static int acc_get(void)
+{
+    return ajustes_knob_accel();
+}
+
+static void acc_set(int v)
+{
+    settings_set_u8("kacc", (uint8_t)v);
+    dial_ui_set_knob_dynamics(v, ajustes_knob_inertia());
+}
+
+static int ine_get(void)
+{
+    return ajustes_knob_inertia();
+}
+
+static void ine_set(int v)
+{
+    settings_set_u8("kine", (uint8_t)v);
+    dial_ui_set_knob_dynamics(ajustes_knob_accel(), v);
+}
+
+static const char *dyn_word(int v)
+{
+    return s_dyn_name[v];
+}
+
 static int clockb_get(void)
 {
     return idle_clock_brightness();
@@ -187,6 +236,8 @@ static const char *clockb_word(int v)
 static const editor_t ED_BRIGHT = {"Brilho", 3, 100, 3, bright_get, bright_set, NULL};
 static const editor_t ED_CLOCK = {"Brilho do relógio", 1, 20, 1, clockb_get, clockb_set, clockb_word};
 static const editor_t ED_SENS = {"Sensibilidade do knob", 1, 5, 1, sens_get, sens_set, sens_word};
+static const editor_t ED_ACC = {"Aceleração", 0, 3, 1, acc_get, acc_set, dyn_word};
+static const editor_t ED_INE = {"Inércia", 0, 3, 1, ine_get, ine_set, dyn_word};
 
 /* ------------------------------------------------------------ actions */
 
@@ -233,6 +284,16 @@ static void bright_cb(lv_event_t *e)
 static void sens_cb(lv_event_t *e)
 {
     editor_open(lv_obj_get_screen(s_list), &ED_SENS, 0x4AA3FF);
+}
+
+static void acc_cb(lv_event_t *e)
+{
+    editor_open(lv_obj_get_screen(s_list), &ED_ACC, 0x3DDC97);
+}
+
+static void ine_cb(lv_event_t *e)
+{
+    editor_open(lv_obj_get_screen(s_list), &ED_INE, 0xA78BFA);
 }
 
 static void rot_cb(lv_event_t *e)
@@ -314,6 +375,8 @@ static void refresh_rows(void)
 {
     lv_label_set_text_fmt(s_v_bright, "%u%%", dial_ui_brightness());
     lv_label_set_text_fmt(s_v_sens, "%u", ajustes_knob_level());
+    lv_label_set_text(s_v_acc, s_dyn_name[ajustes_knob_accel()]);
+    lv_label_set_text(s_v_ine, s_dyn_name[ajustes_knob_inertia()]);
     lv_label_set_text(s_v_rot, dial_ui_rotate180() ? "180°" : "0°");
     lv_label_set_text(s_v_lcd, screen_mode_name(screen_mode()));
     lv_label_set_text(s_v_dim, idle_setting_text(IDLE_SET_DIM));
@@ -408,6 +471,8 @@ static void open(lv_obj_t *scr)
     ui_button(s_list, LV_SYMBOL_WIFI "  Outra rede Wi-Fi", DIAL_COLOR_SURFACE, wifi_cb);
     s_v_bright = setting_row(s_list, "Brilho", bright_cb);
     s_v_sens = setting_row(s_list, "Sensibilidade", sens_cb);
+    s_v_acc = setting_row(s_list, "Aceleração", acc_cb);
+    s_v_ine = setting_row(s_list, "Inércia", ine_cb);
     s_v_rot = setting_row(s_list, "Girar a tela", rot_cb);
     s_v_lcd = setting_row(s_list, "Velocidade", lcd_cb);
     s_v_dim = setting_row(s_list, "Escurecer", dim_cb);

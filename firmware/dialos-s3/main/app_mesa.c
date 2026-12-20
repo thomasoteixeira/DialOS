@@ -27,6 +27,7 @@
 #include "link.h"
 #include "notif.h"
 #include "settings.h"
+#include "knob_dyn.h"
 #include "ui.h"
 
 #define C_MESA 0x38BDF8
@@ -159,8 +160,8 @@ static void mode_knob(int steps)
     int n = steps * dir;
     switch (s_m) {
     case M_SCROLL: {
-        /* clockwise = down the page; a quick turn scrolls further */
-        int w = steps * (n >= 3 ? 3 : 1);
+        /* clockwise = down the page; a quick turn scrolls further (knob acceleration, Ajustes) */
+        int w = steps;
         if (w > 127) w = 127;
         if (w < -127) w = -127;
         link_hid_mouse((int8_t)-w, 0);
@@ -468,6 +469,11 @@ static void build_mode(void)
 static void show(view_t v)
 {
     s_v = v;
+    /* Rolar and the lists: free; volume: a value; slides, apps, undo: one per detent */
+    int km = KD_FREE;
+    if (v == V_MODE && s_m == M_MEDIA) km = KD_VALUE;
+    else if (v == V_MODE && (s_m == M_SLIDES || s_m == M_APPS || s_m == M_UNDO)) km = KD_PRECISE;
+    dial_ui_set_knob_mode(km);
     lv_obj_t *p = new_view();
     if (v == V_HOME) ui_ring_menu(&s_menu, p, s_modes, M_N, s_m, home_open, home_gear);
     else if (v == V_OPTS) ui_ring_menu(&s_menu, p, s_opts_items, O_N, O_BT, opts_open, NULL);

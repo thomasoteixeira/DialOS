@@ -10,6 +10,7 @@
 #include "net.h"
 #include "screen.h"
 #include "idle.h"
+#include "knob_dyn.h"
 #include "ui.h"
 #include "timer.h"
 #include "notif.h"
@@ -110,6 +111,7 @@ void ui_shell_open(const dial_app_t *app)
     if (s_app) return;
     dial_haptic_play(DIAL_HAPTIC_CLICK);
     s_app = app;
+    dial_ui_set_knob_mode(KD_FREE); /* each app starts free; editors narrow it */
     s_app_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_app_scr, DIAL_COLOR_BG, 0);
     lv_obj_set_scrollable(s_app_scr, false);
@@ -149,6 +151,7 @@ void ui_shell_close(void)
     }
     if (s_app->close) s_app->close();
     s_app = NULL;
+    dial_ui_set_knob_mode(KD_FREE);
     lv_screen_load_anim(s_launcher, LV_SCREEN_LOAD_ANIM_FADE_IN, 160, 0, true); /* deletes the app screen */
     s_app_scr = NULL;
 }

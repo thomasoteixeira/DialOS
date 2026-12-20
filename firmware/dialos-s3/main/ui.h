@@ -25,6 +25,8 @@ extern const dial_app_t app_settings;
 /* Knob sensitivity setting (Ajustes): level 1..5 and the matching divisor. */
 uint8_t ajustes_knob_level(void);
 int ajustes_knob_divisor(uint8_t level);
+uint8_t ajustes_knob_accel(void);   /* 0..3 */
+uint8_t ajustes_knob_inertia(void); /* 0..3 */
 
 void ui_shell_build(void);  /* creates the launcher (dial_ui_start build hook) */
 void ui_shell_back(void);   /* close the open app, back to the launcher */

@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "src/dial_ui.c" "src/lv_mem_psram.c"
+    SRCS "src/dial_ui.c" "src/lv_mem_psram.c" "src/knob_dyn.c"
          "fonts/dial_font_16.c" "fonts/dial_font_20.c" "fonts/dial_font_28.c"
          "fonts/dial_font_56.c" "fonts/dial_font_clock.c" "fonts/dial_icons_64.c" "fonts/dial_icons_56.c"
     INCLUDE_DIRS "include"
