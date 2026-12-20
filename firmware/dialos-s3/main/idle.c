@@ -19,6 +19,9 @@ static const int s_dim_opts[] = {15, 30, 60, 120, 300, 0};     /* seconds, 0 = n
 static const int s_off_opts[] = {60, 120, 300, 600, 1800, 0};  /* seconds since the last input */
 static const char *const s_clock_names[] = {"sempre", "só no USB", "não"};
 static const char *const s_unlock_names[] = {"leve", "médio", "firme"};
+static const int s_cbatt_opts[] = {60, 180, 300, 600, 1800, 0}; /* clock on battery, s; 0 = all the time */
+#define N_CBATT (sizeof(s_cbatt_opts) / sizeof(s_cbatt_opts[0]))
+#define PEEK_US 15000000 /* from off, a touch shows the clock this long */
 #define N_DIM (sizeof(s_dim_opts) / sizeof(s_dim_opts[0]))
 #define N_OFF (sizeof(s_off_opts) / sizeof(s_off_opts[0]))
 
@@ -30,7 +33,7 @@ static int64_t s_active_since; /* last unlock: counts as input */
 static bool s_attempt, s_touching, s_unlock_anim;
 static int s_prog, s_touch_from, s_last_quarter; /* progress 0..1000 */
 static int64_t s_knob_t, s_touch_t0;
-static int64_t s_batt_t;
+static int64_t s_batt_t, s_peek_until;
 static bool s_usb = true;
 static int s_batt = 100;
 
@@ -56,6 +59,12 @@ static int clock_mode(void)
 {
     uint8_t m = settings_get_u8("aod", 0); /* sempre */
     return m < 3 ? m : 0;
+}
+
+static int cbatt_idx(void)
+{
+    uint8_t i = settings_get_u8("aodt", 2); /* 5 min */
+    return i < N_CBATT ? i : 2;
 }
 
 static int unlock_level(void)
@@ -91,6 +100,7 @@ const char *idle_setting_text(int which)
     case IDLE_SET_DIM: return secs_text(s_dim_opts[dim_idx()]);
     case IDLE_SET_OFF: return secs_text(s_off_opts[off_idx()]);
     case IDLE_SET_UNLOCK: return s_unlock_names[unlock_level()];
+    case IDLE_SET_CLOCK_BATT: return s_cbatt_opts[cbatt_idx()] ? secs_text(s_cbatt_opts[cbatt_idx()]) : "sempre";
     default: return s_clock_names[clock_mode()];
     }
 }
@@ -101,6 +111,7 @@ void idle_setting_next(int which)
     case IDLE_SET_DIM: settings_set_u8("dim", (uint8_t)((dim_idx() + 1) % N_DIM)); break;
     case IDLE_SET_OFF: settings_set_u8("off", (uint8_t)((off_idx() + 1) % N_OFF)); break;
     case IDLE_SET_UNLOCK: settings_set_u8("unlk", (uint8_t)((unlock_level() + 1) % 3)); break;
+    case IDLE_SET_CLOCK_BATT: settings_set_u8("aodt", (uint8_t)((cbatt_idx() + 1) % N_CBATT)); break;
     default: settings_set_u8("aod", (uint8_t)((clock_mode() + 1) % 3)); break;
     }
 }
@@ -221,6 +232,7 @@ static void enter(state_t st)
     if (!s_unlock_anim) lv_obj_set_hidden(s_clock, st != ST_CLOCK);
     switch (st) {
     case ST_ACTIVE:
+        s_peek_until = 0;
         dial_ui_disarm_wake_gate();
         s_active_since = esp_timer_get_time();
         dial_ui_set_backlight_override(-1, was == ST_DIM); /* from dark: instant */
@@ -361,6 +373,12 @@ static void attempt_tick(int64_t now)
         s_prog = 0;
         attempt_end();
         dial_haptic_play(DIAL_HAPTIC_BUMP_LOW); /* gave up: locked again */
+        if (s_state == ST_OFF && clock_mode() != 2) {
+            /* from off, a touch or a turn brings the clock up for a while */
+            s_peek_until = now + PEEK_US;
+            enter(ST_CLOCK);
+            return;
+        }
         if (s_state == ST_OFF) lv_obj_set_hidden(s_clock, true);
         dial_ui_set_backlight_override(base_backlight(), false);
         return;
@@ -401,7 +419,11 @@ static void tick(lv_timer_t *t)
     } else if (s_keep || ui_shell_busy()) {
         want = ST_ACTIVE;
     } else if (off && idle_s >= off) {
-        want = clock_allowed() ? ST_CLOCK : ST_OFF;
+        /* on battery the clock stays only a few minutes (Ajustes), then off */
+        int cb = s_cbatt_opts[cbatt_idx()];
+        bool clock_time = s_usb || !cb || idle_s < off + cb;
+        want = clock_allowed() && clock_time ? ST_CLOCK : ST_OFF;
+        if (want == ST_OFF && now < s_peek_until && !s_low_batt) want = ST_CLOCK;
     } else if (dim && idle_s >= dim) {
         want = ST_DIM;
     }

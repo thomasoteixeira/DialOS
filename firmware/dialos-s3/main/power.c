@@ -13,29 +13,96 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ui.h"
+#include "energy.h"
+#include "idle.h"
+#include "settings.h"
+#include "esp_attr.h"
+#include <time.h>
 
 static const char *TAG = "power";
 
 #define USB_MV 4500
-#define SAG_MV_PER_PCT 1 /* backlight 100 % ≈ 100 mV of sag (to calibrate with the battery in) */
 #define SLEEP_PCT 5
 #define WAKE_CHECK_US (5LL * 60 * 1000000)
+#define BATT_MAH 500
+/* Sag under load: the cell and its protection measure ~0.5 ohm. Current
+ * estimated from what is on: the screen lit (~70 mA plus the backlight) or
+ * dark (~20 mA, a few mA in light sleep). */
+#define R_MOHM 500
 
-static power_t s_p = {.usb = true, .pct = -1, .minutes_left = -1};
+static power_t s_p = {.usb = true, .pct = -1, .minutes_left = -1, .ma = -1};
 static int s_hist[31]; /* % at the start of each of the last 30 minutes (-1 = none) */
+static int s_vfull = 4150; /* loaded mV of a full cell, learnt when unplugged after a full charge */
 
-static int curve(int mv)
+/* 24 h of samples, one every 5 min, kept through a hibernation (deep sleep). */
+RTC_DATA_ATTR static power_log_t s_log[POWER_LOG_N];
+RTC_DATA_ATTR static int s_log_n, s_log_head;
+
+static int load_ma(void)
 {
-    /* LiPo at light load, 3.0 V cut-off of the protection, 4.2 V full. */
-    static const int pts[][2] = {{3300, 0}, {3500, 5}, {3600, 10}, {3680, 20}, {3740, 30}, {3790, 45},
-                                 {3850, 55}, {3920, 65}, {4000, 77}, {4080, 88}, {4200, 100}};
+    if (idle_screen_dark()) return energy_saving() ? 8 : 20;
+    return 70 + dial_ui_backlight_shown() * 8 / 10;
+}
+
+/* % x 10 from the compensated mV: LiPo at light load, 3.0 V cut-off of the
+ * protection; the top point is the learnt "full". */
+static int curve10(int mv)
+{
+    int pts[][2] = {{3300, 0}, {3500, 50}, {3600, 100}, {3680, 200}, {3740, 300}, {3790, 450},
+                    {3850, 550}, {3920, 650}, {4000, 770}, {0, 880}, {0, 1000}};
     const int n = sizeof(pts) / sizeof(pts[0]);
+    pts[n - 1][0] = s_vfull;
+    pts[n - 2][0] = (4000 + s_vfull) / 2;
     if (mv <= pts[0][0]) return 0;
     for (int i = 1; i < n; i++) {
         if (mv <= pts[i][0])
             return pts[i - 1][1] + (mv - pts[i - 1][0]) * (pts[i][1] - pts[i - 1][1]) / (pts[i][0] - pts[i - 1][0]);
     }
-    return 100;
+    return 1000;
+}
+
+static int curve(int mv)
+{
+    return curve10(mv) / 10;
+}
+
+static void log_add(int mv, int pct10, int dark_pct, int sleep_pct)
+{
+    power_log_t *e = &s_log[s_log_head];
+    e->min = (uint32_t)(time(NULL) / 60);
+    e->mv = (uint16_t)mv;
+    e->pct10 = (int16_t)pct10;
+    e->dark = (uint8_t)dark_pct;
+    e->sleep = (uint8_t)sleep_pct;
+    s_log_head = (s_log_head + 1) % POWER_LOG_N;
+    if (s_log_n < POWER_LOG_N) s_log_n++;
+}
+
+int power_log(power_log_t *out, int max)
+{
+    int n = s_log_n < max ? s_log_n : max;
+    for (int i = 0; i < n; i++) out[i] = s_log[(s_log_head - n + i + POWER_LOG_N) % POWER_LOG_N];
+    return n;
+}
+
+/* Mean current from the charge spent over the last hour of the log (at least
+ * 30 min of it), on battery only. */
+static int mean_ma(void)
+{
+    if (s_log_n < 2) return -1;
+    const power_log_t *last = &s_log[(s_log_head - 1 + POWER_LOG_N) % POWER_LOG_N];
+    const power_log_t *first = NULL;
+    for (int k = 2; k <= s_log_n && k <= 13; k++) {
+        const power_log_t *e = &s_log[(s_log_head - k + POWER_LOG_N) % POWER_LOG_N];
+        if (e->pct10 < 0) break; /* USB in between */
+        first = e;
+    }
+    if (!first || last->pct10 < 0) return -1;
+    int mins = (int)(last->min - first->min);
+    if (mins < 30) return -1;
+    int d10 = first->pct10 - last->pct10;
+    if (d10 < 0) d10 = 0;
+    return d10 * BATT_MAH * 60 / 1000 / mins; /* (d10 / 10) % of BATT_MAH over mins */
 }
 
 static void go_to_sleep(void)
@@ -61,10 +128,14 @@ static void toast(const char *t, uint8_t h)
 static void task(void *arg)
 {
     int ema = -1, usb_n = 0, bat_n = 0, empty_s = 0, warned = 100;
-    int64_t minute_t = 0;
+    int64_t minute_t = 0, usb_since = 0, unplug_t = 0, log_t = 0;
+    int dark_s = 0, sleep_s = 0, secs = 0;
+    uint8_t vf = settings_get_u8("vfull", 75);
+    if (vf <= 100) s_vfull = 4000 + vf * 2;
     for (int i = 0; i < 31; i++) s_hist[i] = -1;
     for (;;) {
         int raw = dial_power_rail_mv();
+        int64_t now = esp_timer_get_time();
         if (raw > 0) {
             /* Debounced source: two samples in a row. */
             if (raw > USB_MV) usb_n++, bat_n = 0;
@@ -77,33 +148,53 @@ static void task(void *arg)
                 ema = -1;
                 warned = 100;
                 for (int i = 0; i < 31; i++) s_hist[i] = -1;
-                if (usb) dial_haptic_play(DIAL_HAPTIC_SOFT);
+                if (usb) {
+                    dial_haptic_play(DIAL_HAPTIC_SOFT);
+                    usb_since = now;
+                }
+                /* unplugged after 3 h or more on USB: the cell is full */
+                unplug_t = !usb && usb_since && now - usb_since > 3LL * 3600 * 1000000 ? now : 0;
             }
             s_p.usb = usb;
             if (usb) {
                 s_p.mv = raw;
                 s_p.pct = -1;
                 s_p.minutes_left = -1;
+                s_p.ma = -1;
                 s_p.low = false;
             } else {
-                int comp = raw + dial_ui_backlight_shown() * SAG_MV_PER_PCT;
+                int comp = raw + load_ma() * R_MOHM / 1000;
                 ema = ema < 0 ? comp * 16 : ema + comp - ema / 16;
                 s_p.mv = ema / 16;
+                if (unplug_t && now - unplug_t > 20000000) {
+                    /* 20 s after unplugging a full cell: that reading is "100 %" */
+                    unplug_t = 0;
+                    int v = s_p.mv < 4060 ? 4060 : s_p.mv > 4200 ? 4200 : s_p.mv;
+                    s_vfull = v;
+                    settings_set_u8("vfull", (uint8_t)((v - 4000) / 2));
+                    s_p.pct = -1;
+                    ESP_LOGI(TAG, "full cell reads %d mV", v);
+                }
                 int pct = curve(s_p.mv);
                 if (s_p.pct < 0 || pct < s_p.pct || pct >= s_p.pct + 3) s_p.pct = pct;
                 if (s_p.pct <= 20) s_p.low = true;
                 if (s_p.pct >= 30) s_p.low = false;
 
-                int64_t now = esp_timer_get_time();
                 if (now - minute_t >= 60000000) {
                     minute_t = now;
                     memmove(&s_hist[1], &s_hist[0], 30 * sizeof(int));
                     s_hist[0] = s_p.pct;
-                    int old = -1, mins = 0;
-                    for (int i = 30; i >= 10 && old < 0; i--) {
-                        if (s_hist[i] >= 0) old = s_hist[i], mins = i;
+                    int ma = mean_ma();
+                    s_p.ma = ma;
+                    if (ma > 0) {
+                        s_p.minutes_left = s_p.pct * BATT_MAH * 60 / 100 / ma; /* from the measured current */
+                    } else {
+                        int old = -1, mins = 0;
+                        for (int i = 30; i >= 10 && old < 0; i--) {
+                            if (s_hist[i] >= 0) old = s_hist[i], mins = i;
+                        }
+                        s_p.minutes_left = old > s_p.pct ? s_p.pct * mins / (old - s_p.pct) : -1;
                     }
-                    s_p.minutes_left = old > s_p.pct ? s_p.pct * mins / (old - s_p.pct) : -1;
                 }
 
                 if (s_p.pct <= 20 && warned > 20) {
@@ -119,7 +210,20 @@ static void task(void *arg)
             }
             dial_ui_set_backlight_cap(s_p.low ? 50 : 100);
         }
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        /* the log: every 5 min, with how much of it the screen was dark */
+        bool dark = idle_screen_dark();
+        int step = dark ? 5 : 1; /* dark: every 5 s, the chip sleeps in between */
+        secs += step;
+        if (dark) dark_s += step;
+        if (dark && energy_saving()) sleep_s += step;
+        if (!log_t) log_t = now;
+        if (now - log_t >= 300000000LL) {
+            log_t = now;
+            log_add(s_p.mv, s_p.usb ? -1 : curve10(s_p.mv), secs ? dark_s * 100 / secs : 0,
+                    secs ? sleep_s * 100 / secs : 0);
+            secs = dark_s = sleep_s = 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(step * 1000));
     }
 }
 

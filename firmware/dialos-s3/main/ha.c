@@ -53,7 +53,9 @@ static const char *TAG = "ha";
 #define HA_ENT_LEN 1024
 #define HA_RX_MAX (512 * 1024)
 
-enum { CMD_CALL, CMD_RECONFIG, CMD_REFRESH, CMD_RESUB, CMD_WATCH, CMD_UNWATCH };
+enum { CMD_CALL, CMD_RECONFIG, CMD_REFRESH, CMD_RESUB, CMD_WATCH, CMD_UNWATCH, CMD_USE };
+
+#define HA_LINGER_US (15LL * 1000000) /* kept after the last screen using it closes */
 
 typedef struct {
     uint8_t kind;
@@ -130,6 +132,9 @@ typedef struct {
     int n_en_loads;
     int64_t en_stat_us;
     ha_energy_t en; /* mtx */
+
+    volatile int users;      /* screens open on this house (ha_use) */
+    volatile int64_t unused_us; /* when the last one closed */
 
     int64_t rx_us; /* when the message being handled arrived */
     int64_t ev_us; /* when the last entity change arrived (event -> pixel) */
@@ -1232,33 +1237,77 @@ static void send_call(house_t *h, const cmd_t *c)
     }
 }
 
+/* A command that arrived while not connected: keep what it changes. */
+static bool offline_cmd(house_t *h, const cmd_t *c)
+{
+    if (c->kind == CMD_RECONFIG) return true;
+    if (c->kind == CMD_WATCH) {
+        snprintf(h->watch_areas, sizeof(h->watch_areas), "%s", c->target);
+        h->watch_on = true;
+    } else if (c->kind == CMD_UNWATCH) {
+        h->watch_on = false;
+        h->watch_ready = false;
+        h->n_watch = 0;
+    } else if (c->kind == CMD_CALL) {
+        send_call(h, c); /* reports "sem conexão com o HA" */
+    }
+    return false;
+}
+
+static bool in_use(house_t *h)
+{
+    return h->users > 0 || esp_timer_get_time() - h->unused_us < HA_LINGER_US;
+}
+
 static void engine_task(void *arg)
 {
     house_t *h = arg;
     cmd_t c;
+    bool clear = true;
     for (;;) {
         load_config(h);
-        lock(h);
-        h->n_ent = 0;
-        unlock(h);
+        if (clear) {
+            lock(h);
+            h->n_ent = 0;
+            unlock(h);
+            clear = false;
+        }
         if (!h->url[0] || !h->token[0]) {
             set_conn(h, HA_UNCONFIGURED, "configure em dialos.local");
             while (xQueueReceive(h->q, &c, portMAX_DELAY) == pdTRUE && c.kind != CMD_RECONFIG) {
             }
+            clear = true;
             continue;
         }
         bool reconfig = false;
-        for (;;) {
-            net_state_t n;
-            net_get_state(&n);
-            if (n.connected) break;
-            if (h->conn != HA_WAIT_WIFI) set_conn(h, HA_WAIT_WIFI, "aguardando Wi-Fi");
-            if (xQueueReceive(h->q, &c, pdMS_TO_TICKS(1000)) == pdTRUE && c.kind == CMD_RECONFIG) {
+        /* Connected only while a screen uses this house (ha_use). The entities
+         * stay cached in between, so the app opens on the last known state. */
+        while (!in_use(h)) {
+            if (h->conn != HA_IDLE) set_conn(h, HA_IDLE, "desconectado: abre com o app");
+            if (xQueueReceive(h->q, &c, pdMS_TO_TICKS(5000)) == pdTRUE && offline_cmd(h, &c)) {
                 reconfig = true;
                 break;
             }
         }
-        if (reconfig) continue;
+        if (reconfig) {
+            clear = true;
+            continue;
+        }
+        for (;;) {
+            net_state_t n;
+            net_get_state(&n);
+            if (n.connected || !in_use(h)) break;
+            if (h->conn != HA_WAIT_WIFI) set_conn(h, HA_WAIT_WIFI, "aguardando Wi-Fi");
+            if (xQueueReceive(h->q, &c, pdMS_TO_TICKS(1000)) == pdTRUE && offline_cmd(h, &c)) {
+                reconfig = true;
+                break;
+            }
+        }
+        if (reconfig) {
+            clear = true;
+            continue;
+        }
+        if (!in_use(h)) continue;
 
         /* static: the engine's stack also carries TLS writes (requests from the UI) */
         static char s_uri[HA_HOUSES][HA_URL_LEN + 24];
@@ -1293,6 +1342,7 @@ static void engine_task(void *arg)
 
         for (;;) {
             if (xQueueReceive(h->q, &c, pdMS_TO_TICKS(1000)) != pdTRUE) {
+                if (!in_use(h)) break; /* nothing shows this house: hang up */
                 /* A refused token will not get better by retrying. */
                 if (h->conn == HA_AUTH_FAILED && esp_websocket_client_is_connected(h->ws)) {
                     esp_websocket_client_stop(h->ws);
@@ -1305,7 +1355,11 @@ static void engine_task(void *arg)
                 }
                 continue;
             }
-            if (c.kind == CMD_RECONFIG) break;
+            if (c.kind == CMD_RECONFIG) {
+                clear = true;
+                break;
+            }
+            if (c.kind == CMD_USE) continue;
             xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
             if (c.kind == CMD_REFRESH) {
                 if (h->conn == HA_ONLINE && !h->meta_failed) request_meta(h);
@@ -1329,6 +1383,7 @@ static void engine_task(void *arg)
             xSemaphoreGiveRecursive(h->proto);
         }
         ws_stop(h);
+        if (!clear) ESP_LOGI(TAG, "%s: idle, disconnected", s_names[h->house]);
     }
 }
 
@@ -1345,8 +1400,23 @@ void ha_start(void)
         h->mtx = xSemaphoreCreateMutex();
         h->proto = xSemaphoreCreateRecursiveMutex();
         h->q = xQueueCreate(8, sizeof(cmd_t));
+        h->unused_us = -HA_LINGER_US; /* idle from boot until an app opens */
         /* 6 KB: refresh/watch/calls go out from here through TLS (opening Casa sends a refresh) */
         xTaskCreatePinnedToCore(engine_task, i ? "ha_sp_eng" : "ha_ara_eng", 6144, h, 3, &h->task, 0);
+    }
+}
+
+void ha_use(int house, bool on)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].q) return;
+    house_t *h = &s_h[house];
+    lock(h);
+    if (on) h->users++;
+    else if (h->users > 0 && --h->users == 0) h->unused_us = esp_timer_get_time();
+    unlock(h);
+    if (on) {
+        cmd_t c = {.kind = CMD_USE}; /* wakes the engine out of its idle wait */
+        xQueueSend(h->q, &c, 0);
     }
 }
 

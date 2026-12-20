@@ -16,6 +16,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef struct {
     bool usb;         /* plugged in (battery not observable) */
@@ -23,7 +24,19 @@ typedef struct {
     int mv;           /* filtered rail (VBAT on battery) */
     int minutes_left; /* -1 unknown */
     bool low;         /* <= 20 % (until 30 % or USB) */
+    int ma;           /* mean current over the last hour, from the charge spent (-1 unknown) */
 } power_t;
+
+/* The battery log: one sample every 5 min, the last 24 h (web UI). */
+#define POWER_LOG_N 288
+typedef struct {
+    uint32_t min;   /* unix time / 60 */
+    uint16_t mv;    /* compensated */
+    int16_t pct10;  /* % x 10, -1 on USB */
+    uint8_t dark;   /* % of the 5 min with the screen dark */
+    uint8_t sleep;  /* % of the 5 min saving */
+} power_log_t;
+int power_log(power_log_t *out, int max);
 
 void power_boot_check(void); /* first thing in app_main: back to sleep if still empty */
 void power_start(void);      /* after the UI */

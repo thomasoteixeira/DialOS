@@ -669,6 +669,7 @@ static void rt_open(lv_obj_t *scr)
     s_ed_dirty_us = 0;
     s_depth = 1;
     s_stack[0] = str(s_p->root, "entry");
+    ha_use(s_p->house, true);
     show_screen(s_stack[0]);
     s_timer = lv_timer_create(timer_cb, 100, NULL);
 }
@@ -711,6 +712,7 @@ static bool rt_back(void)
 static void rt_close(void)
 {
     editor_close();
+    if (s_p) ha_use(s_p->house, false);
     if (s_timer) lv_timer_delete(s_timer);
     s_timer = NULL;
     s_list = NULL;

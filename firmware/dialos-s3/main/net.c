@@ -286,6 +286,7 @@ static esp_err_t h_info(httpd_req_t *req)
     cJSON_AddBoolToObject(r, "usb", pw.usb);
     cJSON_AddNumberToObject(r, "battery_pct", pw.pct);
     cJSON_AddNumberToObject(r, "battery_minutes_left", pw.minutes_left);
+    cJSON_AddNumberToObject(r, "battery_ma", pw.ma);
     cJSON_AddStringToObject(r, "ota_default_url", CONFIG_DIALOS_OTA_DEFAULT_URL);
     cJSON_AddNumberToObject(r, "heap_internal", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(r, "heap_psram", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
@@ -902,6 +903,22 @@ static esp_err_t h_metrics(httpd_req_t *req)
     return send_json(req, o);
 }
 
+/* The battery log (power.h): [min, mV, %x10, dark %, saving %] every 5 min. */
+static esp_err_t h_power(httpd_req_t *req)
+{
+    power_log_t *l = malloc(POWER_LOG_N * sizeof(*l));
+    if (!l) return httpd_resp_send_500(req);
+    int n = power_log(l, POWER_LOG_N);
+    cJSON *o = cJSON_CreateObject();
+    cJSON *a = cJSON_AddArrayToObject(o, "log");
+    for (int i = 0; i < n; i++) {
+        int v[5] = {(int)l[i].min, l[i].mv, l[i].pct10, l[i].dark, l[i].sleep};
+        cJSON_AddItemToArray(a, cJSON_CreateIntArray(v, 5));
+    }
+    free(l);
+    return send_json(req, o);
+}
+
 static esp_err_t h_apps_get(httpd_req_t *req)
 {
     cJSON *o = cJSON_CreateObject();
@@ -983,6 +1000,7 @@ static void http_start(void)
     const httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = h_index},
         {.uri = "/api/info", .method = HTTP_GET, .handler = h_info},
+        {.uri = "/api/power", .method = HTTP_GET, .handler = h_power},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = h_ota_upload},
         {.uri = "/api/ota/url", .method = HTTP_POST, .handler = h_ota_url},
         {.uri = "/api/ota/status", .method = HTTP_GET, .handler = h_ota_status},

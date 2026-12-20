@@ -1985,6 +1985,7 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c)
 static void on_close(void)
 {
     cam_off();
+    ha_use(s_house, false);
     if (s_depth && top()->v == V_EDIT) editor_send();
     for (int i = 0; i < s_depth; i++) {
         if (s_st[i].v == V_LIGHTS) ha_unwatch(s_house);
@@ -2098,6 +2099,7 @@ static void open_house(lv_obj_t *scr, int house)
     reload();
     render();
     s_timer = lv_timer_create(timer_cb, 100, NULL);
+    ha_use(house, true);  /* connects now; hangs up 15 s after the app closes */
     ha_refresh(house); /* picks up entities labelled in HA since the last time */
 }
 

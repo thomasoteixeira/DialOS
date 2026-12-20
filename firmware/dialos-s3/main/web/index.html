@@ -147,6 +147,7 @@ label{font-size:13px;color:var(--dim)}
     <section class="card">
       <h2>Sistema</h2>
       <div class="kv" id="sys"></div>
+      <svg id="plog" viewBox="0 0 288 60" preserveAspectRatio="none" style="width:100%;height:60px;display:none"></svg>
       <div class="row"><button class="danger" id="reboot">Reiniciar</button></div>
     </section>
   </div>
@@ -169,8 +170,9 @@ function render(){
   $('#tests').closest('section').style.display=info.tests.length?'':'none';
   $('#tests').innerHTML=info.tests.map(t=>`<div class="t ${t.state}"><div class="dot"></div><div><b>${esc(t.name)}</b><span>${esc(t.text||t.state)}</span></div></div>`).join('');
   $('#net').innerHTML=info.ap_mode?`<span>Modo</span><span>configuração (ponto de acesso)</span>`:`<span>Rede</span><span>${esc(info.ssid||'—')}</span><span>IP</span><span>${esc(info.ip||'—')}</span><span>Endereço</span><span>dialos.local</span>`;
-  const b=info.battery_mv;$('#sys').innerHTML=`<span>Firmware</span><span>${esc(info.version)}</span><span>ESP-IDF</span><span>${esc(info.idf)}</span><span>Compilado</span><span>${esc(info.built)}</span><span>Partição</span><span>${esc(info.running)}</span><span>Ligado há</span><span>${Math.floor(info.uptime_s/60)} min</span>${info.reset?`<span>Último reinício</span><span>${esc(info.reset)}</span>`:''}${info.ui_fps!==undefined?`<span>Tela</span><span>${info.ui_fps} fps · ${info.ui_frame_ms} ms</span><span>RAM livre</span><span>${(info.heap_internal/1024)|0} KB interna · ${(info.heap_psram/1048576).toFixed(1)} MB PSRAM</span>`:''}<span>Alimentação</span><span>${b>4600?'USB ('+b+' mV)':(b/1000).toFixed(2)+' V bateria'}</span>`;
+  const b=info.battery_mv;$('#sys').innerHTML=`<span>Firmware</span><span>${esc(info.version)}</span><span>ESP-IDF</span><span>${esc(info.idf)}</span><span>Compilado</span><span>${esc(info.built)}</span><span>Partição</span><span>${esc(info.running)}</span><span>Ligado há</span><span>${Math.floor(info.uptime_s/60)} min</span>${info.reset?`<span>Último reinício</span><span>${esc(info.reset)}</span>`:''}${info.ui_fps!==undefined?`<span>Tela</span><span>${info.ui_fps} fps · ${info.ui_frame_ms} ms</span><span>RAM livre</span><span>${(info.heap_internal/1024)|0} KB interna · ${(info.heap_psram/1048576).toFixed(1)} MB PSRAM</span>`:''}<span>Alimentação</span><span>${b>4600?'USB ('+b+' mV)':(b/1000).toFixed(2)+' V bateria'}</span>${!info.usb&&info.battery_pct>=0?`<span>Bateria</span><span>${info.battery_pct}%${info.battery_ma>0?' · ~'+info.battery_ma+' mA (1 h)':''}${info.battery_minutes_left>0?' · ~'+Math.round(info.battery_minutes_left/60)+' h':''}</span>`:''}`;powerLog();
 }
+let plogT=0;async function powerLog(){if(Date.now()-plogT<60000)return;plogT=Date.now();try{const l=(await j('/api/power')).log;const g=$('#plog');if(!l.length){g.style.display='none';return;}g.style.display='';let r='',p='';l.forEach((e,i)=>{if(e[3])r+=`<rect x="${i}" y="0" width="1" height="60" fill="#334" opacity="${e[3]/100}"/>`;if(e[2]>=0)p+=(p?'L':'M')+i+','+(60-e[2]*0.06).toFixed(1);});g.innerHTML=r+`<path d="${p}" stroke="#3DDC97" fill="none" stroke-width="1.5"/>`;}catch(e){}}
 async function refresh(){try{info=await j('/api/info');render();
   if(expectVer){ if(!expT)expT=Date.now();
     /* only after the Dial really restarted (uptime newer than the request); success = the expected version, confirmed */

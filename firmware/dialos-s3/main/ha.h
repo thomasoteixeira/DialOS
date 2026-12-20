@@ -45,6 +45,7 @@ typedef enum {
     HA_ONLINE,
     HA_AUTH_FAILED, /* token refused: waits for a new one */
     HA_OFFLINE,     /* lost the connection: retrying */
+    HA_IDLE,        /* not connected: nothing open uses this house (battery) */
 } ha_conn_t;
 
 typedef struct {
@@ -102,6 +103,10 @@ typedef struct {
 } ha_energy_t;
 
 void ha_start(void);
+/* A screen that shows this house opens (true) or closes (false). The house is
+ * connected only while something uses it, and dropped 15 s after the last one
+ * closes: the Wi-Fi radio and HA stay quiet the rest of the time. */
+void ha_use(int house, bool on);
 
 const char *ha_house_name(int house);
 bool ha_configured(int house);

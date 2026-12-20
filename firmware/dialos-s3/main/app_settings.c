@@ -69,7 +69,7 @@ static const char *const s_keys[R_N] = {"Versão", "Wi-Fi", "Endereço", "Energi
                                         "Partição", "Ligado há"};
 static lv_obj_t *s_list, *s_vals[R_N];
 static lv_obj_t *s_v_acc;
-static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd, *s_v_dim, *s_v_off, *s_v_clock, *s_v_clockb, *s_v_unlock, *s_v_eco;
+static lv_obj_t *s_v_bright, *s_v_sens, *s_v_rot, *s_v_lcd, *s_v_dim, *s_v_off, *s_v_clock, *s_v_cbatt, *s_v_clockb, *s_v_unlock, *s_v_eco;
 
 /* ------------------------------------------------------------ ring editor */
 
@@ -301,6 +301,12 @@ static void off_cb(lv_event_t *e)
     refresh_rows();
 }
 
+static void cbatt_cb(lv_event_t *e)
+{
+    idle_setting_next(IDLE_SET_CLOCK_BATT);
+    refresh_rows();
+}
+
 static void clock_cb(lv_event_t *e)
 {
     idle_setting_next(IDLE_SET_CLOCK);
@@ -358,6 +364,7 @@ static void refresh_rows(void)
     lv_label_set_text(s_v_dim, idle_setting_text(IDLE_SET_DIM));
     lv_label_set_text(s_v_off, idle_setting_text(IDLE_SET_OFF));
     lv_label_set_text(s_v_clock, idle_setting_text(IDLE_SET_CLOCK));
+    lv_label_set_text(s_v_cbatt, idle_setting_text(IDLE_SET_CLOCK_BATT));
     lv_label_set_text_fmt(s_v_clockb, "%d%%", idle_clock_brightness());
     lv_label_set_text(s_v_unlock, idle_setting_text(IDLE_SET_UNLOCK));
     lv_label_set_text(s_v_eco, energy_setting_text());
@@ -453,6 +460,7 @@ static void open(lv_obj_t *scr)
     s_v_dim = setting_row(s_list, "Escurecer", dim_cb);
     s_v_off = setting_row(s_list, "Apagar", off_cb);
     s_v_clock = setting_row(s_list, "Relógio", clock_cb);
+    s_v_cbatt = setting_row(s_list, "Relógio na bateria", cbatt_cb);
     s_v_clockb = setting_row(s_list, "Brilho relógio", clockb_cb);
     s_v_unlock = setting_row(s_list, "Desbloqueio", unlock_cb);
     s_v_eco = setting_row(s_list, "Economia", eco_cb);
