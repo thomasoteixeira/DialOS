@@ -185,6 +185,7 @@ static void mode_knob(int steps)
 static void mesa_knob(int steps)
 {
     if (!steps) return;
+    comp_touch();
     if (s_v == V_MODE && s_m == M_NOTIF) {
         int k = s_nsel + steps;
         if (k < 0) k = 0;
@@ -488,6 +489,7 @@ static void on_hid(uint8_t d, uint8_t id, const void *data, size_t len, void *ar
 
 static void mesa_open(lv_obj_t *scr)
 {
+    comp_touch(); /* Bluetooth back on if it went off on battery */
     s_scr = scr;
     s_view = NULL;
     uint8_t m = settings_get_u8("mesam", M_SCROLL);

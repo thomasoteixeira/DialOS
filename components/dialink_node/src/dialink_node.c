@@ -30,6 +30,8 @@ struct dl_node {
     uint32_t peer_reboots;
     uint32_t last_rtt_us;
 
+    TaskHandle_t hk_task;
+
     /* stream generator */
     TaskHandle_t stream_task;
     dl_stream_cfg_t stream;
@@ -113,6 +115,14 @@ dl_err_t dl_node_result(dl_node_t *n, const dl_frame_t *req, int16_t code, const
         copy_padded(r.msg, sizeof(r.msg), msg);
     }
     return dl_node_respond(n, req, DL_SYS_RESULT, code != 0, &r, sizeof(r));
+}
+
+void dl_node_set_heartbeat(dl_node_t *n, uint32_t ms)
+{
+    if (!ms || ms == n->cfg.heartbeat_ms) return;
+    n->cfg.heartbeat_ms = ms;
+    /* beat now on the new rhythm instead of finishing a long wait */
+    if (n->hk_task) xTaskAbortDelay(n->hk_task);
 }
 
 bool dl_node_peer_alive(dl_node_t *n)
@@ -369,6 +379,8 @@ static void housekeeping_task(void *arg)
     TickType_t last = xTaskGetTickCount();
     for (;;) {
         xTaskDelayUntil(&last, pdMS_TO_TICKS(n->cfg.heartbeat_ms));
+        TickType_t t = xTaskGetTickCount();
+        if ((int32_t)(last - t) > 0) last = t; /* woken early (dl_node_set_heartbeat): count from now */
         bool alive = dl_node_peer_alive(n);
         if (!n->have_peer || !alive) {
             /* Keep introducing ourselves until the peer answers. */
@@ -424,6 +436,6 @@ dl_node_t *dl_node_start(const dl_node_cfg_t *cfg)
 
     BaseType_t core = cfg->core < 0 ? tskNO_AFFINITY : cfg->core;
     xTaskCreatePinnedToCore(rx_task, "dl_rx", n->cfg.task_stack, n, n->cfg.task_prio, NULL, core);
-    xTaskCreatePinnedToCore(housekeeping_task, "dl_hk", 4096, n, n->cfg.task_prio - 1, NULL, core);
+    xTaskCreatePinnedToCore(housekeeping_task, "dl_hk", 4096, n, n->cfg.task_prio - 1, &n->hk_task, core);
     return n;
 }

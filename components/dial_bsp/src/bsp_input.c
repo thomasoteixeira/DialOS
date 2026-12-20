@@ -12,6 +12,8 @@
 #include "driver/gpio.h"
 #include "hal/gpio_ll.h"
 #include "esp_log.h"
+#include "esp_pm.h"
+#include "esp_sleep.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -28,6 +30,36 @@ static volatile int s_knob_acc;
 static volatile int64_t s_knob_last, s_edge[2], s_rise[2];
 static TaskHandle_t s_knob_notify;
 static volatile int s_touch_period_ms = 10;
+/* light sleep (dial_input_set_sleep) */
+static TaskHandle_t s_touch_task;
+static esp_pm_lock_handle_t s_awake; /* held except while armed */
+static volatile bool s_sleep_req, s_armed, s_was_armed;
+static volatile int64_t s_touch_last;
+#define QUIET_US 3000000
+
+/* ISR: the first input while armed. Level interrupts would keep firing:
+ * silence them, keep the chip awake and let the touch task restore edges. */
+static void IRAM_ATTR disarm_isr(void)
+{
+    portENTER_CRITICAL_ISR(&s_mux);
+    bool was = s_armed;
+    s_armed = false;
+    portEXIT_CRITICAL_ISR(&s_mux);
+    if (!was) return;
+    gpio_ll_intr_disable(&GPIO, DIAL_PIN_KNOB_CW);
+    gpio_ll_intr_disable(&GPIO, DIAL_PIN_KNOB_CCW);
+    gpio_ll_intr_disable(&GPIO, DIAL_PIN_TP_INT);
+    if (s_awake) esp_pm_lock_acquire(s_awake);
+    BaseType_t woken = pdFALSE;
+    if (s_touch_task) vTaskNotifyGiveFromISR(s_touch_task, &woken);
+    if (s_knob_notify) vTaskNotifyGiveFromISR(s_knob_notify, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
+static void IRAM_ATTR touch_int_isr(void *arg)
+{
+    disarm_isr();
+}
 
 void dial_touch_set_period(int ms)
 {
@@ -44,6 +76,7 @@ static void IRAM_ATTR knob_isr(void *arg)
     int idx = (int)(intptr_t)arg;
     int pin = idx == 0 ? DIAL_PIN_KNOB_CW : DIAL_PIN_KNOB_CCW;
     int64_t now = esp_timer_get_time();
+    disarm_isr(); /* armed: this low level woke the chip; it counts as a pulse */
     if (gpio_ll_get_level(&GPIO, pin)) { /* rising: pulse ended */
         s_rise[idx] = now;
         return;
@@ -96,13 +129,85 @@ i2c_master_bus_handle_t dial_i2c_bus(void)
     return s_bus;
 }
 
+void dial_input_set_sleep(bool on)
+{
+    s_sleep_req = on;
+    if (s_touch_task) xTaskNotifyGive(s_touch_task);
+}
+
+bool dial_input_armed(void)
+{
+    return s_armed;
+}
+
+static bool s_tp_wake = true; /* off if the touch INT turns out to rest low */
+
+static void arm(void)
+{
+    s_was_armed = true;
+    /* a touch INT resting low would wake us at once, forever: knob only then */
+    if (s_tp_wake && !gpio_get_level(DIAL_PIN_TP_INT)) {
+        s_tp_wake = false;
+        ESP_LOGW(TAG, "touch INT rests low: only the knob wakes from light sleep");
+    }
+    gpio_wakeup_enable(DIAL_PIN_KNOB_CW, GPIO_INTR_LOW_LEVEL);
+    gpio_wakeup_enable(DIAL_PIN_KNOB_CCW, GPIO_INTR_LOW_LEVEL);
+    if (s_tp_wake) gpio_wakeup_enable(DIAL_PIN_TP_INT, GPIO_INTR_LOW_LEVEL);
+    s_armed = true;
+    if (s_awake) esp_pm_lock_release(s_awake); /* the ISR takes it back on the first input */
+    gpio_intr_enable(DIAL_PIN_KNOB_CW);
+    gpio_intr_enable(DIAL_PIN_KNOB_CCW);
+    if (s_tp_wake) gpio_intr_enable(DIAL_PIN_TP_INT);
+}
+
+bool dial_input_touch_wakes(void)
+{
+    return s_tp_wake;
+}
+
+/* Back to edges and polling (the ISR already disabled the level interrupts). */
+static void restore(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    bool was = s_armed; /* asked to stop while armed */
+    s_armed = false;
+    if (was) {
+        gpio_ll_intr_disable(&GPIO, DIAL_PIN_KNOB_CW);
+        gpio_ll_intr_disable(&GPIO, DIAL_PIN_KNOB_CCW);
+        gpio_ll_intr_disable(&GPIO, DIAL_PIN_TP_INT);
+    }
+    portEXIT_CRITICAL(&s_mux);
+    if (was && s_awake) esp_pm_lock_acquire(s_awake);
+    s_was_armed = false;
+    gpio_wakeup_disable(DIAL_PIN_KNOB_CW);
+    gpio_wakeup_disable(DIAL_PIN_KNOB_CCW);
+    gpio_wakeup_disable(DIAL_PIN_TP_INT);
+    gpio_set_intr_type(DIAL_PIN_KNOB_CW, GPIO_INTR_ANYEDGE);
+    gpio_set_intr_type(DIAL_PIN_KNOB_CCW, GPIO_INTR_ANYEDGE);
+    gpio_intr_enable(DIAL_PIN_KNOB_CW);
+    gpio_intr_enable(DIAL_PIN_KNOB_CCW);
+    s_touch_last = esp_timer_get_time(); /* a touch may have woken us: poll a while */
+}
+
 static void touch_task(void *arg)
 {
+    s_touch_task = xTaskGetCurrentTaskHandle();
     for (;;) {
+        if (s_armed) {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY); /* nothing to poll: a wake input or a request */
+            if (s_armed && s_sleep_req) continue;
+        }
+        if (s_was_armed) restore();
+        int64_t now = esp_timer_get_time();
+        if (s_sleep_req && !s_down && now - s_touch_last > QUIET_US && now - s_knob_last > QUIET_US) {
+            arm();
+            continue;
+        }
         vTaskDelay(pdMS_TO_TICKS(s_touch_period_ms));
         uint8_t reg = 0x00, d[7];
         if (i2c_master_transmit_receive(s_tp, &reg, 1, d, sizeof(d), 20) != ESP_OK) continue;
         bool down = d[2] != 0;
+        if (down) s_touch_last = esp_timer_get_time();
         uint16_t x = ((d[3] & 0x0F) << 8) | d[4];
         uint16_t y = ((d[5] & 0x0F) << 8) | d[6];
         if (x >= DIAL_LCD_W) x = DIAL_LCD_W - 1;
@@ -151,6 +256,14 @@ esp_err_t dial_input_init(bool rotate180)
     gpio_install_isr_service(0);
     gpio_isr_handler_add(DIAL_PIN_KNOB_CW, knob_isr, (void *)0);
     gpio_isr_handler_add(DIAL_PIN_KNOB_CCW, knob_isr, (void *)1);
+
+    /* touch INT: a wake source only (dial_input_set_sleep) */
+    gpio_config_t ti = {.pin_bit_mask = 1ULL << DIAL_PIN_TP_INT, .mode = GPIO_MODE_INPUT,
+                        .pull_up_en = GPIO_PULLUP_ENABLE, .intr_type = GPIO_INTR_DISABLE};
+    gpio_config(&ti);
+    gpio_isr_handler_add(DIAL_PIN_TP_INT, touch_int_isr, NULL);
+    esp_sleep_enable_gpio_wakeup();
+    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "input", &s_awake) == ESP_OK) esp_pm_lock_acquire(s_awake);
 
     i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x15,
                               .scl_speed_hz = 300000};

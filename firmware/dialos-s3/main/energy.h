@@ -1,15 +1,19 @@
 /*
- * Energy saving with the screen dark (docs/09, Fase 4).
+ * Energy management (docs/09). The battery is small (500 mAh): everything
+ * that is not in use is off.
  *
- * When the screen is off or showing the always-on clock, and nothing needs
- * full speed (an update, the ZProbe, the Wi-Fi setup), the Dial:
- *   - lets the S3 CPU drop to 80 MHz (DFS; it is held at 240 MHz otherwise);
- *   - puts the Wi-Fi in maximum modem sleep (Home Assistant stays connected);
- *   - polls the touch at 20 Hz instead of 100 Hz;
- *   - puts the panel to sleep (screen off only, after the fade);
- *   - puts DialCore in low power: 80 MHz and light sleep between heartbeats.
- * The S3 itself does not light-sleep: its touch has no usable interrupt line
- * and the knob is read by edge interrupts, both lost in light sleep.
+ *   Always      DialCore in low power whenever its radio is idle (80 MHz,
+ *               light sleep, heartbeats every 5 s); Bluetooth (Mesa) off on
+ *               battery 10 min after Mesa was last used; Home Assistant
+ *               connected only while its app is open (ha_use).
+ *   Screen lit  CPU 240 MHz on USB, 160 MHz on battery.
+ *   Dark        (clock or off) CPU may drop to 80 MHz, Wi-Fi max modem sleep,
+ *               touch polled at 20 Hz.
+ *   Off         light sleep: the knob, the touch INT and DialCore's UART are
+ *               the wake sources (dial_input_set_sleep, link_set_power).
+ *   Off 1 min   Wi-Fi radio off (battery).
+ *   Off longer  hibernation (deep sleep, Ajustes > Hibernar; battery): the knob
+ *               or a touch boots it again.
  *
  * Ajustes > Economia: "na bateria" (default), "sempre" (to test on USB) or
  * "nunca".
@@ -19,6 +23,9 @@
 
 void energy_start(void);       /* after power_start */
 bool energy_allowed(void);     /* the setting allows saving right now (battery/USB) */
-bool energy_saving(void);      /* saving now */
+bool energy_saving(void);      /* saving now (screen dark) */
+bool energy_sleeping(void);    /* light sleep allowed now (screen off) */
+const char *energy_hibernate_text(void);
+void energy_hibernate_next(void);
 const char *energy_setting_text(void);
 void energy_setting_next(void);

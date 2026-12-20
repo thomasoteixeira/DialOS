@@ -8,6 +8,8 @@
 #include "dial_ui.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "driver/rtc_io.h"
+#include "driver/gpio.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -113,9 +115,33 @@ static void go_to_sleep(void)
     esp_deep_sleep_start();
 }
 
+void power_hibernate(void)
+{
+    /* Wake: a knob pulse or a touch (both pull their line low). The RTC
+     * domain keeps the pull-ups on while the rest sleeps. */
+    /* the touch only if its INT rests high (else it would wake at once) */
+    bool tp = dial_input_touch_wakes() && gpio_get_level(DIAL_PIN_TP_INT);
+    const uint64_t mask = (1ULL << DIAL_PIN_KNOB_CW) | (1ULL << DIAL_PIN_KNOB_CCW) | (tp ? 1ULL << DIAL_PIN_TP_INT : 0);
+    const int pins[] = {DIAL_PIN_KNOB_CW, DIAL_PIN_KNOB_CCW, DIAL_PIN_TP_INT};
+    for (int i = 0; i < (tp ? 3 : 2); i++) {
+        rtc_gpio_init(pins[i]);
+        rtc_gpio_set_direction(pins[i], RTC_GPIO_MODE_INPUT_ONLY);
+        rtc_gpio_pulldown_dis(pins[i]);
+        rtc_gpio_pullup_en(pins[i]);
+    }
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+    esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW);
+    dial_lcd_backlight(0);
+    dial_lcd_sleep(true);
+    ESP_LOGW(TAG, "hibernating: the knob or a touch wakes it");
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_deep_sleep_start();
+}
+
 void power_boot_check(void)
 {
     if (esp_reset_reason() != ESP_RST_DEEPSLEEP) return;
+    if (!(esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_TIMER))) return; /* hibernation: the user woke it */
     int mv = dial_power_rail_mv();
     if (mv > 0 && mv < USB_MV && curve(mv) <= SLEEP_PCT + 2) go_to_sleep(); /* still no charger */
 }

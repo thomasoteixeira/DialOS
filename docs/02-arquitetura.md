@@ -173,6 +173,29 @@ Desde a v0.17.0, menus e submenus dos apps seguem um padrão só (`ui_ring.c`):
 Cada pedido retorna `GRANTED`, `QUEUED` ou `DENIED(motivo)`. Um app que não recebe o recurso mostra o
 motivo e não fica travado.
 
+## Energia (v0.24)
+
+Bateria de 500 mAh: tudo que não está em uso fica desligado (`energy.c`, `power.c`, `ha.c`, `comp.c`,
+`bsp_input.c`; DialCore `power.c`).
+
+| Quando | O que desliga |
+|---|---|
+| Sempre | DialCore em baixo consumo sempre que o rádio dele está parado (80 MHz, sono leve, heartbeats a cada 5 s dos dois lados); rádio, tom ou OTA o acordam e ele volta sozinho 10 s depois |
+| Sempre | Home Assistant: cada casa só conecta com o app dela aberto e desconecta 15 s depois de fechar |
+| Bateria | Bluetooth da Mesa desliga 10 min depois do último uso da Mesa (abrir a Mesa religa); CPU a 160 MHz com a tela acesa |
+| Tela escura | CPU pode cair a 80 MHz, Wi-Fi em modem sleep máximo, toque a 20 Hz |
+| Tela apagada | Sono leve do S3: knob (nível baixo), INT do toque e a UART do DialCore (rajadas de 0x00 antes de cada quadro) acordam; o toque para de ser lido até acordar |
+| Apagada 1 min (bateria) | Wi-Fi desligado; volta ao acender (direto na última rede, sem scan) |
+| Apagada 30 min (bateria) | Hibernação (deep sleep); knob ou toque fazem um boot normal. Ajustes → Hibernar |
+
+Relógio em descanso na bateria: fica o tempo de Ajustes → Relógio na bateria (padrão 5 min) e
+apaga; da tela apagada, o primeiro toque ou giro mostra o relógio por 15 s.
+
+Bateria: a tensão é compensada pela queda sob carga (corrente estimada pelo estado × ~0,5 Ω), e o
+"cheio" é aprendido: 20 s depois de tirar do USB após ≥ 3 h carregando, aquela leitura vira 100 %.
+O consumo médio (mA) sai da carga gasta na última hora; o log de 24 h (a cada 5 min, com a fração de
+tela apagada) fica em `/api/power` e no gráfico do WebUI.
+
 ## DialCore
 
 Firmware pequeno (~240 KB na Fase 0), atualizado pelo S3 via DialLink OTA:

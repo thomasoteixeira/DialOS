@@ -42,6 +42,12 @@ int link_ble_scan(uint16_t ms);
 /* DialCore low power (screen off, nothing using its radio): it sleeps between
    heartbeats. Returns 0 ok, <0 error (an old DialCore answers -38). */
 int link_set_low_power(bool low);
+/* DialCore low power and "the S3 sleeps" (light sleep: DialCore wakes it
+ * with bursts, both beat every 5 s). -16: DialCore busy, only the S3 part taken. */
+int link_set_power(bool core_low, bool s3_sleeps);
+bool link_s3_sleeps(void);
+/* DialCore is up and new enough for the S3 to light-sleep. */
+bool link_sleep_ok(void);
 
 /* Desk companion: the Dial as a BLE HID device on DialCore (dialink_msgs.h).
    State changes also come as bus events BUS_LINK/BUS_LINK_HID. */

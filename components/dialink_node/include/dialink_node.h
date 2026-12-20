@@ -61,6 +61,9 @@ dl_err_t dl_node_respond(dl_node_t *n, const dl_frame_t *req, uint16_t type, boo
                          const void *payload, size_t len);
 dl_err_t dl_node_result(dl_node_t *n, const dl_frame_t *req, int16_t code, const char *msg);
 
+/* Changes the heartbeat (and so the "alive" window, 3 beats) at run time;
+ * both ends must move together (low power: both slow down). */
+void dl_node_set_heartbeat(dl_node_t *n, uint32_t ms);
 /* True if the peer said HELLO and was heard from within 3 heartbeats. */
 bool dl_node_peer_alive(dl_node_t *n);
 /* Copies the peer's last HELLO. Returns false if none yet. */

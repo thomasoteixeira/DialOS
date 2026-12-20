@@ -25,6 +25,9 @@ typedef struct {
 typedef enum { OTA_IDLE = 0, OTA_RECEIVING, OTA_VERIFYING, OTA_REBOOTING, OTA_FAILED, OTA_UPTODATE } ota_phase_t;
 
 void net_start(void);
+/* Wi-Fi radio on/off (energy.c: off with the screen dark on battery). */
+void net_radio(bool on);
+bool net_radio_off(void);
 void net_get_state(net_state_t *out);
 int ota_progress(void);
 ota_phase_t ota_phase(const char **msg, const char **version);

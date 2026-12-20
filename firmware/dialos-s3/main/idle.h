@@ -27,6 +27,8 @@ void idle_keep_awake(bool on);
 void idle_wake(void);
 /* Screen off or on the always-on clock (any task). */
 bool idle_screen_dark(void);
+/* Screen fully off (no clock, faded out, no unlock in progress). */
+bool idle_screen_off(void);
 
 /* Ajustes rows: current value as text, and tap = next option. */
 const char *idle_setting_text(int which);

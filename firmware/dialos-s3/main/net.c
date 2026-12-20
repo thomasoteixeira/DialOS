@@ -1282,6 +1282,22 @@ static void dns_task(void *arg)
     }
 }
 
+/* Radio off with the screen dark on battery (energy.c). */
+static volatile int s_radio_want = 1;
+static volatile bool s_radio_off;
+
+void net_radio(bool on)
+{
+    if (s_radio_want == on) return;
+    s_radio_want = on;
+    if (s_ev) xEventGroupSetBits(s_ev, EV_REQ);
+}
+
+bool net_radio_off(void)
+{
+    return s_radio_off;
+}
+
 static void net_task(void *arg)
 {
     saved_load();
@@ -1289,6 +1305,33 @@ static void net_task(void *arg)
     int fails = 0;
     for (;;) {
         int64_t now = esp_timer_get_time();
+        if (!s_radio_want && !s_radio_off && !s_state.ap_mode) {
+            report_line("wifi: radio off (screen dark on battery)");
+            esp_wifi_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(100));
+            esp_wifi_stop();
+            s_radio_off = true;
+            s_state.connected = false;
+            xEventGroupClearBits(s_ev, EV_GOT_IP);
+        }
+        if (s_radio_want && s_radio_off) {
+            esp_wifi_start();
+            esp_wifi_set_max_tx_power(68);
+            s_radio_off = false;
+            fails = 0;
+            /* straight to the last network: no scan, back in ~1-2 s */
+            wifi_cred_t last;
+            bool have_last = false;
+            wifi_lock();
+            if (s_saved_n) last = s_saved[0], have_last = true;
+            wifi_unlock();
+            if (have_last && wifi_attempt(&last, 6000)) set_msg("conectado a %s", last.ssid);
+            memset(&last, 0, sizeof(last));
+        }
+        if (s_radio_off) {
+            xEventGroupWaitBits(s_ev, EV_REQ, true, false, portMAX_DELAY);
+            continue;
+        }
         if (s_setup_req > 0) {
             s_setup_req = 0;
             start_ap(true);
@@ -1381,6 +1424,8 @@ void net_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
     ESP_ERROR_CHECK(esp_wifi_start());
+    /* 17 dBm instead of 20: a desk device near its access point; lower peaks */
+    esp_wifi_set_max_tx_power(68);
 
     /* Clock for the status bar: Brazil (UTC-3, no DST). */
     setenv("TZ", "<-03>3", 1);

@@ -67,6 +67,18 @@ static bool uart_wr(const uint8_t *data, size_t len, void *ctx)
     (void)ctx;
     /* Low power: no light sleep until the bytes are out of the FIFO. */
     bool hold = power_tx_begin();
+    if (power_peer_sleeps()) {
+        /* the S3 may be in light sleep: its RX line wakes it, losing what
+           woke it. Two bursts of delimiters (harmless to the decoder) first,
+           the second one landing while it is awake. */
+        static const uint8_t wake[8] = {0};
+        uart_write_bytes(LINK_UART, wake, sizeof(wake));
+        uart_wait_tx_done(LINK_UART, pdMS_TO_TICKS(5));
+        esp_rom_delay_us(1500);
+        uart_write_bytes(LINK_UART, wake, sizeof(wake));
+        uart_wait_tx_done(LINK_UART, pdMS_TO_TICKS(5));
+        esp_rom_delay_us(500);
+    }
     bool ok = uart_write_bytes(LINK_UART, data, len) == (int)len;
     if (hold) {
         uart_wait_tx_done(LINK_UART, pdMS_TO_TICKS(20));
@@ -252,7 +264,10 @@ static void on_peer(dl_node_t *node, const dl_hello_t *peer, bool rebooted, void
     (void)ctx;
     ESP_LOGI(TAG, "DialOS peer: %.*s %.*s%s", (int)sizeof(peer->fw_name), peer->fw_name,
              (int)sizeof(peer->fw_version), peer->fw_version, rebooted ? " (rebooted)" : "");
-    if (rebooted) espnow_peer_lost(); /* a fresh DialOS asks for the radio again */
+    if (rebooted) {
+        espnow_peer_lost(); /* a fresh DialOS asks for the radio again */
+        power_peer_rebooted();
+    }
 }
 
 static void on_lost(dl_node_t *node, void *ctx)
@@ -321,6 +336,7 @@ void app_main(void)
         .core = 1,
     };
     dl_node_t *node = dl_node_start(&cfg);
+    power_set_node(node);
     dc_ota_init(node);
     espnow_init(node);
     ble_init(node);

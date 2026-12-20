@@ -121,6 +121,11 @@ bool idle_screen_dark(void)
     return s_state == ST_CLOCK || s_state == ST_OFF;
 }
 
+bool idle_screen_off(void)
+{
+    return s_state == ST_OFF && !s_attempt && dial_ui_backlight_shown() == 0;
+}
+
 void idle_keep_awake(bool on)
 {
     s_keep = on;

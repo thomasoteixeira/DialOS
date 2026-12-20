@@ -440,7 +440,10 @@ static void ui_task(void *arg)
             if (v == t) s_fading = false;
         }
         /* Sleep until LVGL needs us or the knob ISR wakes us. */
-        if (wait > 50) wait = 50;
+        /* inputs armed as wake sources (light sleep, screen off): nothing to
+         * poll, the knob/touch ISR wakes this task; LVGL timers may run late */
+        uint32_t cap = dial_input_armed() ? 1000 : 50;
+        if (wait > cap || dial_input_armed()) wait = cap;
         if (s_fading && wait > 10) wait = 10;
         if (kd_busy(&s_kd) && wait > 16) wait = 16; /* the coast moves at frame rate */
         if (wait < 1) wait = 1;

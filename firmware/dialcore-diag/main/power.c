@@ -22,6 +22,30 @@ static esp_pm_lock_handle_t s_awake; /* held for a while after RX traffic */
 static volatile bool s_held;
 static volatile int64_t s_hold_until;
 static QueueHandle_t s_q;
+static dl_node_t *s_node;
+/* What DialOS asked (DL_SYS_POWER {low, s3_sleeps}): low stays wanted while
+ * a radio or a tone wakes this chip for a moment; it goes back down by itself. */
+static volatile bool s_want_low, s_peer_sleeps;
+static volatile int64_t s_busy_us; /* last radio / audio / OTA frame */
+
+#define HB_SLOW_MS 5000 /* both ends beat this slowly in low power */
+#define HB_MS 500
+#define BACK_DOWN_US (10LL * 1000000)
+
+static void beat(void)
+{
+    if (s_node) dl_node_set_heartbeat(s_node, s_want_low || s_peer_sleeps ? HB_SLOW_MS : HB_MS);
+}
+
+void power_set_node(dl_node_t *node)
+{
+    s_node = node;
+}
+
+bool power_peer_sleeps(void)
+{
+    return s_peer_sleeps || s_want_low;
+}
 
 static void set_low(bool low)
 {
@@ -77,15 +101,37 @@ void power_rx_seen(size_t n)
     }
 }
 
+void power_peer_rebooted(void)
+{
+    /* a fresh DialOS starts from "normal" and asks again */
+    s_want_low = false;
+    s_peer_sleeps = false;
+    beat();
+    if (s_low) set_low(false);
+}
+
+static bool busy(void)
+{
+    return espnow_active() || ble_busy() || dc_ota_active() || hid_enabled();
+}
+
 bool power_on_frame(dl_node_t *node, const dl_frame_t *f)
 {
+    s_node = node;
     uint16_t svc = DL_SVC(f->hdr.type);
     /* Anything that needs the radio, the DAC or the flash: back to normal first. */
-    if (s_low && (svc == DL_SVC_ESPNOW || svc == DL_SVC_BLE || svc == DL_SVC_OTA || svc == DL_SVC_AUDIO))
-        set_low(false); /* fast: no BLE to stop on the way up */
+    if (svc == DL_SVC_ESPNOW || svc == DL_SVC_BLE || svc == DL_SVC_OTA || svc == DL_SVC_AUDIO) {
+        s_busy_us = esp_timer_get_time();
+        if (s_low) set_low(false); /* fast: no BLE to stop on the way up */
+    }
     if (f->hdr.type != DL_SYS_POWER) return false;
     bool low = f->len && f->payload[0] == 1;
-    if (low && (espnow_active() || ble_busy() || dc_ota_active() || hid_enabled())) {
+    /* second byte (DialOS 0.24+): the S3 itself sleeps, so frames to it start
+       with wake bursts and both ends beat slowly */
+    s_peer_sleeps = f->len >= 2 && f->payload[1] == 1;
+    s_want_low = low;
+    beat();
+    if (low && busy()) {
         dl_node_result(node, f, -16, "busy");
         return true;
     }
@@ -96,14 +142,18 @@ bool power_on_frame(dl_node_t *node, const dl_frame_t *f)
 }
 
 /* Going down waits 200 ms (the S3's ACK and its switch to wake bursts) and
-   stops BLE: not in the DialLink task. */
+   stops BLE: not in the DialLink task. While low is wanted, a radio or tone
+   that woke the chip lets it go back down 10 s after its last frame. */
 static void task(void *arg)
 {
     bool low;
     for (;;) {
-        if (xQueueReceive(s_q, &low, portMAX_DELAY) != pdTRUE) continue;
-        vTaskDelay(pdMS_TO_TICKS(200));
-        if (!espnow_active() && !ble_busy() && !dc_ota_active() && !hid_enabled()) set_low(true);
+        if (xQueueReceive(s_q, &low, pdMS_TO_TICKS(2000)) == pdTRUE) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            if (s_want_low && !busy()) set_low(true);
+            continue;
+        }
+        if (s_want_low && !s_low && !busy() && esp_timer_get_time() - s_busy_us > BACK_DOWN_US) set_low(true);
     }
 }
 

@@ -3,4 +3,4 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES esp_driver_i2c esp_lcd
-    PRIV_REQUIRES esp_driver_spi esp_driver_gpio esp_driver_ledc esp_adc esp_driver_sdmmc sdmmc fatfs esp_timer log)
+    PRIV_REQUIRES esp_driver_spi esp_driver_gpio esp_driver_ledc esp_adc esp_driver_sdmmc sdmmc fatfs esp_timer esp_pm log)

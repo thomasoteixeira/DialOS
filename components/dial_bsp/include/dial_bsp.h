@@ -30,6 +30,7 @@ extern "C" {
 #define DIAL_PIN_I2C_SDA 11
 #define DIAL_PIN_I2C_SCL 12
 #define DIAL_PIN_TP_RST 10
+#define DIAL_PIN_TP_INT 9 /* pulses low on a touch: only used to wake from light sleep */
 #define DIAL_PIN_KNOB_CW 8
 #define DIAL_PIN_KNOB_CCW 7
 #define DIAL_PIN_BATT_ADC 1
@@ -74,6 +75,17 @@ i2c_master_bus_handle_t dial_i2c_bus(void);
 bool dial_touch_read(uint16_t *x, uint16_t *y);
 /* Touch polling period, 10 ms (default) .. 200 ms; slower with the screen off. */
 void dial_touch_set_period(int ms);
+/* Light sleep with the screen off (energy.c): once the knob and the touch have
+ * been quiet for 3 s, they turn into wake sources (low level on the knob lines
+ * and the touch INT) and the touch stops being polled. The first pulse or touch
+ * wakes the chip, counts as usual and the inputs go back to normal (edges,
+ * polling) until quiet again. Off: always normal. Needs light sleep allowed in
+ * esp_pm_configure; without it this only stops the polling while quiet. */
+void dial_input_set_sleep(bool on);
+/* The inputs are waiting as wake sources right now (nothing to poll). */
+bool dial_input_armed(void);
+/* The touch INT works as a wake source (it rests high). */
+bool dial_input_touch_wakes(void);
 /* Knob steps since the previous call (+ clockwise). */
 int dial_knob_take(void);
 /* Timestamp (esp_timer us) of the most recent knob step. */

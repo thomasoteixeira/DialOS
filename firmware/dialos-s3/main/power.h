@@ -39,6 +39,8 @@ typedef struct {
 int power_log(power_log_t *out, int max);
 
 void power_boot_check(void); /* first thing in app_main: back to sleep if still empty */
+/* Deep sleep until the knob turns or the screen is touched (then a normal boot). */
+void power_hibernate(void);
 void power_start(void);      /* after the UI */
 void power_get(power_t *out);
 /* Status-bar icon for the state (LVGL symbol). */

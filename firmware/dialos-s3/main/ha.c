@@ -1256,6 +1256,7 @@ static bool offline_cmd(house_t *h, const cmd_t *c)
 
 static bool in_use(house_t *h)
 {
+    if (net_radio_off()) return false; /* screen dark on battery: no Wi-Fi at all */
     return h->users > 0 || esp_timer_get_time() - h->unused_us < HA_LINGER_US;
 }
 
@@ -1283,7 +1284,7 @@ static void engine_task(void *arg)
         /* Connected only while a screen uses this house (ha_use). The entities
          * stay cached in between, so the app opens on the last known state. */
         while (!in_use(h)) {
-            if (h->conn != HA_IDLE) set_conn(h, HA_IDLE, "desconectado: abre com o app");
+            if (h->conn != HA_IDLE) set_conn(h, HA_IDLE, "desconectado: conecta ao abrir o app");
             if (xQueueReceive(h->q, &c, pdMS_TO_TICKS(5000)) == pdTRUE && offline_cmd(h, &c)) {
                 reconfig = true;
                 break;
