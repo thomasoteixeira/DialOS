@@ -49,6 +49,7 @@
 #include "metrics.h"
 #include "power.h"
 #include "ha.h"
+#include "esp_system.h"
 #include "pin.h"
 #include "link.h"
 #include "dial_bsp.h"
@@ -238,6 +239,24 @@ static esp_err_t h_index(httpd_req_t *req)
     return httpd_resp_send(req, index_html_start, index_html_end - index_html_start);
 }
 
+/* Why the Dial restarted last time (web UI, "Sistema"): a crash shows as
+ * "erro (panic)" or "travou (watchdog)". */
+static const char *reset_text(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON: return "ligado";
+    case ESP_RST_SW: return "reinício pedido";
+    case ESP_RST_PANIC: return "erro (panic)";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "travou (watchdog)";
+    case ESP_RST_BROWNOUT: return "queda de tensão";
+    case ESP_RST_DEEPSLEEP: return "acordou";
+    case ESP_RST_USB: return "USB";
+    default: return "outro";
+    }
+}
+
 static esp_err_t h_info(httpd_req_t *req)
 {
     const esp_app_desc_t *app = esp_app_get_description();
@@ -256,6 +275,8 @@ static esp_err_t h_info(httpd_req_t *req)
     cJSON_AddBoolToObject(r, "pending_verify", st == ESP_OTA_IMG_PENDING_VERIFY);
     cJSON_AddBoolToObject(r, "can_rollback", esp_ota_check_rollback_is_possible());
     cJSON_AddNumberToObject(r, "uptime_s", (double)(esp_timer_get_time() / 1000000));
+    cJSON_AddStringToObject(r, "reset", reset_text(esp_reset_reason()));
+    cJSON_AddNumberToObject(r, "ha_stack_free", ha_stack_free(0)); /* bytes never used by the Araruama engine */
     cJSON_AddStringToObject(r, "ip", s_state.ip);
     cJSON_AddStringToObject(r, "ssid", s_state.ssid);
     cJSON_AddBoolToObject(r, "ap_mode", s_state.ap_mode);

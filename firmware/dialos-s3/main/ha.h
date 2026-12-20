@@ -117,6 +117,8 @@ void ha_set_extra(int house, const char *const *ids, int n);
 int64_t ha_event_us(int house);
 /* Bumped whenever the cache or the status changes: cheap polling for the UI. */
 uint32_t ha_generation(int house);
+/* Bytes of the engine task's stack never used (diagnostics), -1 = not running. */
+int ha_stack_free(int house);
 
 /* Service call on one entity; data_json is "" or a JSON object body. */
 esp_err_t ha_call(int house, const char *domain, const char *service, const char *entity_id,

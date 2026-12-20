@@ -73,6 +73,7 @@ typedef struct {
 typedef struct {
     int house;
     SemaphoreHandle_t mtx;
+    TaskHandle_t task; /* engine, for the stack watermark (web UI) */
     SemaphoreHandle_t proto; /* protocol state: ws task vs engine task (recursive) */
     QueueHandle_t q;
     esp_websocket_client_handle_t ws;
@@ -624,12 +625,14 @@ static void subscribe_cfg(house_t *h)
 {
     h->n_base = 0;
     h->have_base = true;
-    char buf[HA_ENT_LEN];
-    snprintf(buf, sizeof(buf), "%s", h->ents_cfg);
+    char *buf = psram_malloc(HA_ENT_LEN); /* runs on the engine or the websocket task: not on the stack */
+    if (!buf) return;
+    snprintf(buf, HA_ENT_LEN, "%s", h->ents_cfg);
     for (char *t = strtok(buf, ", \n\r\t;"); t; t = strtok(NULL, ", \n\r\t;")) {
         for (char *p = t; *p; p++) *p = (char)tolower((unsigned char)*p);
         if (strchr(t, '.')) base_add(h, t, "", "", "");
     }
+    free(buf);
     resubscribe(h);
 }
 
@@ -645,12 +648,12 @@ static void request_meta(house_t *h)
         free(tpl);
         return;
     }
-    if (!h->ents_cfg[0]) {
+    char *buf = h->ents_cfg[0] ? psram_malloc(HA_ENT_LEN) : NULL; /* off the engine's stack */
+    if (!h->ents_cfg[0] || !buf) {
         snprintf(ids, HA_ENT_LEN * 2, "label_entities('dial')");
     } else {
-        char buf[HA_ENT_LEN];
         size_t l = 0;
-        snprintf(buf, sizeof(buf), "%s", h->ents_cfg);
+        snprintf(buf, HA_ENT_LEN, "%s", h->ents_cfg);
         l += snprintf(ids + l, HA_ENT_LEN * 2 - l, "[");
         for (char *t = strtok(buf, ", \n\r\t;"); t && l < HA_ENT_LEN * 2 - 80; t = strtok(NULL, ", \n\r\t;")) {
             for (char *p = t; *p; p++) *p = (char)tolower((unsigned char)*p);
@@ -658,6 +661,7 @@ static void request_meta(house_t *h)
         }
         snprintf(ids + l, HA_ENT_LEN * 2 - l, "]");
     }
+    free(buf);
     snprintf(tpl, cap,
              "{%%- set o = namespace(m={}, r=[]) -%%}"
              "{%%- for f in floors() -%%}{%%- for a in floor_areas(f) -%%}"
@@ -1256,9 +1260,13 @@ static void engine_task(void *arg)
         }
         if (reconfig) continue;
 
-        char uri[HA_URL_LEN + 24];
-        ws_uri(h->url, uri, sizeof(uri));
-        esp_websocket_client_config_t wc = {
+        /* static: the engine's stack also carries TLS writes (requests from the UI) */
+        static char s_uri[HA_HOUSES][HA_URL_LEN + 24];
+        static esp_websocket_client_config_t s_wc[HA_HOUSES];
+        char *uri = s_uri[h->house];
+        ws_uri(h->url, uri, sizeof(s_uri[0]));
+        esp_websocket_client_config_t *wcp = &s_wc[h->house];
+        *wcp = (esp_websocket_client_config_t){
             .uri = uri,
             .crt_bundle_attach = esp_crt_bundle_attach,
             .buffer_size = 4096,
@@ -1272,7 +1280,7 @@ static void engine_task(void *arg)
             .ping_interval_sec = 20,
             .pingpong_timeout_sec = 70,
         };
-        h->ws = esp_websocket_client_init(&wc);
+        h->ws = esp_websocket_client_init(wcp);
         if (!h->ws) {
             set_conn(h, HA_OFFLINE, "sem memória para a conexão");
             vTaskDelay(pdMS_TO_TICKS(10000));
@@ -1337,7 +1345,8 @@ void ha_start(void)
         h->mtx = xSemaphoreCreateMutex();
         h->proto = xSemaphoreCreateRecursiveMutex();
         h->q = xQueueCreate(8, sizeof(cmd_t));
-        xTaskCreatePinnedToCore(engine_task, i ? "ha_sp_eng" : "ha_ara_eng", 4096, h, 3, NULL, 0);
+        /* 6 KB: refresh/watch/calls go out from here through TLS (opening Casa sends a refresh) */
+        xTaskCreatePinnedToCore(engine_task, i ? "ha_sp_eng" : "ha_ara_eng", 6144, h, 3, &h->task, 0);
     }
 }
 
@@ -1374,6 +1383,12 @@ int ha_entities(int house, ha_entity_t *out, int max)
     memcpy(out, h->ent, n * sizeof(*out));
     unlock(h);
     return n;
+}
+
+int ha_stack_free(int house)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].task) return -1;
+    return (int)uxTaskGetStackHighWaterMark(s_h[house].task);
 }
 
 uint32_t ha_generation(int house)
