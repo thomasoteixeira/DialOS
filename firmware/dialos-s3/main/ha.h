@@ -73,6 +73,9 @@ typedef struct {
     char name[32];
     char floor[24]; /* "" = area without a floor */
     uint8_t n, on;
+    char ids[320];    /* its individual lights, "light.a,light.b" (commands target these, not the area) */
+    char ids_on[320]; /* those on now */
+    bool partial;     /* too many to list: ids empty, the area is the target */
 } ha_room_t;
 
 /* Cameras (Fluent duplicates and unavailable ones left out), in groups. */
@@ -125,7 +128,16 @@ uint32_t ha_generation(int house);
 /* Bytes of the engine task's stack never used (diagnostics), -1 = not running. */
 int ha_stack_free(int house);
 
-/* Service call on one entity; data_json is "" or a JSON object body. */
+/* The cache holds this session's HA state (connected and the first full
+ * update arrived). Before that it is the last known state: show it as such. */
+bool ha_synced(int house);
+/* Bumped at every authenticated session: an action prepared in an older one is stale. */
+uint32_t ha_epoch(int house);
+
+/* Service call on one entity; data_json is "" or a JSON object body.
+ * Sent when synced; otherwise a light waits up to 3 s and a critical domain
+ * (alarm, lock, cover, siren, valve) is refused. HA's error, or no answer in
+ * 6 s, comes back through ha_take_error. */
 esp_err_t ha_call(int house, const char *domain, const char *service, const char *entity_id,
                   const char *data_json);
 /* Same, with any target: key "entity_id" or "area_id", ids[0..n-1] ("all" allowed for entity_id). */

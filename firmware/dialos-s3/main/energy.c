@@ -87,9 +87,21 @@ bool energy_sleeping(void)
     return s_sleeping;
 }
 
-/* Something that must not be cut: an update, the ZProbe, the Wi-Fi setup. */
+static portMUX_TYPE s_hold_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile unsigned s_holds;
+
+void energy_hold(unsigned what, bool on)
+{
+    portENTER_CRITICAL(&s_hold_mux);
+    s_holds = on ? s_holds | what : s_holds & ~what;
+    portEXIT_CRITICAL(&s_hold_mux);
+}
+
+/* Something that must not be cut: an update, the ZProbe, the Wi-Fi setup,
+ * an app being installed. */
 static bool busy(void)
 {
+    if (s_holds) return true;
     ota_phase_t op = ota_phase(NULL, NULL);
     if (op == OTA_RECEIVING || op == OTA_VERIFYING || op == OTA_REBOOTING || dcota_busy()) return true;
     if (zp_active()) return true; /* the ZProbe uses DialCore's radio and the Wi-Fi */

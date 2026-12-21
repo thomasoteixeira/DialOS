@@ -8,7 +8,8 @@ código** (falta teste físico quando depende de hardware), **parcial**, **abert
 | Versão | Itens |
 |---|---|
 | v0.24.1 | D19, D23, D24, D21, D01 (token), D13, D14, D16 (inércia), D17 (toast, silenciar), D06 |
-| v0.25 | D05, D04, D03, D22, D09 (Casa confiável) |
+| v0.25 | D05, D04, D03, D22, D09 (Casa confiável), D01 (mesmo site) |
+| v0.25.x | revisão do design system (Ajustes primeiro), D01 (confirmação no Dial) |
 | v0.26 | D20 (contrato de energia S3 ↔ DialCore) |
 | depois | D10–D12, D08, D15/D25, D07, D18 |
 
@@ -41,3 +42,29 @@ cada versão traz um checklist curto de teste físico.
 
 **Teste físico (checklist):** Timer de 20 min com "Hibernar 15 min" na bateria; ligar no USB, carregar 3 h e
 tirar (o % deve começar perto de 100); Mesa só com toques por 12 min na bateria; trocar de câmera rápido.
+
+## v0.25.0: Casa confiável
+
+- **D05** corrigido no código: o HA só conta como sincronizado depois do primeiro evento completo do
+  `subscribe_entities` da sessão (`ha_synced`). Até lá a Casa mostra "sincronizando…" (ou "sem conexão:
+  estado antigo") em todas as telas e recusa ações que dependem do estado. Alarme `unknown`/`unavailable`
+  não abre opções: nunca é tratado como armado ou desarmado.
+- **D04** corrigido no código: cada chamada enviada é seguida pelo id até a resposta do HA; erro do HA ou
+  6 s sem resposta viram aviso; queda da conexão com chamada pendente avisa "confira se foi feito".
+  Sem sincronia, domínios críticos (alarme, fechadura, cover, sirene, válvula) são recusados na hora;
+  luzes esperam até 3 s e depois são descartadas com aviso. Slider: só o último valor espera.
+- **D03** corrigido no código: o item selecionado é guardado pela identidade (entidade, área...), não pela
+  posição; um toque ou toque longo cujo item mudou durante o gesto é cancelado ("A lista mudou"). Ação de
+  segurança presa à sessão do HA (`ha_epoch`) e ao estado em que foi preparada: mudou, nada é feito. Opções do
+  alarme fecham se o estado mudar. "Banheiro X" só junta com "X" do mesmo andar.
+- **D09** corrigido no código: cômodo e "apagar tudo" mandam a lista das luzes individuais (o template de
+  cômodos já excluía grupos), nunca a área nem `all`; muitas luzes viram algumas chamadas. Se o HA listar
+  luzes demais para um cômodo, só esse cômodo usa a área.
+- **D22** parcial: Casa com a tela escura para a câmera na hora e solta o HA após 1 min; volta ao acender.
+  `energy_hold` impede a hibernação durante instalação e sincronização de apps.
+- **D01** parcial: todo POST do WebUI exige o cabeçalho `X-Dial` e Origin igual ao Host; outro site não
+  consegue mandar comandos pelo navegador. Confirmação no Dial para OTA e configuração: na v0.25.x.
+
+**Teste físico (checklist):** abrir a Casa e tocar numa luz no primeiro segundo (deve acender após
+sincronizar, ou avisar); apagar um cômodo com grupo de luzes (cada luz uma vez); com o alarme aberto, mudar o
+estado pelo HA (as opções fecham); tela apagada com a Casa aberta por 2 min e acender (reconecta).

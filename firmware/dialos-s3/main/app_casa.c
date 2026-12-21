@@ -23,6 +23,7 @@
  */
 #include "esp_attr.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@
 #include "casa_cam.h"
 #include "casa_ring.h"
 #include "esp_timer.h"
+#include "idle.h"
 #include "ha.h"
 #include "pin.h"
 #include "knob_dyn.h"
@@ -81,6 +83,7 @@ typedef struct {
     int sel;
     int room;    /* V_LIGHTS: index in s_rooms, -1 = every light that is on */
     char id[64]; /* V_EDIT, V_ALARM: the entity */
+    char key[72]; /* what sel points at (entity id, area id...): kept when the list reorders */
 } level_t;
 
 #define DEPTH 6
@@ -99,7 +102,8 @@ typedef struct {
 static int s_house;
 EXT_RAM_BSS_ATTR static ha_entity_t s_ent[HA_MAX_ENT];
 static int s_n_ent;
-static ha_room_t s_ha_rooms[HA_MAX_ROOMS];
+EXT_RAM_BSS_ATTR static ha_room_t s_ha_rooms[HA_MAX_ROOMS];
+static int s_n_ha_rooms;
 static room_t s_rooms[HA_MAX_ROOMS];
 static int s_n_rooms;
 static char s_floors[6][24]; /* floor order, from the rooms template */
@@ -131,6 +135,11 @@ static lv_obj_t *s_ring, *s_arc, *s_hold, *s_col, *s_kick, *s_title, *s_big, *s_
     *s_chip_lbl, *s_hint;
 static lv_timer_t *s_timer;
 static int s_press_hit;
+static char s_press_key[72]; /* what was under the finger when it went down */
+static bool s_sel_moved;     /* the user moved sel: render keeps it, else it follows the key */
+static bool s_using;         /* ha_use held (released after a minute with the screen dark) */
+static int64_t s_dark_since;
+static char s_alarm_state[24]; /* V_ALARM: the state its options were made for */
 
 /* alarm options and the action waiting for the PIN */
 typedef struct {
@@ -146,6 +155,8 @@ static struct {
     char service[32];
     char label[32];
     bool code; /* HA wants the code with the call */
+    uint32_t epoch;  /* the HA session it was prepared in */
+    char state[24];  /* the state it was prepared for */
 } s_pend;
 static char s_pin_buf[8];
 static int s_pin_len;
@@ -385,6 +396,16 @@ static bool call_ent(const ha_entity_t *e, const char *service, const char *data
     return call(d, service, e->id, data);
 }
 
+/* State-dependent or critical actions wait for this session's states:
+ * the cache may be from the last time the app was open. */
+static bool need_sync(void)
+{
+    if (ha_synced(s_house)) return true;
+    dial_haptic_play(DIAL_HAPTIC_BUZZ);
+    ui_toast(ha_status(s_house, NULL, 0) == HA_ONLINE ? "Sincronizando com o HA…" : "Sem conexão com o HA");
+    return false;
+}
+
 static bool call_areas(const char *domain, const char *service, const char *const *areas, int n)
 {
     esp_err_t r = ha_call_target(s_house, domain, service, "area_id", areas, n, "");
@@ -409,7 +430,7 @@ static int floor_index(const char *f)
 /* Rooms: the HA areas with lights; "Banheiro X" joins "X" when X exists. */
 static void build_rooms(void)
 {
-    int n = ha_rooms(s_house, s_ha_rooms, HA_MAX_ROOMS);
+    int n = s_n_ha_rooms = ha_rooms(s_house, s_ha_rooms, HA_MAX_ROOMS);
     s_n_floors = 0;
     for (int i = 0; i < n; i++) {
         if (!s_ha_rooms[i].floor[0]) continue;
@@ -423,7 +444,8 @@ static void build_rooms(void)
         if (!strncmp(h->name, "Banheiro ", 9)) {
             bool joined = false;
             for (int k = 0; k < n && !joined; k++) {
-                if (k != i && !strcmp(s_ha_rooms[k].name, h->name + 9)) joined = true;
+                if (k != i && !strcmp(s_ha_rooms[k].name, h->name + 9) && !strcmp(s_ha_rooms[k].floor, h->floor))
+                    joined = true; /* same floor only: two floors may have rooms of the same name */
             }
             if (joined) continue; /* added to its room below */
         }
@@ -437,13 +459,71 @@ static void build_rooms(void)
         r->group = (uint8_t)(floor_index(h->floor) + 1);
         for (int k = 0; k < n; k++) {
             const ha_room_t *b = &s_ha_rooms[k];
-            if (k != i && !strncmp(b->name, "Banheiro ", 9) && !strcmp(b->name + 9, h->name) && r->nids < 2) {
+            if (k != i && !strncmp(b->name, "Banheiro ", 9) && !strcmp(b->name + 9, h->name) &&
+                !strcmp(b->floor, h->floor) && r->nids < 2) {
                 r->ids[r->nids++] = b->area_id;
                 r->n += b->n;
                 r->on += b->on;
             }
         }
     }
+}
+
+/* The HA room an area id of a room_t points into. */
+static const ha_room_t *ha_room_of(const char *area_id)
+{
+    return (const ha_room_t *)(area_id - offsetof(ha_room_t, area_id));
+}
+
+/* light.<service> to the lights in comma lists, a few calls when many
+ * (named lights only: an area target would also hit groups and repeat). */
+static int lights_call(const char *service, const char *const *csv, int n_csv)
+{
+    static char pool[1024];
+    const char *ids[48];
+    size_t used = 0, len = 0;
+    int n = 0, sent = 0;
+    bool fail = false;
+    for (int c = 0; c <= n_csv; c++) {
+        const char *p = c < n_csv ? csv[c] : "";
+        while (c < n_csv && *p) {
+            size_t l = strcspn(p, ",");
+            if (l && l < 64) {
+                if (n == 48 || len + l + 6 > 900 || used + l + 1 > sizeof(pool)) {
+                    fail |= ha_call_target(s_house, "light", service, "entity_id", ids, n, "") != ESP_OK;
+                    n = 0, len = 0, used = 0;
+                }
+                memcpy(pool + used, p, l);
+                pool[used + l] = 0;
+                ids[n++] = pool + used;
+                used += l + 1;
+                len += l + 6;
+                sent++;
+            }
+            p += l + (p[l] == ',');
+        }
+    }
+    if (n) fail |= ha_call_target(s_house, "light", service, "entity_id", ids, n, "") != ESP_OK;
+    if (fail) ui_toast("Fila cheia: parte não foi enviada");
+    return sent;
+}
+
+/* A room on or off: its lights by name (the area only if HA listed too many). */
+static bool room_lights(const room_t *rm, bool off)
+{
+    const char *csv[2];
+    int nc = 0;
+    bool partial = false;
+    for (int k = 0; k < rm->nids; k++) {
+        const ha_room_t *h = ha_room_of(rm->ids[k]);
+        partial |= h->partial;
+        csv[nc++] = off ? h->ids_on : h->ids;
+    }
+    const char *svc = off ? "turn_off" : "turn_on";
+    if (partial) return call_areas("light", svc, rm->ids, rm->nids);
+    if (!lights_call(svc, csv, nc)) return false;
+    dial_haptic_play(DIAL_HAPTIC_CLICK);
+    return true;
 }
 
 static void lights_total(int *on, int *rooms_on)
@@ -980,12 +1060,21 @@ static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
     const ref_t *r = t->sel >= 0 && t->sel < s_n_items ? &s_refs[t->sel] : NULL;
     const ha_entity_t *e = r && r->kind == R_ENT ? &s_ent[r->idx] : NULL;
     char nm[48];
+    if (!ha_synced(s_house) && t->v != V_HOME) {
+        /* the last known state, not the current one: say so */
+        ha_conn_t conn = ha_status(s_house, NULL, 0);
+        snprintf(c->hint, sizeof(c->hint), "%s", conn == HA_ONLINE || conn == HA_CONNECTING ? "sincronizando…" : "sem conexão: estado antigo");
+        c->hint_color = conn == HA_ONLINE || conn == HA_CONNECTING ? C_WARN : C_BAD;
+    }
     switch (t->v) {
     case V_HOME: {
         snprintf(c->kick, sizeof(c->kick), "%s", s_house ? "São Paulo" : "Araruama");
         char msg[64];
         ha_conn_t conn = ha_status(s_house, msg, sizeof(msg));
-        if (conn != HA_ONLINE || !s_n_items) {
+        if (conn == HA_ONLINE && !ha_synced(s_house)) {
+            snprintf(c->hint, sizeof(c->hint), "sincronizando…");
+            c->hint_color = C_WARN;
+        } else if (conn != HA_ONLINE || !s_n_items) {
             snprintf(c->hint, sizeof(c->hint), "%.47s", msg);
             c->hint_color = conn == HA_ONLINE ? 0x8A94A6 : conn == HA_CONNECTING || conn == HA_WAIT_WIFI ? C_WARN : C_BAD;
         }
@@ -1387,14 +1476,40 @@ static void cam_poll(void)
     cam_label();
 }
 
+/* What item i is, independent of its position in the ring. */
+static void item_key(int i, char *out, size_t n)
+{
+    if (i < 0 || i >= s_n_items) {
+        out[0] = 0;
+        return;
+    }
+    const ref_t *r = &s_refs[i];
+    if (r->kind == R_ENT) snprintf(out, n, "e:%s", s_ent[r->idx].id);
+    else if (r->kind == R_ROOM) snprintf(out, n, "r:%s", s_rooms[r->idx].ids[0]);
+    else snprintf(out, n, "%d:%d", r->kind, r->idx);
+}
+
 static void render(void)
 {
     if (!s_depth) return;
     level_t *t = top();
     ring_mode_t m = items_for(t);
     ring_set(m, s_items, s_n_items);
+    if (!s_sel_moved && t->key[0]) {
+        /* the list may have been rebuilt: stay on the same thing, not the same position */
+        char k[72];
+        for (int i = 0; i < s_n_items; i++) {
+            item_key(i, k, sizeof(k));
+            if (!strcmp(k, t->key)) {
+                t->sel = i;
+                break;
+            }
+        }
+    }
+    s_sel_moved = false;
     if (t->sel >= s_n_items) t->sel = s_n_items ? s_n_items - 1 : 0;
     if (t->sel < 0) t->sel = 0;
+    item_key(t->sel, t->key, sizeof(t->key));
     ring_set_sel(t->sel);
     bool edit = t->v == V_EDIT;
     /* a value (light %, setpoint): no coast; the PIN: one digit per detent */
@@ -1422,7 +1537,10 @@ static void push(view_t v, int room, const char *id)
     l->v = v;
     l->room = room;
     if (id) snprintf(l->id, sizeof(l->id), "%s", id);
-    if (v == V_CAMFULL && s_depth >= 2) l->sel = s_st[s_depth - 2].sel; /* the camera in focus */
+    if (v == V_CAMFULL && s_depth >= 2) { /* the camera in focus */
+        l->sel = s_st[s_depth - 2].sel;
+        memcpy(l->key, s_st[s_depth - 2].key, sizeof(l->key));
+    }
     dial_haptic_play(DIAL_HAPTIC_CLICK);
     if (v == V_LIGHTS) {
         if (room < 0) ha_watch_lights(s_house, NULL, 0);
@@ -1444,7 +1562,10 @@ static void pop(void)
         s_ed_kind = NULL;
     }
     if (t->v == V_LIGHTS) ha_unwatch(s_house);
-    if (t->v == V_CAMFULL && s_depth >= 2) s_st[s_depth - 2].sel = t->sel; /* back on the ring at that camera */
+    if (t->v == V_CAMFULL && s_depth >= 2) { /* back on the ring at that camera */
+        s_st[s_depth - 2].sel = t->sel;
+        memcpy(s_st[s_depth - 2].key, t->key, sizeof(t->key));
+    }
     if (t->v == V_PIN) {
         memset(s_pin_buf, 0, sizeof(s_pin_buf));
         s_pin_len = 0;
@@ -1468,6 +1589,13 @@ static void opt_add(const char *label, const char *service, bool pin)
 
 static void run_pending(const char *pin)
 {
+    /* prepared for this entity, in this state, in this HA session: or nothing */
+    const ha_entity_t *e = ent(s_pend.id);
+    if (!ha_synced(s_house) || ha_epoch(s_house) != s_pend.epoch || !e || strcmp(e->state, s_pend.state)) {
+        dial_haptic_play(DIAL_HAPTIC_BUZZ);
+        ui_toast("O estado mudou: nada foi feito");
+        return;
+    }
     char data[40] = "";
     if (pin && s_pend.code) snprintf(data, sizeof(data), "{\"code\":\"%s\"}", pin);
     if (ha_call(s_house, s_pend.domain, s_pend.service, s_pend.id, data) == ESP_OK) {
@@ -1481,6 +1609,9 @@ static void run_pending(const char *pin)
 /* the Dial PIN: always for disarming; for the rest only when HA wants a code */
 static void secure_run(const ha_entity_t *e, const char *service, const char *label, bool pin)
 {
+    if (!need_sync()) return;
+    s_pend.epoch = ha_epoch(s_house);
+    snprintf(s_pend.state, sizeof(s_pend.state), "%s", e->state);
     snprintf(s_pend.id, sizeof(s_pend.id), "%s", e->id);
     domain_of(e->id, s_pend.domain, sizeof(s_pend.domain));
     snprintf(s_pend.service, sizeof(s_pend.service), "%s", service);
@@ -1548,6 +1679,14 @@ static void pin_digit(int d)
 
 static void alarm_open(const ha_entity_t *e)
 {
+    if (!need_sync()) return;
+    if (is(e->state, "unavailable") || is(e->state, "unknown") || !e->state[0]) {
+        /* never assume armed or disarmed */
+        dial_haptic_play(DIAL_HAPTIC_BUZZ);
+        ui_toast("Alarme sem estado no HA");
+        return;
+    }
+    snprintf(s_alarm_state, sizeof(s_alarm_state), "%s", e->state);
     s_n_opts = 0;
     if (is(e->state, "disarmed")) {
         uint32_t f = e->features & (1 | 2 | 4 | 32);
@@ -1596,6 +1735,7 @@ static void sec_hold(const ha_entity_t *e)
 
 static void climate_power(const ha_entity_t *e, bool on)
 {
+    if (!need_sync()) return;
     if (on) {
         if (e->features & 128) call_ent(e, "turn_on", "");
         else call_ent(e, "set_hvac_mode", (e->modes & HA_MODE_COOL) || !e->modes ? "{\"hvac_mode\":\"cool\"}" : "{\"hvac_mode\":\"auto\"}");
@@ -1607,6 +1747,7 @@ static void climate_power(const ha_entity_t *e, bool on)
 
 static void climate_next_mode(const ha_entity_t *e)
 {
+    if (!need_sync()) return;
     static const struct {
         uint8_t bit;
         const char *name;
@@ -1727,14 +1868,28 @@ static void do_tap(void)
                 ui_toast("Já está tudo apagado");
                 break;
             }
-            const char *all = "all";
-            if (ha_call_target(s_house, "light", "turn_off", "entity_id", &all, 1, "") == ESP_OK) {
+            if (!need_sync()) break;
+            /* the lights on in the rooms listed here, by name: no "all", no groups */
+            const char *csv[HA_MAX_ROOMS] = {0}, *areas[HA_MAX_ROOMS] = {0};
+            int nc = 0, na = 0;
+            for (int i = 0; i < s_n_ha_rooms; i++) {
+                const ha_room_t *h = &s_ha_rooms[i];
+                if (!h->on) continue;
+                if (h->partial) areas[na++] = h->area_id;
+                else csv[nc++] = h->ids_on;
+            }
+            int n = lights_call("turn_off", csv, nc);
+            if (na) call_areas("light", "turn_off", areas, na);
+            if (n || na) {
                 dial_haptic_play(DIAL_HAPTIC_CLICK);
-                ui_toast("Apagando a casa toda");
+                char m[40];
+                snprintf(m, sizeof(m), "Apagando %d luz%s", on, on > 1 ? "es" : "");
+                ui_toast(m);
             }
         } else if (r->kind == R_ROOM) {
+            if (!need_sync()) break;
             const room_t *rm = &s_rooms[r->idx];
-            call_areas("light", rm->on ? "turn_off" : "turn_on", rm->ids, rm->nids);
+            room_lights(rm, rm->on > 0);
         } else if (e) {
             call_ent(e, "toggle", "");
         }
@@ -1806,6 +1961,7 @@ static void do_hold(void)
             n++;
             any |= !is(x->state, "off") && !is(x->state, "unavailable");
         }
+        if (!need_sync()) break;
         const char *ids[1] = {e->area_id};
         if (call_areas("climate", any ? "turn_off" : "turn_on", ids, 1)) {
             char m[64];
@@ -1834,6 +1990,7 @@ static void tap_item(int i)
     if (t->v == V_ENER) slices = false; /* a page: the tap only shows it */
     if (i != t->sel) {
         t->sel = i;
+        s_sel_moved = true;
         dial_haptic_play(DIAL_HAPTIC_TICK);
         render();
     }
@@ -1866,6 +2023,18 @@ static void hold_stop(void)
     lv_obj_set_hidden(s_hold, true);
 }
 
+/* The item under the press is still the one there now (the list may have
+ * been rebuilt while the finger was down): else the gesture is dropped. */
+static bool press_same(int hit)
+{
+    char k[72];
+    item_key(hit == RING_HIT_CENTER ? top()->sel : hit, k, sizeof(k));
+    if (!strcmp(k, s_press_key)) return true;
+    dial_haptic_play(DIAL_HAPTIC_BUZZ);
+    ui_toast("A lista mudou: toque de novo");
+    return false;
+}
+
 static void ring_ev(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -1877,6 +2046,7 @@ static void ring_ev(lv_event_t *e)
     switch (code) {
     case LV_EVENT_PRESSED:
         s_press_hit = hit;
+        item_key(hit == RING_HIT_CENTER ? top()->sel : hit, s_press_key, sizeof(s_press_key));
         if (hit == RING_HIT_CENTER && has_hold()) hold_start();
         break;
     case LV_EVENT_RELEASED:
@@ -1885,13 +2055,19 @@ static void ring_ev(lv_event_t *e)
         break;
     case LV_EVENT_SHORT_CLICKED:
         if (lv_indev_get_gesture_dir(in) != LV_DIR_NONE) break; /* a swipe (back), not a tap */
+        if (!press_same(s_press_hit)) break;
         if (hit == RING_HIT_CENTER && s_press_hit == RING_HIT_CENTER) do_tap();
         else if (hit >= 0 && hit == s_press_hit) tap_item(hit);
         break;
     case LV_EVENT_LONG_PRESSED:
         hold_stop();
+        if (!press_same(s_press_hit)) {
+            lv_indev_wait_release(in);
+            break;
+        }
         if (s_press_hit >= 0 && hit == s_press_hit && top()->v != V_HOME && top()->v != V_PIN && top()->v != V_ALARM) {
             top()->sel = s_press_hit; /* hold on a segment: that item's hold */
+            s_sel_moved = true;
             render();
         }
         if (s_press_hit == RING_HIT_CENTER || (s_press_hit >= 0 && hit == s_press_hit)) {
@@ -1933,6 +2109,7 @@ static void on_knob(int steps)
     if (s >= s_n_items) s = s_n_items - 1;
     if (s == t->sel) return; /* end stop */
     t->sel = s;
+    s_sel_moved = true;
     dial_haptic_play(DIAL_HAPTIC_TICK);
     render();
 }
@@ -1960,15 +2137,49 @@ static void reload(void)
     s_n_cams = ha_cameras(s_house, s_cams, HA_MAX_CAMS);
 }
 
+/* Screen dark for a minute: let the house go (the Wi-Fi and HA rest); the
+ * camera stops at once. Lit again: connect again. */
+#define CASA_DARK_RELEASE_US (60LL * 1000000)
+
+static void dark_check(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (idle_screen_dark()) {
+        if (!s_dark_since) {
+            s_dark_since = now;
+            cam_off();
+        }
+        if (s_using && now - s_dark_since > CASA_DARK_RELEASE_US) {
+            s_using = false;
+            ha_use(s_house, false);
+        }
+    } else if (s_dark_since) {
+        s_dark_since = 0;
+        if (!s_using) {
+            s_using = true;
+            ha_use(s_house, true);
+        }
+        render(); /* the camera comes back */
+    }
+}
+
 static void timer_cb(lv_timer_t *t)
 {
     if (s_ed_dirty_us && esp_timer_get_time() - s_ed_dirty_us > 400000) editor_send();
+    dark_check();
     cam_poll();
     uint32_t g = ha_generation(s_house);
     if (g != s_gen) {
         s_gen = g;
         reload();
         if (s_depth && top()->v == V_EDIT) editor_sync();
+        if (s_depth && top()->v == V_ALARM) {
+            const ha_entity_t *a = ent(top()->id);
+            if (!a || strcmp(a->state, s_alarm_state)) { /* its options were for another state */
+                pop();
+                ui_toast("O alarme mudou: veja de novo");
+            }
+        }
         render();
         dial_ui_mark_event(ha_event_us(s_house));
         char err[64];
@@ -1991,7 +2202,9 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c)
 static void on_close(void)
 {
     cam_off();
-    ha_use(s_house, false);
+    if (s_using) ha_use(s_house, false);
+    s_using = false;
+    s_dark_since = 0;
     if (s_depth && top()->v == V_EDIT) editor_send();
     for (int i = 0; i < s_depth; i++) {
         if (s_st[i].v == V_LIGHTS) ha_unwatch(s_house);
@@ -2106,6 +2319,8 @@ static void open_house(lv_obj_t *scr, int house)
     render();
     s_timer = lv_timer_create(timer_cb, 100, NULL);
     ha_use(house, true);  /* connects now; hangs up 15 s after the app closes */
+    s_using = true;
+    s_dark_since = 0;
     ha_refresh(house); /* picks up entities labelled in HA since the last time */
 }
 

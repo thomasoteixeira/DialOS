@@ -59,11 +59,19 @@ enum { CMD_CALL, CMD_RECONFIG, CMD_REFRESH, CMD_RESUB, CMD_WATCH, CMD_UNWATCH, C
 
 typedef struct {
     uint8_t kind;
+    bool critical;    /* CALL: alarm, lock, gate...: never held for later, never sent late */
     char domain[24];
     char service[32];
-    char target[160]; /* CALL: the "target" JSON object; WATCH: area ids "a,b" ("" = lights that are on) */
+    char target[160]; /* WATCH: area ids "a,b" ("" = lights that are on) */
+    char *tgt;        /* CALL: the "target" JSON object (PSRAM, freed by the engine) */
     char data[96];
+    int64_t t_us;     /* CALL: when it was asked */
 } cmd_t;
+
+#define HA_HOLD_US (3LL * 1000000) /* a light command waits this long for the connection, then is dropped */
+#define HA_REPLY_US (6LL * 1000000) /* HA must answer a call within this */
+#define HA_HELD 4
+#define HA_INFLIGHT 6
 
 typedef struct {
     char id[64];
@@ -133,6 +141,17 @@ typedef struct {
     int64_t en_stat_us;
     ha_energy_t en; /* mtx */
 
+    /* sync: the cache is the HA state of this session only after the first
+     * subscribe_entities event (proto) */
+    volatile bool synced;
+    volatile uint32_t epoch; /* bumped at every authenticated session */
+    cmd_t held[HA_HELD];     /* light commands waiting for the sync (engine, proto) */
+    int n_held;
+    struct {
+        int id;
+        int64_t t;
+    } inflight[HA_INFLIGHT]; /* calls sent, waiting for HA's result (proto) */
+
     volatile int users;      /* screens open on this house (ha_use) */
     volatile int64_t unused_us; /* when the last one closed */
 
@@ -158,6 +177,15 @@ static void lock(house_t *h)
 static void unlock(house_t *h)
 {
     xSemaphoreGive(h->mtx);
+}
+
+static void report(house_t *h, const char *msg)
+{
+    lock(h);
+    snprintf(h->err, sizeof(h->err), "%s", msg);
+    h->has_err = true;
+    h->gen++;
+    unlock(h);
 }
 
 static void set_conn(house_t *h, ha_conn_t c, const char *msg)
@@ -425,7 +453,9 @@ static void apply_full(ha_entity_t *e, const cJSON *o)
     apply_attrs(e, cJSON_GetObjectItem(o, "a"));
 }
 
-static void on_entities_event(house_t *h, const cJSON *ev)
+static void flush_held(house_t *h);
+
+static void on_entities_event(house_t *h, const cJSON *ev, bool main_sub)
 {
     const cJSON *it;
     lock(h);
@@ -454,7 +484,13 @@ static void on_entities_event(house_t *h, const cJSON *ev)
     }
     h->ev_us = h->rx_us;
     h->gen++;
+    bool first = main_sub && !h->synced && cJSON_GetObjectItem(ev, "a");
+    if (first) h->synced = true; /* the full states of this session arrived */
     unlock(h);
+    if (first) {
+        ESP_LOGI(TAG, "%s: synced", s_names[h->house]);
+        flush_held(h);
+    }
 }
 
 /* ------------------------------------------------------------ protocol */
@@ -618,6 +654,8 @@ static void resubscribe(house_t *h)
     unlock(h);
 
     unsubscribe(h, &h->sub_id);
+    h->synced = n == 0; /* the cache was emptied: synced again with the first event */
+    if (h->synced) flush_held(h);
     if (!h->n_base) set_conn(h, HA_ONLINE, "nenhuma entidade: marque com o rótulo \"dial\" no HA");
     if (n) {
         cJSON *o = cJSON_CreateObject();
@@ -704,7 +742,8 @@ static void request_meta(house_t *h)
     free(tpl);
 }
 
-/* Lights per area, live: [[area_id, name, floor, n, on], ...] in floor order, then areas without one. */
+/* Lights per area, live: [[area_id, name, floor, n, on, "ids", "ids on"], ...] in floor order, then
+ * areas without one. Individual lights only: a group in the area would repeat its members. */
 static void request_rooms(house_t *h)
 {
     unsubscribe(h, &h->rooms_id);
@@ -716,8 +755,9 @@ static void request_rooms(house_t *h)
            "{%- for p in ns.ar -%}"
            "{%- set l = states.light | selectattr('entity_id','in',area_entities(p[0]))"
            " | rejectattr('attributes.entity_id','defined') | list -%}"
-           "{%- if l -%}{%- set ns.r = ns.r + [[p[0], area_name(p[0]), p[1], l|count,"
-           " l|selectattr('state','eq','on')|list|count]] -%}{%- endif -%}"
+           "{%- if l -%}{%- set o = l|selectattr('state','eq','on')|list -%}"
+           "{%- set ns.r = ns.r + [[p[0], area_name(p[0]), p[1], l|count, o|count,"
+           " l|map(attribute='entity_id')|join(','), o|map(attribute='entity_id')|join(',')]] -%}{%- endif -%}"
            "{%- endfor -%}{{ ns.r | tojson }}");
 }
 
@@ -798,6 +838,10 @@ static void on_rooms_result(house_t *h, const cJSON *res)
             const cJSON *n = cJSON_GetArrayItem(it, 3), *on = cJSON_GetArrayItem(it, 4);
             r->n = cJSON_IsNumber(n) ? (uint8_t)n->valueint : 0;
             r->on = cJSON_IsNumber(on) ? (uint8_t)on->valueint : 0;
+            const char *all = str_at(it, 5), *lit = str_at(it, 6);
+            r->partial = strlen(all) >= sizeof(r->ids) || strlen(lit) >= sizeof(r->ids_on);
+            snprintf(r->ids, sizeof(r->ids), "%s", r->partial ? "" : all);
+            snprintf(r->ids_on, sizeof(r->ids_on), "%s", r->partial ? "" : lit);
         }
         h->ev_us = h->rx_us;
         h->gen++;
@@ -1097,6 +1141,7 @@ static void on_message(house_t *h, const char *data, size_t len)
         char msg[48];
         snprintf(msg, sizeof(msg), "conectado%s%s", cJSON_IsString(v) ? " · HA " : "",
                  cJSON_IsString(v) ? v->valuestring : "");
+        h->epoch++;
         set_conn(h, HA_ONLINE, msg);
         ESP_LOGI(TAG, "%s: %s", s_names[h->house], msg);
         h->meta_failed = false;
@@ -1110,7 +1155,7 @@ static void on_message(house_t *h, const char *data, size_t len)
         ESP_LOGW(TAG, "%s: token refused", s_names[h->house]);
     } else if (!strcmp(t, "event")) {
         const cJSON *ev = cJSON_GetObjectItem(m, "event");
-        if (id && (id == h->sub_id || id == h->watch_sub_id)) on_entities_event(h, ev);
+        if (id && (id == h->sub_id || id == h->watch_sub_id)) on_entities_event(h, ev, id == h->sub_id);
         else if (id && id == h->tpl_id) on_template_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->rooms_id) on_rooms_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->cams_id) on_cams_result(h, cJSON_GetObjectItem(ev, "result"));
@@ -1119,6 +1164,9 @@ static void on_message(house_t *h, const char *data, size_t len)
         else if (id && id == h->en_tpl_id) on_energy_result(h, cJSON_GetObjectItem(ev, "result"));
     } else if (!strcmp(t, "result")) {
         bool ok = cJSON_IsTrue(cJSON_GetObjectItem(m, "success"));
+        for (int i = 0; id && i < HA_INFLIGHT; i++) {
+            if (h->inflight[i].id == id) h->inflight[i].id = 0; /* answered (an error is reported below) */
+        }
         int si = energy_stat_index(h, id);
         if (ok && id && id == h->en_prefs_id) on_energy_prefs(h, cJSON_GetObjectItem(m, "result"));
         else if (ok && si >= 0) on_energy_stat(h, si, cJSON_GetObjectItem(m, "result"));
@@ -1170,12 +1218,22 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         memset(h->en_stat_id, 0, sizeof(h->en_stat_id));
         h->have_base = false;
         h->watch_ready = false;
+        h->synced = false;
         xSemaphoreGiveRecursive(h->proto);
         set_conn(h, HA_CONNECTING, "autenticando…");
         break;
     case WEBSOCKET_EVENT_DISCONNECTED:
     case WEBSOCKET_EVENT_CLOSED:
-    case WEBSOCKET_EVENT_ERROR:
+    case WEBSOCKET_EVENT_ERROR: {
+        xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
+        h->synced = false;
+        bool lost = false;
+        for (int i = 0; i < HA_INFLIGHT; i++) {
+            lost |= h->inflight[i].id != 0;
+            h->inflight[i].id = 0;
+        }
+        xSemaphoreGiveRecursive(h->proto);
+        if (lost) report(h, "a conexão caiu: confira se o comando foi feito");
         if (h->conn != HA_AUTH_FAILED) {
             char msg[64];
             if (d && d->error_handle.esp_ws_handshake_status_code) {
@@ -1188,6 +1246,7 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             set_conn(h, HA_OFFLINE, msg);
         }
         break;
+    }
     case WEBSOCKET_EVENT_DATA:
         if (d->op_code != 0x1 && d->op_code != 0x0) break; /* text and continuation only */
         if (d->payload_len <= 0 || d->payload_len > HA_RX_MAX) break;
@@ -1237,28 +1296,119 @@ static void ws_stop(house_t *h)
     h->ws = NULL;
 }
 
-static void send_call(house_t *h, const cmd_t *c)
+static bool in_use(house_t *h)
 {
-    if (h->conn != HA_ONLINE || !h->ws) {
-        lock(h);
-        snprintf(h->err, sizeof(h->err), "sem conexão com o HA");
-        h->has_err = true;
-        h->gen++;
-        unlock(h);
+    if (net_radio_off()) return false; /* screen dark on battery: no Wi-Fi at all */
+    return h->users > 0 || esp_timer_get_time() - h->unused_us < HA_LINGER_US;
+}
+
+static void cmd_free(cmd_t *c)
+{
+    free(c->tgt);
+    c->tgt = NULL;
+}
+
+/* Sends now (connected and synced). Takes c->tgt. */
+static void send_call(house_t *h, cmd_t *c)
+{
+    char *m = c->tgt ? psram_malloc(strlen(c->tgt) + 256) : NULL;
+    if (!m) {
+        report(h, "sem memória para o comando");
+        cmd_free(c);
         return;
     }
-    char m[400];
-    snprintf(m, sizeof(m),
-             "{\"id\":%d,\"type\":\"call_service\",\"domain\":\"%s\",\"service\":\"%s\","
-             "\"target\":%s%s%s}",
-             h->next_id++, c->domain, c->service, c->target, c->data[0] ? ",\"service_data\":" : "", c->data);
+    int id = h->next_id++;
+    sprintf(m,
+            "{\"id\":%d,\"type\":\"call_service\",\"domain\":\"%s\",\"service\":\"%s\","
+            "\"target\":%s%s%s}",
+            id, c->domain, c->service, c->tgt, c->data[0] ? ",\"service_data\":" : "", c->data);
+    cmd_free(c);
     if (ws_send(h, m) < 0) {
-        lock(h);
-        snprintf(h->err, sizeof(h->err), "falha ao enviar");
-        h->has_err = true;
-        h->gen++;
-        unlock(h);
+        free(m);
+        report(h, "falha ao enviar: não foi feito");
+        return;
     }
+    free(m);
+    /* followed until HA answers: its error is shown, no answer is reported */
+    int slot = 0;
+    for (int i = 0; i < HA_INFLIGHT; i++) {
+        if (!h->inflight[i].id) {
+            slot = i;
+            break;
+        }
+        if (h->inflight[i].t < h->inflight[slot].t) slot = i;
+    }
+    h->inflight[slot].id = id;
+    h->inflight[slot].t = esp_timer_get_time();
+}
+
+/* A call while not connected or not synced: a critical one is refused, a
+ * light waits up to HA_HOLD_US (the newest value per target only). Takes c->tgt. */
+static void hold_call(house_t *h, cmd_t *c)
+{
+    if (c->critical) {
+        report(h, "sem conexão com o HA: não enviado");
+        cmd_free(c);
+        return;
+    }
+    for (int i = 0; i < h->n_held; i++) {
+        cmd_t *o = &h->held[i];
+        if (!strcmp(o->domain, c->domain) && !strcmp(o->service, c->service) && o->tgt && c->tgt &&
+            !strcmp(o->tgt, c->tgt)) {
+            cmd_free(o);
+            *o = *c; /* a slider: only its last value */
+            return;
+        }
+    }
+    if (h->n_held == HA_HELD) {
+        cmd_free(&h->held[0]);
+        memmove(&h->held[0], &h->held[1], (HA_HELD - 1) * sizeof(cmd_t));
+        h->n_held--;
+        report(h, "muitos comandos sem conexão: o mais antigo foi descartado");
+    }
+    h->held[h->n_held++] = *c;
+}
+
+static void call_cmd(house_t *h, cmd_t *c)
+{
+    if (h->conn == HA_ONLINE && h->synced && h->ws) send_call(h, c);
+    else hold_call(h, c);
+}
+
+/* Synced (ws task, proto held): what waited goes out, unless too old. */
+static void flush_held(house_t *h)
+{
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < h->n_held; i++) {
+        if (now - h->held[i].t_us <= HA_HOLD_US) send_call(h, &h->held[i]);
+        else cmd_free(&h->held[i]);
+    }
+    h->n_held = 0;
+}
+
+/* Engine, each second (proto held): held calls past their time and calls HA never answered. */
+static void expire(house_t *h)
+{
+    int64_t now = esp_timer_get_time();
+    int k = 0, dropped = 0;
+    for (int i = 0; i < h->n_held; i++) {
+        if (now - h->held[i].t_us > HA_HOLD_US) {
+            cmd_free(&h->held[i]);
+            dropped++;
+        } else {
+            h->held[k++] = h->held[i];
+        }
+    }
+    h->n_held = k;
+    if (dropped) report(h, "o HA não conectou: comando não enviado");
+    bool late = false;
+    for (int i = 0; i < HA_INFLIGHT; i++) {
+        if (h->inflight[i].id && now - h->inflight[i].t > HA_REPLY_US) {
+            h->inflight[i].id = 0;
+            late = true;
+        }
+    }
+    if (late) report(h, "o HA não respondeu: confira se foi feito");
 }
 
 /* A command that arrived while not connected: keep what it changes. */
@@ -1273,16 +1423,18 @@ static bool offline_cmd(house_t *h, const cmd_t *c)
         h->watch_ready = false;
         h->n_watch = 0;
     } else if (c->kind == CMD_CALL) {
-        send_call(h, c); /* reports "sem conexão com o HA" */
+        cmd_t x = *c;
+        xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
+        if (in_use(h)) hold_call(h, &x); /* connecting: lights wait a little */
+        else {
+            report(h, "sem conexão com o HA: não enviado");
+            cmd_free(&x);
+        }
+        xSemaphoreGiveRecursive(h->proto);
     }
     return false;
 }
 
-static bool in_use(house_t *h)
-{
-    if (net_radio_off()) return false; /* screen dark on battery: no Wi-Fi at all */
-    return h->users > 0 || esp_timer_get_time() - h->unused_us < HA_LINGER_US;
-}
 
 static void engine_task(void *arg)
 {
@@ -1300,6 +1452,10 @@ static void engine_task(void *arg)
         if (!h->url[0] || !h->token[0]) {
             set_conn(h, HA_UNCONFIGURED, "configure em dialos.local");
             while (xQueueReceive(h->q, &c, portMAX_DELAY) == pdTRUE && c.kind != CMD_RECONFIG) {
+                if (c.kind == CMD_CALL) {
+                    cmd_free(&c);
+                    report(h, "HA não configurado: não enviado");
+                }
             }
             clear = true;
             continue;
@@ -1323,6 +1479,9 @@ static void engine_task(void *arg)
             net_get_state(&n);
             if (n.connected || !in_use(h)) break;
             if (h->conn != HA_WAIT_WIFI) set_conn(h, HA_WAIT_WIFI, "aguardando Wi-Fi");
+            xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
+            expire(h);
+            xSemaphoreGiveRecursive(h->proto);
             if (xQueueReceive(h->q, &c, pdMS_TO_TICKS(1000)) == pdTRUE && offline_cmd(h, &c)) {
                 reconfig = true;
                 break;
@@ -1367,6 +1526,9 @@ static void engine_task(void *arg)
 
         for (;;) {
             if (xQueueReceive(h->q, &c, pdMS_TO_TICKS(1000)) != pdTRUE) {
+                xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
+                expire(h);
+                xSemaphoreGiveRecursive(h->proto);
                 if (!in_use(h)) break; /* nothing shows this house: hang up */
                 /* A refused token will not get better by retrying. */
                 if (h->conn == HA_AUTH_FAILED && esp_websocket_client_is_connected(h->ws)) {
@@ -1403,11 +1565,18 @@ static void engine_task(void *arg)
             } else if (c.kind == CMD_RESUB) {
                 if (h->conn == HA_ONLINE && h->have_base) resubscribe(h);
             } else {
-                send_call(h, &c);
+                call_cmd(h, &c);
             }
             xSemaphoreGiveRecursive(h->proto);
         }
         ws_stop(h);
+        xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
+        h->synced = false;
+        if (!in_use(h)) {
+            for (int i = 0; i < h->n_held; i++) cmd_free(&h->held[i]);
+            h->n_held = 0;
+        }
+        xSemaphoreGiveRecursive(h->proto);
         if (!clear) ESP_LOGI(TAG, "%s: idle, disconnected", s_names[h->house]);
     }
 }
@@ -1499,28 +1668,57 @@ esp_err_t ha_call(int house, const char *domain, const char *service, const char
     return ha_call_target(house, domain, service, "entity_id", &entity_id, 1, data_json);
 }
 
+static bool critical_domain(const char *d)
+{
+    static const char *const crit[] = {"alarm_control_panel", "lock", "cover", "siren", "valve"};
+    for (size_t i = 0; i < sizeof(crit) / sizeof(crit[0]); i++) {
+        if (!strcmp(d, crit[i])) return true;
+    }
+    return false;
+}
+
+#define HA_TGT_MAX 1024
+
 esp_err_t ha_call_target(int house, const char *domain, const char *service, const char *key,
                          const char *const *ids, int n, const char *data_json)
 {
     if (house < 0 || house >= HA_HOUSES || !s_h[house].q) return ESP_ERR_INVALID_STATE;
     if (!safe_id(domain) || !safe_id(service) || !safe_id(key) || n < 1) return ESP_ERR_INVALID_ARG;
-    cmd_t c = {.kind = CMD_CALL};
+    cmd_t c = {.kind = CMD_CALL, .critical = critical_domain(domain), .t_us = esp_timer_get_time()};
     snprintf(c.domain, sizeof(c.domain), "%s", domain);
     snprintf(c.service, sizeof(c.service), "%s", service);
-    size_t l = (size_t)snprintf(c.target, sizeof(c.target), "{\"%s\":%s", key, n > 1 ? "[" : "");
-    for (int i = 0; i < n; i++) {
-        if (!safe_id(ids[i])) return ESP_ERR_INVALID_ARG;
-        size_t need = strlen(ids[i]) + 6;
-        if (l + need >= sizeof(c.target)) return ESP_ERR_INVALID_SIZE;
-        l += (size_t)snprintf(c.target + l, sizeof(c.target) - l, "%s\"%s\"", i ? "," : "", ids[i]);
-    }
-    if (l + 3 >= sizeof(c.target)) return ESP_ERR_INVALID_SIZE;
-    snprintf(c.target + l, sizeof(c.target) - l, "%s}", n > 1 ? "]" : "");
     if (data_json && *data_json) {
         if (strlen(data_json) >= sizeof(c.data) || data_json[0] != '{') return ESP_ERR_INVALID_ARG;
         snprintf(c.data, sizeof(c.data), "%s", data_json);
     }
-    return xQueueSend(s_h[house].q, &c, 0) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+    char *t = psram_malloc(HA_TGT_MAX);
+    if (!t) return ESP_ERR_NO_MEM;
+    size_t l = (size_t)snprintf(t, HA_TGT_MAX, "{\"%s\":%s", key, n > 1 ? "[" : "");
+    for (int i = 0; i < n; i++) {
+        size_t need = strlen(ids[i]) + 6;
+        if (!safe_id(ids[i]) || l + need >= HA_TGT_MAX) {
+            free(t);
+            return safe_id(ids[i]) ? ESP_ERR_INVALID_SIZE : ESP_ERR_INVALID_ARG;
+        }
+        l += (size_t)snprintf(t + l, HA_TGT_MAX - l, "%s\"%s\"", i ? "," : "", ids[i]);
+    }
+    snprintf(t + l, HA_TGT_MAX - l, "%s}", n > 1 ? "]" : "");
+    c.tgt = t;
+    if (xQueueSend(s_h[house].q, &c, 0) != pdTRUE) {
+        free(t);
+        return ESP_ERR_TIMEOUT;
+    }
+    return ESP_OK;
+}
+
+bool ha_synced(int house)
+{
+    return house >= 0 && house < HA_HOUSES && s_h[house].conn == HA_ONLINE && s_h[house].synced;
+}
+
+uint32_t ha_epoch(int house)
+{
+    return house >= 0 && house < HA_HOUSES ? s_h[house].epoch : 0;
 }
 
 void ha_refresh(int house)

@@ -1,5 +1,6 @@
 /* Declarative app packages: storage, validation, GitHub sync (see apps.h). */
 #include "apps.h"
+#include "energy.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -349,7 +350,9 @@ esp_err_t apps_install(const char *json, size_t len, bool uploaded, char *err, s
     /* 2. stored on flash: only then does it replace the running version */
     char path[300];
     snprintf(path, sizeof(path), "%s/%s.json", uploaded ? DIR_UP : DIR_GH, id);
+    energy_hold(ENERGY_HOLD_APPS, true);
     esp_err_t w = write_file(path, json, len);
+    if (!s_syncing) energy_hold(ENERGY_HOLD_APPS, false);
     if (w != ESP_OK) {
         snprintf(err, el, w == ESP_ERR_INVALID_STATE ? "armazenamento indisponível: não instalado"
                                                      : "não foi gravado na flash: não instalado");
@@ -446,6 +449,7 @@ static void hex(const uint8_t *d, size_t n, char *out)
 
 static void sync_task(void *arg)
 {
+    energy_hold(ENERGY_HOLD_APPS, true); /* no hibernation in the middle of a sync */
     /* Base URL of the release assets, from the firmware OTA URL. */
     char base[160];
     snprintf(base, sizeof(base), "%s", CONFIG_DIALOS_OTA_DEFAULT_URL);
@@ -534,6 +538,7 @@ out:
     cJSON_Delete(r);
     ESP_LOGI(TAG, "sync: %s", s_sync_msg);
     s_syncing = false;
+    energy_hold(ENERGY_HOLD_APPS, false);
     vTaskDelete(NULL);
 }
 

@@ -22,6 +22,10 @@
 #include <stdbool.h>
 
 void energy_start(void);       /* after power_start */
+/* Work that must not be cut by a hibernation, held while it runs (any task).
+ * The rest (OTA, ZProbe, Wi-Fi setup, Timer) is asked by energy.c itself. */
+enum { ENERGY_HOLD_APPS = 1 << 0 };
+void energy_hold(unsigned what, bool on);
 bool energy_allowed(void);     /* the setting allows saving right now (battery/USB) */
 bool energy_saving(void);      /* saving now (screen dark) */
 bool energy_sleeping(void);    /* light sleep allowed now (screen off) */

@@ -921,6 +921,28 @@ static esp_err_t h_power(httpd_req_t *req)
     return send_json(req, o);
 }
 
+/* Every POST: only from this page. A page on another site can make the
+ * browser POST here, but it cannot add a custom header without a CORS
+ * preflight, which this server never answers; and its Origin is not ours. */
+static esp_err_t h_guard(httpd_req_t *req)
+{
+    char v[96];
+    bool ok = httpd_req_get_hdr_value_str(req, "X-Dial", v, sizeof(v)) == ESP_OK && !strcmp(v, "1");
+    if (ok && httpd_req_get_hdr_value_str(req, "Origin", v, sizeof(v)) == ESP_OK) {
+        char host[64] = "";
+        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
+        const char *o = strstr(v, "://");
+        ok = o && host[0] && !strcmp(o + 3, host);
+    }
+    if (!ok) {
+        ESP_LOGW(TAG, "refused a POST to %s from another site", req->uri);
+        httpd_resp_set_status(req, "403 Forbidden");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"só pela página do Dial\"}");
+    }
+    esp_err_t (*h)(httpd_req_t *) = (esp_err_t (*)(httpd_req_t *))req->user_ctx;
+    return h(req);
+}
+
 static esp_err_t h_apps_get(httpd_req_t *req)
 {
     cJSON *o = cJSON_CreateObject();
@@ -1028,7 +1050,12 @@ static void http_start(void)
         {.uri = "/api/apps/sync", .method = HTTP_POST, .handler = h_apps_sync},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
-        httpd_register_uri_handler(s_http, &uris[i]);
+        httpd_uri_t u = uris[i];
+        if (u.method == HTTP_POST) { /* every change goes through the same-site check */
+            u.user_ctx = (void *)u.handler;
+            u.handler = h_guard;
+        }
+        httpd_register_uri_handler(s_http, &u);
     }
     httpd_register_err_handler(s_http, HTTPD_404_NOT_FOUND, h_404);
     s_state.http_up = true;
