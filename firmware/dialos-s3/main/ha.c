@@ -1057,7 +1057,12 @@ static void add_stat(house_t *h, const cJSON *v, int kind)
 
 static void on_energy_prefs(house_t *h, const cJSON *r)
 {
+    /* HA sends {"energy_sources": [{"type": "solar" | "grid" | "battery", ...}]};
+       the per-kind lists ("solar_sources", ...) are read too, in case */
     static const char *const keys[EN_KINDS] = {"solar_sources", "grid_sources", "battery_sources"};
+    static const char *const types[EN_KINDS] = {"solar", "grid", "battery"};
+    const cJSON *all = cJSON_GetObjectItem(r, "energy_sources");
+    if (!cJSON_IsArray(all)) all = NULL;
     h->en_prefs_id = 0;
     h->n_en_stat = 0;
     h->n_en_loads = 0;
@@ -1065,8 +1070,11 @@ static void on_energy_prefs(house_t *h, const cJSON *r)
     for (int k = 0; k < EN_KINDS; k++) {
         h->n_en_src[k] = 0;
         const cJSON *src;
-        cJSON_ArrayForEach(src, cJSON_GetObjectItem(r, keys[k]))
+        const cJSON *list = all ? all : cJSON_GetObjectItem(r, keys[k]);
+        cJSON_ArrayForEach(src, list)
         {
+            const cJSON *ty = cJSON_GetObjectItem(src, "type");
+            if (all && (!cJSON_IsString(ty) || strcmp(ty->valuestring, types[k]))) continue;
             if (h->n_en_src[k] < EN_SRC && rate_of(src, &h->en_src[k][h->n_en_src[k]])) h->n_en_src[k]++;
             any = true; /* configured, even without a power sensor: its total still counts */
             if (k == EN_PV) {
@@ -2037,10 +2045,9 @@ static esp_err_t cam_get(const char *url, const char *auth, uint8_t **jpeg, size
         free(buf);
         return ESP_FAIL;
     }
-    /* a JPEG: starts with SOI and ends with EOI (a cut image would decode as garbage) */
-    bool eoi = false;
-    for (size_t i = got > 32 ? got - 32 : 0; i + 1 < got; i++) eoi |= buf[i] == 0xFF && buf[i + 1] == 0xD9;
-    if (got < 4 || buf[0] != 0xFF || buf[1] != 0xD8 || !eoi) {
+    /* a JPEG starts with SOI (a cut image is caught by the length checks above;
+       some cameras pad after EOI, so the end is not checked) */
+    if (got < 4 || buf[0] != 0xFF || buf[1] != 0xD8) {
         free(buf);
         return ESP_ERR_INVALID_SIZE;
     }
@@ -2055,7 +2062,7 @@ esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, s
     *len = 0;
     if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx || !safe_id(id)) return ESP_ERR_INVALID_ARG;
     house_t *h = &s_h[house];
-    if (h->conn != HA_ONLINE) return ESP_ERR_INVALID_STATE;
+    if (h->conn != HA_ONLINE) return ESP_ERR_NOT_FINISHED; /* (re)connecting: try again soon */
     /* http(s)://host[:port] from the configured address (ws:// works too) */
     const char *rest = h->url, *scheme = "http://";
     if (!strncmp(rest, "https://", 8)) scheme = "https://", rest += 8;

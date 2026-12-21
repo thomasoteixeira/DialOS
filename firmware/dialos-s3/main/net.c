@@ -918,6 +918,14 @@ static esp_err_t h_metrics(httpd_req_t *req)
         cJSON_AddNumberToObject(x, "reply_ms_avg", st.reply_ms_avg);
         cJSON_AddNumberToObject(x, "reply_ms_max", st.reply_ms_max);
         cJSON_AddNumberToObject(x, "stack_free", st.stack_free);
+        ha_energy_t en;
+        bool en_ok = ha_energy(i, &en);
+        cJSON *ex = cJSON_AddObjectToObject(x, "energy");
+        cJSON_AddBoolToObject(ex, "ok", en_ok);
+        cJSON_AddNumberToObject(ex, "pv", en.n_src[0]);
+        cJSON_AddNumberToObject(ex, "grid", en.n_src[1]);
+        cJSON_AddNumberToObject(ex, "bat", en.n_src[2]);
+        cJSON_AddNumberToObject(ex, "age_s", en.at_us ? (double)((esp_timer_get_time() - en.at_us) / 1000000) : -1);
         cJSON_AddItemToArray(hs, x);
     }
     cam_stats_t cs;

@@ -13,6 +13,8 @@
 #include "settings.h"
 #include "ui.h"
 
+_Static_assert(PALM_RAW == DIAL_TOUCH_RAW, "palm samples are the BSP touch samples");
+
 static const char *TAG = "palm";
 
 static palm_sig_t s_sig;

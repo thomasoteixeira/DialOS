@@ -9,6 +9,7 @@
  * last edge" filter that chatter was counted as a second step.
  */
 #include "dial_bsp.h"
+#include <stdlib.h>
 #include "driver/gpio.h"
 #include "hal/gpio_ll.h"
 #include "esp_log.h"
@@ -171,6 +172,27 @@ static bool palm_match(const dial_palm_sig_t *g, const uint8_t *d)
     }
 }
 
+/* the derived bytes (dial_bsp.h): movement and distance from the centre */
+static void derive(uint8_t *d, bool down)
+{
+    static int px = -1, py = -1;
+    int x = ((d[3] & 0x0F) << 8) | d[4], y = ((d[5] & 0x0F) << 8) | d[6];
+    d[16] = d[17] = 0;
+    if (!down) {
+        px = py = -1;
+        return;
+    }
+    if (px >= 0) {
+        int m = abs(x - px) + abs(y - py);
+        d[16] = m > 255 ? 255 : (uint8_t)m;
+    }
+    px = x;
+    py = y;
+    int dx = abs(x - DIAL_LCD_W / 2), dy = abs(y - DIAL_LCD_H / 2);
+    int r = dx > dy ? dx + dy / 2 : dy + dx / 2; /* about the distance */
+    d[17] = r > 255 ? 255 : (uint8_t)r;
+}
+
 /* one sample: is a palm on? (touch task) */
 static bool palm_step(const uint8_t *d, bool down, int64_t now)
 {
@@ -305,8 +327,9 @@ static void touch_task(void *arg)
         }
         vTaskDelay(pdMS_TO_TICKS(s_touch_period_ms));
         uint8_t reg = 0x00, d[DIAL_TOUCH_RAW];
-        if (i2c_master_transmit_receive(s_tp, &reg, 1, d, sizeof(d), 20) != ESP_OK) continue;
+        if (i2c_master_transmit_receive(s_tp, &reg, 1, d, DIAL_TOUCH_REGS, 20) != ESP_OK) continue;
         bool down = d[2] != 0;
+        derive(d, down);
         int64_t t = esp_timer_get_time();
         if (down) s_touch_last = t;
         if (palm_step(d, down, t)) down = false; /* a palm is no touch */

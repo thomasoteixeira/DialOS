@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PALM_RAW 16
+#define PALM_RAW 18 /* = DIAL_TOUCH_RAW: 16 registers + movement + distance */
 #define PALM_MIN_SAMPLES 20
 #define PALM_MIN_HIT 60 /* % of the palm samples the signature must catch */
 enum { PALM_OFF, PALM_GE, PALM_LE, PALM_EQ }; /* same values as DIAL_PALM_* */

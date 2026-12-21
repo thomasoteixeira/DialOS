@@ -126,11 +126,16 @@ static void cam_task(void *arg)
         size_t len;
         esp_err_t r = ha_camera_jpeg(house, id, w, &jpg, &len);
         uint32_t fms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+        if (r == ESP_ERR_NOT_FINISHED) { /* the HA link is coming up (screen just woke) */
+            set_err(gen, "conectando ao HA…");
+            vTaskDelay(pdMS_TO_TICKS(300));
+            continue;
+        }
         if (r != ESP_OK) {
             s_st.fetch_err++;
-            set_err(gen, r == ESP_ERR_INVALID_STATE ? "sem acesso à câmera"
+            set_err(gen, r == ESP_ERR_INVALID_STATE ? "HA recusou o acesso à câmera"
                          : r == ESP_ERR_INVALID_SIZE ? "imagem cortada ou grande demais" : "câmera não respondeu");
-            vTaskDelay(pdMS_TO_TICKS(2000));
+            vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
         cam_frame_t f = {0};
@@ -160,12 +165,10 @@ static void cam_task(void *arg)
         }
         unlock();
         ESP_LOGD(TAG, "%s %dx%d in %d ms", id, f.w, f.h, (int)((esp_timer_get_time() - t0) / 1000));
-        /* live, adaptive: the next frame after as long again as this one took
-         * (a slow camera or HA is not hammered), between ~8 and 1 per second;
-         * 1 per second when PSRAM runs short */
+        /* live: up to ~8 frames per second (a fetch slower than that is the
+         * pace by itself); 1 per second when PSRAM runs short */
         int64_t dt = esp_timer_get_time() - t0;
-        int64_t gap = dt < 125000 ? 125000 - dt : dt;
-        if (gap > 1000000) gap = 1000000;
+        int64_t gap = dt < 125000 ? 125000 - dt : 0;
         if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 2 * PSRAM_SPARE) gap = 1000000;
         vTaskDelay(gap >= 1000 ? pdMS_TO_TICKS(gap / 1000) : 1); /* and the UI task draws */
     }

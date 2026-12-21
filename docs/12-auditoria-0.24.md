@@ -178,3 +178,17 @@ bate com o HA; desligar um sensor (ou esperar ficar indisponível) mostra "—",
 **Teste físico (checklist):** ZProbe → Link com o C6 no canal certo ("pronto") e trocando o canal no C6
 ("C6 em outro canal"); câmera ao vivo por 10 min (sem travar, sem "pouca memória"); abrir `/api/metrics` e
 me mandar o JSON depois de um dia de uso.
+
+## 0.31.0: correções do teste de campo
+
+- **Energia não aparecia:** o HA responde `energy/get_prefs` com `energy_sources` (lista com `type`), e o Dial procurava `solar_sources`/`grid_sources`. Agora lê os dois formatos. `/api/metrics` mostra `houses[].energy` (ok, fontes, idade).
+- **Bluetooth caía:** na bateria, o S3 desligava o Bluetooth 10 min após o último uso da Mesa, mesmo com o celular conectado. Agora um celular conectado mantém o Bluetooth ligado; o desligamento só vale sem conexão. No DialCore, o timeout do ANCS deixou de ser um callout do NimBLE: é um esp_timer que posta um evento na fila do host.
+- **Textos:** "iPad" virou "celular".
+- **Câmeras:** com o HA ainda reconectando, a tela mostra "conectando ao HA…" e tenta de novo em 300 ms, em vez de "sem acesso" e 2 s de espera. O ritmo voltou a ser de até ~8 quadros/s (1/s só com PSRAM curta). Deixou de exigir o EOI no fim do JPEG (há câmeras que completam o arquivo depois do EOI).
+- **Cobrir com a mão:** o aprendizado ganhou dois sinais: o movimento entre amostras (a palma treme) e a distância do centro. É preciso refazer "Aprender mão".
+
+Checklist:
+1. Abrir Casa em Araruama: aparece Energia.
+2. Mesa com o celular conectado: deixar a Mesa fechada por mais de 15 min na bateria; um aviso do iPhone ainda chega.
+3. Câmera logo após acordar a tela: "conectando ao HA…" e depois a imagem.
+4. Ajustes > Tela > Aprender mão, depois cobrir a tela.

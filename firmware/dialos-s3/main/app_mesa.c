@@ -97,8 +97,8 @@ static const char *state_text(lv_color_t *c)
     if (!comp_enabled()) return *c = DIAL_COLOR_MUTED, "Bluetooth desligado";
     if (st.state == DL_HID_READY) return *c = DIAL_COLOR_OK, "conectado";
     if (st.state == DL_HID_CONNECTED) return *c = DIAL_COLOR_WARN, "pareando...";
-    if (st.bonds) return *c = DIAL_COLOR_WARN, "aguardando o iPad";
-    return *c = DIAL_COLOR_WARN, "no iPad: Bluetooth > Dial";
+    if (st.bonds) return *c = DIAL_COLOR_WARN, "aguardando o celular";
+    return *c = DIAL_COLOR_WARN, "no celular: Bluetooth > Dial";
 }
 
 static void media_draw(void);
@@ -148,7 +148,7 @@ static bool need_ready(void)
 {
     comp_touch(); /* every tap and turn counts as use: Bluetooth stays on */
     if (ready()) return true;
-    ui_toast(!comp_enabled() ? "Bluetooth desligado" : !comp_active() ? "Ligando o Bluetooth…" : "iPad/iPhone não conectado");
+    ui_toast(!comp_enabled() ? "Bluetooth desligado" : !comp_active() ? "Ligando o Bluetooth…" : "celular não conectado");
     return false;
 }
 
@@ -271,7 +271,7 @@ static void opts_open(int i)
         if (s_forget_t && esp_timer_get_time() - s_forget_t < 3000000) {
             s_forget_t = 0;
             comp_forget();
-            ui_toast("Pareamentos apagados. No iPad: Esquecer \"Dial\"");
+            ui_toast("Pareamentos apagados. No celular: Esquecer \"Dial\"");
         } else {
             s_forget_t = esp_timer_get_time();
         }
@@ -530,7 +530,7 @@ static void mesa_close(void)
 }
 
 const dial_app_t app_mesa = {.name = "Mesa",
-                             .subtitle = "iPad pelo Bluetooth",
+                             .subtitle = "celular pelo Bluetooth",
                              .icon = DIAL_ICON_KEYBOARD,
                              .color = C_MESA,
                              .open = mesa_open,

@@ -229,7 +229,7 @@ $('#scan').onclick=async()=>{$('#scan').disabled=true;$('#nets').innerHTML='<div
    document.querySelectorAll('.net').forEach(el=>el.onclick=()=>{document.querySelectorAll('.net').forEach(e=>e.classList.remove('sel'));el.classList.add('sel');selSsid=el.dataset.s;$('#join').disabled=false;$('#pass').focus()})}
   catch(e){toast(esc(e.message))}$('#scan').disabled=false};
 $('#join').onclick=async()=>{try{await j('/api/wifi',{method:'POST',body:JSON.stringify({ssid:selSsid,pass:$('#pass').value})});
-  toast(info&&info.ap_mode?`Conectando a <b>${esc(selSsid)}</b> (fica salva se conectar). Volte o iPad para essa rede e abra <b>dialos.local</b>.`:'Conectando… fica salva se conectar.',9000)}catch(e){toast(esc(e.message))}};
+  toast(info&&info.ap_mode?`Conectando a <b>${esc(selSsid)}</b> (fica salva se conectar). Volte o celular para essa rede e abra <b>dialos.local</b>.`:'Conectando… fica salva se conectar.',9000)}catch(e){toast(esc(e.message))}};
 let dcBusy=false;
 async function dcRefresh(){try{const d=await j('/api/dialcore');
   $('#dc').innerHTML=`<span>Estado</span><span>${d.alive?'<span class="okc">conectado</span>':'<span class="badc">sem resposta</span>'}</span><span>Firmware</span><span>${esc(d.peer||'—')}</span><span>Ida e volta</span><span>${d.rtt_us?(d.rtt_us/1000).toFixed(1)+' ms':'—'}</span>`;

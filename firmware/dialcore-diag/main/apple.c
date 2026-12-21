@@ -20,6 +20,7 @@
 
 #include "dialink_msgs.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "host/ble_hs.h"
@@ -84,8 +85,10 @@ static bool s_asking, s_gone; /* s_gone: removed while we asked: drop the answer
 static uint32_t s_ask_uid, s_gen;
 static uint8_t s_ds[640]; /* Data Source answer, it may come in pieces */
 static size_t s_dsn;
-static struct ble_npl_callout s_co;
-static bool s_co_ok;
+/* the timeout runs in the host task: an esp_timer posts a static event to its queue
+ * (a NimBLE callout would take a slot from the stack's fixed pool) */
+static struct ble_npl_event s_tev;
+static esp_timer_handle_t s_tmr;
 
 static void run(void);
 
@@ -236,20 +239,26 @@ static void run(void)
 
 static void on_timeout(struct ble_npl_event *ev);
 
+static void tmr_cb(void *arg)
+{
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_tev);
+}
+
 static void ask_reset(void)
 {
     s_qn = 0;
     s_asking = s_gone = false;
     s_dsn = 0;
     s_gen++;
-    if (s_co_ok) ble_npl_callout_stop(&s_co);
+    if (s_tmr) esp_timer_stop(s_tmr);
 }
 
 void apple_start(uint16_t conn)
 {
-    if (!s_co_ok) {
-        ble_npl_callout_init(&s_co, nimble_port_get_dflt_eventq(), on_timeout, NULL);
-        s_co_ok = true;
+    if (!s_tmr) {
+        ble_npl_event_init(&s_tev, on_timeout, NULL);
+        const esp_timer_create_args_t a = {.callback = tmr_cb, .name = "ancs"};
+        if (esp_timer_create(&a, &s_tmr) != ESP_OK) s_tmr = NULL;
     }
     s_conn = conn;
     h_eu = h_ns = h_cp = h_ds = 0;
@@ -362,7 +371,9 @@ static void q_pop(void)
 
 static void arm(uint32_t ms)
 {
-    ble_npl_callout_reset(&s_co, ble_npl_time_ms_to_ticks32(ms));
+    if (!s_tmr) return;
+    esp_timer_stop(s_tmr);
+    esp_timer_start_once(s_tmr, (uint64_t)ms * 1000);
 }
 
 static void ask_next(void);
@@ -373,7 +384,7 @@ static void ask_finish(void)
     if (s_qn && s_q[0].uid == s_ask_uid) q_pop();
     s_asking = s_gone = false;
     s_dsn = 0;
-    ble_npl_callout_stop(&s_co);
+    if (s_tmr) esp_timer_stop(s_tmr);
     ask_next();
 }
 

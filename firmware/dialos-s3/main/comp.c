@@ -15,7 +15,8 @@ static TaskHandle_t s_task;
 static volatile bool s_on, s_forget, s_active;
 static volatile int64_t s_used_us;
 /* On battery the Bluetooth goes off 10 min after the Mesa app was last used
- * (the setting stays on); opening Mesa turns it back on. */
+ * and no phone is connected (the setting stays on); opening Mesa turns it
+ * back on. A connected phone keeps it on: notifications and media need it. */
 #define IDLE_OFF_US (10LL * 60 * 1000000)
 
 bool comp_enabled(void)
@@ -73,6 +74,7 @@ static void task(void *arg)
             ESP_LOGI(TAG, "forget: %d", r);
         }
         dl_hid_state_t st = link_hid_state();
+        if (st.state == DL_HID_CONNECTED || st.state == DL_HID_READY) s_used_us = esp_timer_get_time();
         bool on_core = st.state != DL_HID_OFF;
         bool want = want_active();
         if (on_core != want || want) { /* also refresh the state when on */

@@ -77,7 +77,10 @@ bool dial_touch_read(uint16_t *x, uint16_t *y);
  * signature of its raw registers (0x00..0x0F), learnt on the Dial (Ajustes).
  * A sample matching it hides the touch at once (dial_touch_read says up) until
  * the hand is gone; held DIAL_PALM_HOLD_MS, the callback runs (touch task). */
-#define DIAL_TOUCH_RAW 16
+/* 16 chip registers, then two derived bytes: [16] movement since the last
+ * sample (|dx|+|dy|, a palm wobbles), [17] distance from the centre; 0 when up */
+#define DIAL_TOUCH_RAW 18
+#define DIAL_TOUCH_REGS 16
 #define DIAL_PALM_HOLD_MS 500
 enum { DIAL_PALM_OFF, DIAL_PALM_GE, DIAL_PALM_LE, DIAL_PALM_EQ };
 typedef struct {
