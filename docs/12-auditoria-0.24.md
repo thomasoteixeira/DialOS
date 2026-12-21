@@ -91,3 +91,18 @@ estado pelo HA (as opções fecham); tela apagada com a Casa aberta por 2 min e 
 
 **Teste físico (checklist):** abrir Ajustes e percorrer os 5 grupos; mudar brilho e "Apagar"; Diagnóstico e
 voltar; no WebUI salvar algo (o Dial pergunta; ✓; salva) e um OTA logo depois (não pergunta de novo).
+
+## v0.26.0: contrato de energia S3 ↔ DialCore (D20)
+
+- **D20** corrigido: o DialCore responde ao `DL_SYS_POWER` com o que aplicou (`"pw2 L<0|1> S<0|1>"`) e o S3
+  guarda só esse estado. Ocupado (rádio, HID, OTA): recusa o modo econômico **sem efeitos colaterais** (fica
+  normal, batimento conforme o S3); o S3 tenta de novo em 30 s, não mais em 10 min.
+- Sem resposta ou DialCore perdido: o S3 assume o pior (manda os pulsos de despertar, inofensivos) até o DialCore
+  confirmar o estado de novo.
+- `wr()` segura o bloqueio de sono **antes** dos pulsos: o S3 não dorme entre o pulso e o quadro.
+- Capacidade explícita: a resposta `pw2` (e o cap `DL_SVC_SYS` v2) vale mais que comparar a versão.
+- DialCore novo com DialOS antigo (< 0.24, pedido de 1 byte): o DialCore mantém o batimento rápido.
+
+**Teste físico (checklist):** atualizar DialOS e DialCore; tela apagada 2 min e acordar pelo knob e pelo toque;
+com o Mesa (HID) ligado, apagar a tela (o DialCore fica normal, sem erro) e desligar o Mesa (em até 30 s volta
+ao econômico, ver Diagnóstico/log); tocar um timer com a tela apagada (som sai).

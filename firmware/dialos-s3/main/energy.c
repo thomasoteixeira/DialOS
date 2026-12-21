@@ -150,7 +150,7 @@ static bool set_sleeping(bool on, bool core_low)
 static void task(void *arg)
 {
     int core_fail = 0;
-    int64_t core_retry = 0, off_since = 0;
+    int64_t core_retry = 0, core_wait = 0, off_since = 0;
     bool radio_off = false;
     for (;;) {
         int64_t now = esp_timer_get_time();
@@ -180,12 +180,14 @@ static void task(void *arg)
         bool want_sleep = want_saving && off && link_sleep_ok();
         if (want_sleep != s_sleeping) {
             set_sleeping(want_sleep, core_low);
-        } else if (link_alive() && core_low != link_low_power() &&
-                   (!core_fail || now - core_retry > 600000000LL || !core_low)) {
+        } else if (link_alive() && (core_low != link_low_power() || !link_power_known()) &&
+                   (!core_fail || now - core_retry > core_wait || !core_low)) {
             int r = link_set_power(core_low, s_sleeping);
             if (r && core_low) {
                 core_fail++;
                 core_retry = now;
+                /* busy (radio, HID) or no answer: soon; refused by an old DialCore: rarely */
+                core_wait = r == -16 || r == -110 ? 30000000LL : 600000000LL;
                 ESP_LOGW(TAG, "DialCore low power refused (%d)", r);
             } else if (!r) {
                 core_fail = 0;

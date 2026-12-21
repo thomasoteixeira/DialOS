@@ -43,7 +43,8 @@ int link_ble_scan(uint16_t ms);
    heartbeats. Returns 0 ok, <0 error (an old DialCore answers -38). */
 int link_set_low_power(bool low);
 /* DialCore low power and "the S3 sleeps" (light sleep: DialCore wakes it
- * with bursts, both beat every 5 s). -16: DialCore busy, only the S3 part taken. */
+ * with bursts, both beat every 5 s). -16: DialCore busy, it stays normal (only
+ * the S3 part taken); ask again later. Only the state DialCore confirms is kept. */
 int link_set_power(bool core_low, bool s3_sleeps);
 bool link_s3_sleeps(void);
 /* DialCore is up and new enough for the S3 to light-sleep. */
@@ -60,4 +61,7 @@ void link_hid_key(uint8_t mods, uint8_t key, bool hold_mods);
 void link_hid_consumer(uint16_t usage);
 void link_notif_act(uint32_t uid, bool positive); /* ANCS action on the iPad/iPhone */
 bool link_low_power(void);
+/* DialCore confirmed its power state (false after a timeout or losing it:
+   wake bursts go out meanwhile, and energy asks again). */
+bool link_power_known(void);
 uint32_t link_peer_gen(void); /* bumped on every DialCore HELLO (it rebooted: radio state lost) */

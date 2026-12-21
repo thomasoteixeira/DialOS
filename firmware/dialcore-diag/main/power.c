@@ -9,6 +9,7 @@
 #include "esp_pm.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
+#include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -26,6 +27,7 @@ static dl_node_t *s_node;
 /* What DialOS asked (DL_SYS_POWER {low, s3_sleeps}): low stays wanted while
  * a radio or a tone wakes this chip for a moment; it goes back down by itself. */
 static volatile bool s_want_low, s_peer_sleeps;
+static volatile bool s_v2; /* the S3 sent {low, s3_sleeps}: it beats slowly too */
 static volatile int64_t s_busy_us; /* last radio / audio / OTA frame */
 
 #define HB_SLOW_MS 5000 /* both ends beat this slowly in low power */
@@ -34,7 +36,9 @@ static volatile int64_t s_busy_us; /* last radio / audio / OTA frame */
 
 static void beat(void)
 {
-    if (s_node) dl_node_set_heartbeat(s_node, s_want_low || s_peer_sleeps ? HB_SLOW_MS : HB_MS);
+    /* an S3 older than 0.24 (1-byte request) keeps beating fast: so do we */
+    bool slow = s_peer_sleeps || (s_want_low && s_v2);
+    if (s_node) dl_node_set_heartbeat(s_node, slow ? HB_SLOW_MS : HB_MS);
 }
 
 void power_set_node(dl_node_t *node)
@@ -106,6 +110,7 @@ void power_peer_rebooted(void)
     /* a fresh DialOS starts from "normal" and asks again */
     s_want_low = false;
     s_peer_sleeps = false;
+    s_v2 = false;
     beat();
     if (s_low) set_low(false);
 }
@@ -126,16 +131,19 @@ bool power_on_frame(dl_node_t *node, const dl_frame_t *f)
     }
     if (f->hdr.type != DL_SYS_POWER) return false;
     bool low = f->len && f->payload[0] == 1;
-    /* second byte (DialOS 0.24+): the S3 itself sleeps, so frames to it start
-       with wake bursts and both ends beat slowly */
-    s_peer_sleeps = f->len >= 2 && f->payload[1] == 1;
-    s_want_low = low;
+    /* Contract (DialOS 0.26+): the reply says what was applied, "pw2 L<0|1>
+       S<0|1>". The S3 part (it sleeps: wake bursts towards it, slow beats) is
+       always taken; low power is refused while busy, without side effects:
+       we stay normal and DialOS asks again later. */
+    s_v2 = f->len >= 2;
+    s_peer_sleeps = s_v2 && f->payload[1] == 1;
+    bool refused = low && busy();
+    s_want_low = low && !refused;
     beat();
-    if (low && busy()) {
-        dl_node_result(node, f, -16, "busy");
-        return true;
-    }
-    dl_node_result(node, f, 0, NULL);
+    char m[16];
+    snprintf(m, sizeof(m), "pw2 L%d S%d", s_want_low ? 1 : 0, s_peer_sleeps ? 1 : 0);
+    dl_node_result(node, f, refused ? -16 : 0, m);
+    if (refused) return true;
     if (low) xQueueOverwrite(s_q, &low);
     else set_low(false);
     return true;

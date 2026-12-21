@@ -315,6 +315,7 @@ void app_main(void)
     s_tone_q = xQueueCreate(4, sizeof(dl_tone_t));
 
     static const dl_cap_t caps[] = {
+        {.service = DL_SVC_SYS, .version = 2, .state = 1, .flags = 0x01 /* power contract: DL_SYS_POWER replies "pw2 L S" */},
         {.service = DL_SVC_INPUT, .version = 1, .state = 1},
         {.service = DL_SVC_AUDIO, .version = 1, .state = 1, .flags = 0x01 /* tone only */},
         {.service = DL_SVC_OTA, .version = 1, .state = 1},

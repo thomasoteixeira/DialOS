@@ -69,12 +69,16 @@ static int rd(uint8_t *buf, size_t cap, uint32_t timeout_ms, void *ctx)
 static volatile bool s_core_low = true; /* bursts until told otherwise: DialCore may be asleep from before a reboot */
 static volatile bool s_s3_sleeps;
 static volatile bool s_power_known;
+static volatile bool s_pw2; /* DialCore answers DL_SYS_POWER with what it applied */
 static SemaphoreHandle_t s_wr_mx;
 
 static bool wr(const uint8_t *d, size_t n, void *ctx)
 {
     static const uint8_t wake[8] = {0};
     if (s_wr_mx) xSemaphoreTake(s_wr_mx, portMAX_DELAY);
+    /* no light sleep from the first burst until the bytes are out of the FIFO:
+       sleeping between the bursts and the frame would let DialCore doze off again */
+    if (s_rx_lock) esp_pm_lock_acquire(s_rx_lock);
     if (s_core_low) {
         uart_write_bytes(LINK_UART, wake, sizeof(wake));
         uart_wait_tx_done(LINK_UART, pdMS_TO_TICKS(5));
@@ -83,8 +87,6 @@ static bool wr(const uint8_t *d, size_t n, void *ctx)
         uart_wait_tx_done(LINK_UART, pdMS_TO_TICKS(5));
         esp_rom_delay_us(500);
     }
-    /* no light sleep until the bytes are out of the FIFO */
-    if (s_rx_lock) esp_pm_lock_acquire(s_rx_lock);
     bool ok = uart_write_bytes(LINK_UART, d, n) == (int)n;
     if (s_rx_lock) {
         uart_wait_tx_done(LINK_UART, pdMS_TO_TICKS(20));
@@ -103,6 +105,7 @@ static void on_peer(dl_node_t *n, const dl_hello_t *p, bool rebooted, void *ctx)
         s_core_low = false;
         s_s3_sleeps = false;
         s_power_known = false;
+        s_pw2 = false;
         dl_node_set_heartbeat(n, 1000);
     }
     ESP_LOGI(TAG, "DialCore HELLO: %s%s", s_peer, rebooted ? " (rebooted)" : "");
@@ -163,6 +166,9 @@ static void on_frame(dl_node_t *n, const dl_frame_t *f, void *ctx)
 static void on_lost(dl_node_t *n, void *ctx)
 {
     ESP_LOGW(TAG, "DialCore lost");
+    /* its power state is unknown now: wake bursts (harmless) until it answers again */
+    s_core_low = true;
+    s_power_known = false;
     notif_clear_all();
     bus_post(BUS_LINK, BUS_LINK_DOWN, NULL, 0);
 }
@@ -283,6 +289,7 @@ static bool peer_sleep_ok(void)
 {
     int a = 0, b = 0;
     const char *v = s_peer_ver[0] == 'v' ? s_peer_ver + 1 : s_peer_ver;
+    if (s_pw2) return true;
     if (sscanf(v, "%d.%d", &a, &b) != 2) return false;
     return a > 0 || b >= 24;
 }
@@ -297,18 +304,32 @@ int link_set_power(bool core_low, bool s3_sleeps)
     if (s_power_known && core_low == s_core_low && s3_sleeps == s_s3_sleeps) return 0;
     if (s3_sleeps && !peer_sleep_ok()) return -95; /* an old DialCore would not wake us */
     uint8_t m[2] = {core_low ? 1 : 0, s3_sleeps ? 1 : 0};
-    int r = link_request(DL_SYS_POWER, m, 2, 3000, NULL, 0);
-    if (r == 0) s_core_low = core_low; /* waking failed: keep the bursts, the next try needs them */
-    if (r == 0 || r == -16) { /* -16: DialCore busy (radio, HID), but it took the S3 part */
+    char msg[24] = "";
+    int r = link_request(DL_SYS_POWER, m, 2, 3000, msg, sizeof(msg));
+    int L = -1, S = -1;
+    bool v2 = sscanf(msg, "pw2 L%d S%d", &L, &S) == 2;
+    if (v2) s_pw2 = true;
+    if (r == 0 || r == -16) { /* -16: DialCore busy (radio, HID): it stays normal */
         s_power_known = true;
-        if (r == -16) s_core_low = false;
-        s_s3_sleeps = s3_sleeps;
+        /* only what DialCore says it applied (an older one: what it must have done) */
+        s_core_low = v2 ? L == 1 : r == 0 && core_low;
+        s_s3_sleeps = v2 ? S == 1 : s3_sleeps;
+        if (s_s3_sleeps != s3_sleeps) r = -5;
         bool slow = (s_core_low || s_s3_sleeps) && peer_sleep_ok();
         dl_node_set_heartbeat(s_node, slow ? 5000 : 1000);
         gpio_wakeup_enable(DIAL_PIN_LINK_RX, GPIO_INTR_LOW_LEVEL);
         if (!s_s3_sleeps) gpio_wakeup_disable(DIAL_PIN_LINK_RX);
+    } else {
+        /* no answer: it may have gone low anyway. Bursts until it confirms. */
+        s_power_known = false;
+        s_core_low = true;
     }
     return r;
+}
+
+bool link_power_known(void)
+{
+    return s_power_known;
 }
 
 int link_set_low_power(bool low)
