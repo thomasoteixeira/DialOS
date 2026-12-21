@@ -176,7 +176,9 @@ static void task(void *arg)
 
         /* DialCore: low power whenever its radio is not in use (the screen
          * may be on). An old DialCore refuses: retry only after a while. */
-        bool core_low = !comp_active() && !b;
+        /* DialCore 0.31.2+ keeps Bluetooth (the phone) while low; an older
+           one refuses with -16 while HID is on and stays normal */
+        bool core_low = !b;
         bool want_sleep = want_saving && off && link_sleep_ok();
         if (want_sleep != s_sleeping) {
             set_sleeping(want_sleep, core_low);

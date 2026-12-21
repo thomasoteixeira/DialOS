@@ -115,9 +115,12 @@ void power_peer_rebooted(void)
     if (s_low) set_low(false);
 }
 
+/* HID (a phone connected or waiting) does not keep the chip awake: light sleep
+   at 80 MHz keeps the BLE link (modem sleep, main XTAL as its clock), and a
+   key or tone from the S3 wakes it for 10 s. Only these need full speed: */
 static bool busy(void)
 {
-    return espnow_active() || ble_busy() || dc_ota_active() || hid_enabled();
+    return espnow_active() || ble_busy() || dc_ota_active();
 }
 
 bool power_on_frame(dl_node_t *node, const dl_frame_t *f)

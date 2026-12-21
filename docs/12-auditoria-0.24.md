@@ -202,3 +202,9 @@ Checklist:
 - A imagem da câmera vem por HTTP com o token. Ela deixou de esperar a sessão WebSocket do HA ficar "online" (logo após acordar, essa espera era a maior parte da demora). Só não busca sem Wi-Fi, com a casa fora de uso ou com o token recusado.
 - A lista de câmeras prefere o canal de baixa (ou média) resolução do UniFi Protect quando essa entidade está ativada no HA.
 - `/api/metrics` informa `version`.
+
+## 0.31.2: DialCore dorme com o Bluetooth ligado
+
+- O HID (celular conectado ou aguardando) deixou de manter o DialCore em 240 MHz sem dormir. Em baixo consumo ele fica em light sleep a 80 MHz e mantém o enlace BLE (modem sleep com o cristal principal como clock). Uma tecla ou um tom do S3 o acorda por 10 s.
+- O S3 pede baixo consumo sempre que nada usa o rádio do Core. Um DialCore antigo recusa com -16 e fica normal, como antes.
+- A verificar no aparelho: o iPhone continua conectado com a tela apagada e os avisos chegam.
