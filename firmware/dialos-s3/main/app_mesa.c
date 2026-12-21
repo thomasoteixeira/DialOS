@@ -309,7 +309,11 @@ static void notif_btn_cb(lv_event_t *e)
 {
     bool positive = (bool)(intptr_t)lv_event_get_user_data(e);
     if (s_nsel < 0 || s_nsel >= s_nn) return;
-    notif_act(s_nl[s_nsel].uid, positive);
+    if (!notif_act(s_nl[s_nsel].uid, positive)) {
+        ui_toast("Sem conexão com o iPhone");
+        dial_haptic_play(DIAL_HAPTIC_BUZZ);
+        return;
+    }
     dial_haptic_play(DIAL_HAPTIC_CLICK);
     notif_draw();
 }
@@ -317,6 +321,7 @@ static void notif_btn_cb(lv_event_t *e)
 static void notif_draw(void)
 {
     if (!s_n_app) return;
+    if (notif_take_failed()) ui_toast("O iPhone não confirmou: tente de novo");
     uint32_t sel_uid = s_nsel >= 0 && s_nsel < s_nn ? s_nl[s_nsel].uid : 0;
     s_nn = notif_list(s_nl, NOTIF_MAX);
     s_nsel = 0; /* keep the one in focus if it is still there */

@@ -13,6 +13,7 @@
  */
 #include "apple.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "host/ble_hs.h"
+#include "nimble/nimble_port.h"
 
 static const char *TAG = "apple";
 
@@ -64,18 +66,26 @@ static uint16_t e_eu, e_ns, e_ds;          /* last handle of each characteristic
 
 static dl_media_t s_media;
 
-/* ANCS: notifications whose attributes are still to fetch */
+static bool s_ams_err; /* a step of the AMS chain failed: no "ok" */
+
+/* ANCS: notifications whose attributes are still to fetch. One question at a
+   time (s_q[0]); the answer must carry its UID; a timer (NimBLE host task,
+   like everything here) gives up on lost answers and retries a few times. */
 #define QMAX 16
+#define ASK_MS 3000
+#define TRIES 2
 typedef struct {
     uint32_t uid;
-    uint8_t event, category, flags;
+    uint8_t event, category, flags, tries;
 } pend_t;
 static pend_t s_q[QMAX];
 static int s_qn;
-static bool s_asking;
-static TickType_t s_ask_t;
-static uint8_t s_ds[600]; /* Data Source answer, it may come in pieces */
+static bool s_asking, s_gone; /* s_gone: removed while we asked: drop the answer */
+static uint32_t s_ask_uid, s_gen;
+static uint8_t s_ds[640]; /* Data Source answer, it may come in pieces */
 static size_t s_dsn;
+static struct ble_npl_callout s_co;
+static bool s_co_ok;
 
 static void run(void);
 
@@ -139,10 +149,12 @@ static int write_cb(uint16_t conn, const struct ble_gatt_error *err, struct ble_
     if (conn != s_conn) return 0;
     if (err->status) ESP_LOGW(TAG, "step %d: write %d", s_step, err->status);
     switch (s_step) {
-    case S_AMS_SUB: s_step = S_AMS_REG_TRACK; break;
-    case S_AMS_REG_TRACK: s_step = S_AMS_REG_PLAYER; break;
+    case S_AMS_SUB: s_ams_err |= err->status != 0; s_step = S_AMS_REG_TRACK; break;
+    case S_AMS_REG_TRACK: s_ams_err |= err->status != 0; s_step = S_AMS_REG_PLAYER; break;
     case S_AMS_REG_PLAYER:
-        s_media.ok = err->status == 0;
+        s_ams_err |= err->status != 0;
+        s_media.ok = !s_ams_err; /* every step, not only the last one */
+        if (s_ams_err) ESP_LOGW(TAG, "AMS partial: media off");
         if (s_node) dl_node_send(s_node, DL_BLE_MEDIA, DL_F_EVENT, DL_PRIO_NORMAL, &s_media, sizeof(s_media), true, NULL);
         s_step = S_ANCS_SVC;
         break;
@@ -222,12 +234,27 @@ static void run(void)
     }
 }
 
+static void on_timeout(struct ble_npl_event *ev);
+
+static void ask_reset(void)
+{
+    s_qn = 0;
+    s_asking = s_gone = false;
+    s_dsn = 0;
+    s_gen++;
+    if (s_co_ok) ble_npl_callout_stop(&s_co);
+}
+
 void apple_start(uint16_t conn)
 {
+    if (!s_co_ok) {
+        ble_npl_callout_init(&s_co, nimble_port_get_dflt_eventq(), on_timeout, NULL);
+        s_co_ok = true;
+    }
     s_conn = conn;
     h_eu = h_ns = h_cp = h_ds = 0;
-    s_qn = 0;
-    s_asking = false;
+    ask_reset();
+    s_ams_err = false;
     memset(&s_media, 0, sizeof(s_media));
     s_step = S_AMS_SVC;
     run();
@@ -237,8 +264,7 @@ void apple_stop(void)
 {
     s_conn = BLE_HS_CONN_HANDLE_NONE;
     s_step = S_IDLE;
-    s_qn = 0;
-    s_asking = false;
+    ask_reset();
     if (s_media.ok) {
         memset(&s_media, 0, sizeof(s_media));
         if (s_node) dl_node_send(s_node, DL_BLE_MEDIA, DL_F_EVENT, DL_PRIO_NORMAL, &s_media, sizeof(s_media), true, NULL);
@@ -262,32 +288,61 @@ static void copy_str(char *dst, size_t n, const uint8_t *src, size_t len)
     }
 }
 
+/* the value was cut by iOS (AMS "truncated" flag): mark it */
+static void copy_val(char *dst, size_t n, const uint8_t *src, size_t len, bool cut)
+{
+    copy_str(dst, n, src, len);
+    size_t l = strlen(dst);
+    if (!cut) return;
+    if (l + 4 > n) { /* room for "…" (3 bytes) */
+        l = n - 4;
+        while (l > 0 && ((uint8_t)dst[l] & 0xC0) == 0x80) l--; /* not inside a character */
+    }
+    memcpy(dst + l, "\xE2\x80\xA6", 4);
+}
+
+/* a number from AMS text, NAN when it is not one */
+static float num(const char *t)
+{
+    char *e;
+    float v = strtof(t, &e);
+    return e == t || !isfinite(v) ? NAN : v;
+}
+
+static uint16_t secs(float v)
+{
+    return isnan(v) || v < 0 ? 0 : v > 65535 ? 65535 : (uint16_t)v;
+}
+
 static void on_ams(const uint8_t *d, size_t n)
 {
-    if (n < 3) return;
+    if (n < 3 || s_ams_err) return;
     uint8_t ent = d[0], attr = d[1];
+    bool cut = d[2] & 0x01;
     const uint8_t *v = d + 3;
     size_t vl = n - 3;
     char tmp[48];
     if (ent == 0) { /* player */
-        if (attr == 0) copy_str(s_media.player, sizeof(s_media.player), v, vl);
+        if (attr == 0) copy_val(s_media.player, sizeof(s_media.player), v, vl, cut);
         if (attr == 1) { /* "state,rate,elapsed" */
             copy_str(tmp, sizeof(tmp), v, vl);
-            s_media.state = (uint8_t)atoi(tmp);
+            float st = num(tmp);
+            s_media.state = isnan(st) || st < 0 || st > DL_MEDIA_FORWARDING ? DL_MEDIA_PAUSED : (uint8_t)st;
             char *c = strchr(tmp, ',');
             c = c ? strchr(c + 1, ',') : NULL;
-            s_media.elapsed = c ? (uint16_t)atof(c + 1) : 0;
+            s_media.elapsed = c ? secs(num(c + 1)) : 0;
         }
         if (attr == 2) {
             copy_str(tmp, sizeof(tmp), v, vl);
-            s_media.volume = (uint8_t)(atof(tmp) * 100.0 + 0.5);
+            float vol = num(tmp);
+            s_media.volume = isnan(vol) || vol < 0 ? 0 : vol > 1 ? 100 : (uint8_t)(vol * 100.0f + 0.5f);
         }
     } else if (ent == 2) { /* track */
-        if (attr == 0) copy_str(s_media.artist, sizeof(s_media.artist), v, vl);
-        if (attr == 2) copy_str(s_media.title, sizeof(s_media.title), v, vl);
+        if (attr == 0) copy_val(s_media.artist, sizeof(s_media.artist), v, vl, cut);
+        if (attr == 2) copy_val(s_media.title, sizeof(s_media.title), v, vl, cut);
         if (attr == 3) {
             copy_str(tmp, sizeof(tmp), v, vl);
-            s_media.duration = (uint16_t)atof(tmp);
+            s_media.duration = secs(num(tmp));
         }
     } else {
         return;
@@ -298,28 +353,73 @@ static void on_ams(const uint8_t *d, size_t n)
 
 /* ------------------------------------------------------------ ANCS */
 
+static void q_pop(void)
+{
+    if (!s_qn) return;
+    memmove(&s_q[0], &s_q[1], (s_qn - 1) * sizeof(pend_t));
+    s_qn--;
+}
+
+static void arm(uint32_t ms)
+{
+    ble_npl_callout_reset(&s_co, ble_npl_time_ms_to_ticks32(ms));
+}
+
+static void ask_next(void);
+
+/* the question for s_q[0] is over (answered, refused or malformed) */
+static void ask_finish(void)
+{
+    if (s_qn && s_q[0].uid == s_ask_uid) q_pop();
+    s_asking = s_gone = false;
+    s_dsn = 0;
+    ble_npl_callout_stop(&s_co);
+    ask_next();
+}
+
 static int cp_cb(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg)
 {
-    if (err->status && s_asking) { /* e.g. the notification is gone: next one */
-        s_asking = false;
-        ESP_LOGW(TAG, "attributes: %d", err->status);
+    if (conn != s_conn || (uint32_t)(uintptr_t)arg != s_gen || !s_asking) return 0;
+    if (err->status) { /* e.g. 0x3A2 unknown UID: the notification is gone */
+        ESP_LOGW(TAG, "attributes %u: %d", (unsigned)s_ask_uid, err->status);
+        ask_finish();
     }
     return 0;
 }
 
 static void ask_next(void)
 {
-    if (s_asking && xTaskGetTickCount() - s_ask_t > pdMS_TO_TICKS(3000)) s_asking = false; /* lost answer */
-    if (s_asking || !s_qn || s_conn == BLE_HS_CONN_HANDLE_NONE) return;
-    uint32_t uid = s_q[0].uid;
+    if (s_asking || !s_qn || s_conn == BLE_HS_CONN_HANDLE_NONE || !h_cp) return;
+    pend_t *q = &s_q[0];
+    uint32_t uid = q->uid;
     uint8_t c[] = {0, (uint8_t)uid, (uint8_t)(uid >> 8), (uint8_t)(uid >> 16), (uint8_t)(uid >> 24),
                    0,                    /* app identifier */
                    1, 48, 0,             /* title, max 48 */
                    3, 120, 0};           /* message, max 120 */
     s_dsn = 0;
-    if (ble_gattc_write_flat(s_conn, h_cp, c, sizeof(c), cp_cb, NULL)) return;
+    s_gone = false;
+    if (ble_gattc_write_flat(s_conn, h_cp, c, sizeof(c), cp_cb, (void *)(uintptr_t)s_gen)) {
+        if (++q->tries > TRIES) q_pop(); /* the stack is busy: a little later */
+        arm(500);
+        return;
+    }
     s_asking = true;
-    s_ask_t = xTaskGetTickCount();
+    s_ask_uid = uid;
+    arm(ASK_MS);
+}
+
+/* lost answer (or a retry after a busy stack): never waits for the next event */
+static void on_timeout(struct ble_npl_event *ev)
+{
+    if (s_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    if (s_asking) {
+        ESP_LOGW(TAG, "attributes %u: no answer", (unsigned)s_ask_uid);
+        s_asking = false;
+        s_dsn = 0;
+        if (s_qn && s_q[0].uid == s_ask_uid && (s_gone || ++s_q[0].tries > TRIES)) q_pop();
+        s_gone = false;
+    }
+    ask_next();
 }
 
 static void on_ns(const uint8_t *d, size_t n)
@@ -327,58 +427,80 @@ static void on_ns(const uint8_t *d, size_t n)
     if (n < 8) return;
     uint8_t evt = d[0], flags = d[1], cat = d[2];
     uint32_t uid = d[4] | d[5] << 8 | d[6] << 16 | (uint32_t)d[7] << 24;
+    if (evt > DL_NOTIF_REMOVED) return;
+    if (cat > DL_NCAT_ENTERTAINMENT) cat = DL_NCAT_OTHER;
+    int at = -1;
+    for (int i = 0; i < s_qn; i++)
+        if (s_q[i].uid == uid) at = i;
     if (evt == DL_NOTIF_REMOVED) {
+        if (at == 0 && s_asking) s_gone = true; /* its answer may still come: drop it then */
+        else if (at >= 0) {
+            memmove(&s_q[at], &s_q[at + 1], (s_qn - at - 1) * sizeof(pend_t));
+            s_qn--;
+        }
         dl_notif_t m = {.uid = uid, .event = DL_NOTIF_REMOVED, .category = cat};
-        for (int i = 0; i < s_qn; i++)
-            if (s_q[i].uid == uid && !(s_asking && i == 0)) {
-                memmove(&s_q[i], &s_q[i + 1], (s_qn - i - 1) * sizeof(pend_t));
-                s_qn--;
-                break;
-            }
         if (s_node) dl_node_send(s_node, DL_BLE_NOTIF, DL_F_EVENT, DL_PRIO_NORMAL, &m, sizeof(m), true, NULL);
         return;
     }
-    if (s_qn < QMAX) {
-        /* ANCS flags: 1 silent, 2 important, 4 pre-existing, 8 positive, 16 negative */
+    /* ANCS flags: 1 silent, 2 important, 4 pre-existing, 8 positive, 16 negative */
+    if (at >= 0) { /* modified before we asked: ask once, with the latest flags */
+        s_q[at].event = at == 0 && s_asking ? s_q[at].event : evt;
+        s_q[at].flags = flags;
+        s_q[at].category = cat;
+    } else if (s_qn < QMAX) {
         s_q[s_qn++] = (pend_t){.uid = uid, .event = evt, .category = cat, .flags = flags};
+    } else {
+        ESP_LOGW(TAG, "queue full: %u skipped", (unsigned)uid);
     }
     ask_next();
 }
 
+/* Get Notification Attributes answer: 0, UID (4), then app id (0), title (1),
+   message (3) in any order, each once, as id + u16 length + bytes. */
 static void on_ds(const uint8_t *d, size_t n)
 {
-    if (!s_asking || !s_qn) return;
-    if (s_dsn + n > sizeof(s_ds)) n = sizeof(s_ds) - s_dsn;
+    if (!s_asking || !s_qn) return; /* late or duplicate: nobody asked */
+    if (s_dsn + n > sizeof(s_ds)) { /* far more than asked for: broken */
+        ESP_LOGW(TAG, "attributes %u: too long", (unsigned)s_ask_uid);
+        ask_finish();
+        return;
+    }
     memcpy(s_ds + s_dsn, d, n);
     s_dsn += n;
-    /* complete once the three attributes are all there */
-    if (s_dsn < 5 || s_ds[0] != 0) return;
-    dl_notif_t m = {.uid = s_q[0].uid, .event = s_q[0].event, .category = s_q[0].category, .flags = s_q[0].flags};
+    if (s_dsn < 5) return;
+    uint32_t uid = s_ds[1] | s_ds[2] << 8 | s_ds[3] << 16 | (uint32_t)s_ds[4] << 24;
+    if (s_ds[0] != 0 || uid != s_ask_uid) { /* an answer to an older question: not ours */
+        s_dsn = 0;
+        return;
+    }
+    dl_notif_t m = {.uid = uid, .event = s_q[0].event, .category = s_q[0].category, .flags = s_q[0].flags};
     size_t p = 5;
-    int got = 0;
-    while (got < 3) {
+    unsigned seen = 0;
+    while (seen != (1u << 0 | 1u << 1 | 1u << 3)) {
         if (p + 3 > s_dsn) return; /* wait for the rest */
         uint8_t id = s_ds[p];
         size_t len = s_ds[p + 1] | s_ds[p + 2] << 8;
+        if ((id != 0 && id != 1 && id != 3) || (seen & 1u << id) || len > 255) {
+            ESP_LOGW(TAG, "attributes %u: malformed", (unsigned)uid);
+            ask_finish();
+            return;
+        }
         if (p + 3 + len > s_dsn) return;
         const uint8_t *v = s_ds + p + 3;
         if (id == 0) copy_str(m.app, sizeof(m.app), v, len);
         else if (id == 1) copy_str(m.title, sizeof(m.title), v, len);
-        else if (id == 3) copy_str(m.msg, sizeof(m.msg), v, len);
+        else copy_str(m.msg, sizeof(m.msg), v, len);
+        seen |= 1u << id;
         p += 3 + len;
-        got++;
     }
-    if (s_node) dl_node_send(s_node, DL_BLE_NOTIF, DL_F_EVENT, DL_PRIO_NORMAL, &m, sizeof(m), true, NULL);
-    memmove(&s_q[0], &s_q[1], (s_qn - 1) * sizeof(pend_t));
-    s_qn--;
-    s_asking = false;
-    ask_next();
+    if (!s_gone && s_node) dl_node_send(s_node, DL_BLE_NOTIF, DL_F_EVENT, DL_PRIO_NORMAL, &m, sizeof(m), true, NULL);
+    ask_finish();
 }
 
 bool apple_on_notify(uint16_t attr, struct os_mbuf *om)
 {
     if (s_conn == BLE_HS_CONN_HANDLE_NONE || !attr || (attr != h_eu && attr != h_ns && attr != h_ds)) return false;
-    uint8_t buf[256];
+    static uint8_t buf[512]; /* host task only; an MTU up to 515 */
     uint16_t n = OS_MBUF_PKTLEN(om);
     if (n > sizeof(buf)) n = sizeof(buf);
     if (ble_hs_mbuf_to_flat(om, buf, n, &n)) return true;
@@ -388,12 +510,20 @@ bool apple_on_notify(uint16_t attr, struct os_mbuf *om)
     return true;
 }
 
+static int act_cb(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg)
+{
+    if (err->status) ESP_LOGW(TAG, "action refused: %d", err->status);
+    return 0;
+}
+
 void apple_action(uint32_t uid, bool positive)
 {
     if (s_conn == BLE_HS_CONN_HANDLE_NONE || !h_cp) return;
     uint8_t c[] = {2, (uint8_t)uid, (uint8_t)(uid >> 8), (uint8_t)(uid >> 16), (uint8_t)(uid >> 24),
                    positive ? 0 : 1};
-    ble_gattc_write_flat(s_conn, h_cp, c, sizeof(c), NULL, NULL);
+    /* the result: iOS removes the notification (DialOS waits for that) */
+    int rc = ble_gattc_write_flat(s_conn, h_cp, c, sizeof(c), act_cb, NULL);
+    if (rc) ESP_LOGW(TAG, "action %u: %d", (unsigned)uid, rc);
 }
 
 void apple_init(dl_node_t *node)

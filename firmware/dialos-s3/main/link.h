@@ -59,7 +59,7 @@ dl_hid_state_t link_hid_state(void);
 void link_hid_mouse(int8_t wheel, int8_t pan);
 void link_hid_key(uint8_t mods, uint8_t key, bool hold_mods);
 void link_hid_consumer(uint16_t usage);
-void link_notif_act(uint32_t uid, bool positive); /* ANCS action on the iPad/iPhone */
+bool link_notif_act(uint32_t uid, bool positive); /* ANCS action on the iPad/iPhone; false: not sent */
 bool link_low_power(void);
 /* DialCore confirmed its power state (false after a timeout or losing it:
    wake bursts go out meanwhile, and energy asks again). */

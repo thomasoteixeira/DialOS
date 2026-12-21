@@ -378,10 +378,11 @@ void link_hid_key(uint8_t mods, uint8_t key, bool hold_mods)
     if (s_node) dl_node_send(s_node, DL_BLE_HID_KEY, 0, DL_PRIO_HIGH, &k, sizeof(k), true, NULL);
 }
 
-void link_notif_act(uint32_t uid, bool positive)
+bool link_notif_act(uint32_t uid, bool positive)
 {
     dl_notif_act_t a = {.uid = uid, .positive = positive};
-    if (s_node) dl_node_send(s_node, DL_BLE_NOTIF_ACT, 0, DL_PRIO_HIGH, &a, sizeof(a), true, NULL);
+    if (!s_node || !link_alive() || s_hid.state != DL_HID_READY) return false;
+    return dl_node_send(s_node, DL_BLE_NOTIF_ACT, 0, DL_PRIO_HIGH, &a, sizeof(a), true, NULL) == DL_OK;
 }
 
 void link_hid_consumer(uint16_t usage)

@@ -13,7 +13,10 @@ void notif_media_in(const dl_media_t *m);   /* link.c */
 void notif_in(const dl_notif_t *n);         /* link.c; returns nothing, posts BUS_LINK_NOTIF */
 bool notif_media(dl_media_t *out);          /* false: nothing from AMS */
 int notif_list(dl_notif_t *out, int max);   /* newest first, the filter applied */
-void notif_act(uint32_t uid, bool positive); /* accept / decline or clear (also drops it here) */
+/* accept / decline or clear. The notification hides until the iPhone removes
+   it; no removal within 6 s: it comes back (notif_take_failed). false: not sent. */
+bool notif_act(uint32_t uid, bool positive);
+bool notif_take_failed(void); /* an action the iPhone did not confirm, since the last call */
 void notif_clear_all(void);                 /* link down */
 
 /* Filter (Mesa > ajustes > Avisos): 0 todos, 1 mensagens e ligações, 2 desligados. */

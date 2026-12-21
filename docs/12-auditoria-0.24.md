@@ -106,3 +106,19 @@ voltar; no WebUI salvar algo (o Dial pergunta; ✓; salva) e um OTA logo depois 
 **Teste físico (checklist):** atualizar DialOS e DialCore; tela apagada 2 min e acordar pelo knob e pelo toque;
 com o Mesa (HID) ligado, apagar a tela (o DialCore fica normal, sem erro) e desligar o Mesa (em até 30 s volta
 ao econômico, ver Diagnóstico/log); tocar um timer com a tela apagada (som sai).
+
+## v0.27.0: avisos e mídia do iPhone (D10–D12)
+
+- **D10** (DialCore, ANCS): cada resposta precisa ter o UID da notificação perguntada (resposta atrasada de outra
+  é descartada); os três atributos (app, título, texto) são conferidos um a um, com limites; um temporizador
+  próprio desiste de resposta perdida em 3 s e tenta de novo (máx. 2), sem esperar outro aviso chegar;
+  notificação removida durante a pergunta não volta; modificada antes da pergunta não duplica na fila.
+- **D11** (DialOS): Aceitar/Recusar só some com o aviso quando o iPhone o remove; sem confirmação em 6 s ele
+  volta e aparece "O iPhone não confirmou: tente de novo". Sem conexão: "Sem conexão com o iPhone" e nada some.
+  Avisos "desligados" não guardam texto nenhum (e apagam os que havia).
+- **D12** (DialCore, AMS): mídia só fica "ok" se todas as etapas deram certo; texto cortado pelo iOS ganha "…";
+  números (estado, volume, tempo) validados; leitura de até 512 bytes por pacote.
+
+**Teste físico (checklist):** Mesa → Avisos com o iPhone: mandar 3 mensagens seguidas (as 3 aparecem certas);
+apagar uma no iPhone enquanto chega (some do Dial); Recusar uma chamada/limpar uma mensagem (some e não volta);
+tocar música com título longo (aparece com "…").

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "bus.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "link.h"
 #include "settings.h"
@@ -12,6 +13,25 @@ static dl_media_t s_media;
 static dl_notif_t s_n[NOTIF_MAX]; /* [0] newest */
 static int s_nn;
 static int s_filter = -1;
+/* actions sent, waiting for the iPhone to remove the notification */
+#define PEND_MAX 4
+#define PEND_US (6LL * 1000000)
+static struct { uint32_t uid; int64_t t; } s_pend[PEND_MAX];
+static int s_npend;
+static volatile bool s_failed;
+static esp_timer_handle_t s_tmr;
+
+static int pend_find(uint32_t uid)
+{
+    for (int i = 0; i < s_npend; i++)
+        if (s_pend[i].uid == uid) return i;
+    return -1;
+}
+
+static void pend_drop(int i)
+{
+    s_pend[i] = s_pend[--s_npend];
+}
 
 void notif_media_in(const dl_media_t *m)
 {
@@ -36,11 +56,16 @@ static void drop(int i)
 
 void notif_in(const dl_notif_t *n)
 {
+    (void)notif_filter(); /* NVS outside the critical section */
     bus_notif_t ev = {.uid = n->uid, .event = n->event, .category = n->category, .flags = n->flags};
     taskENTER_CRITICAL(&s_mux);
     int i = find(n->uid);
+    int k = pend_find(n->uid);
     if (n->event == DL_NOTIF_REMOVED) {
         if (i >= 0) drop(i);
+        if (k >= 0) pend_drop(k); /* the action worked */
+    } else if (s_filter == 2) {
+        if (i >= 0) drop(i); /* notifications off: keep no text at all */
     } else {
         if (i >= 0) drop(i);
         if (s_nn == NOTIF_MAX) s_nn--; /* the oldest goes */
@@ -68,24 +93,63 @@ int notif_list(dl_notif_t *out, int max)
     (void)notif_filter(); /* the first read goes to NVS: never inside the critical section */
     taskENTER_CRITICAL(&s_mux);
     for (int i = 0; i < s_nn && k < max; i++)
-        if (notif_passes(&s_n[i])) out[k++] = s_n[i];
+        if (pend_find(s_n[i].uid) < 0 && notif_passes(&s_n[i])) out[k++] = s_n[i];
     taskEXIT_CRITICAL(&s_mux);
     return k;
 }
 
-void notif_act(uint32_t uid, bool positive)
+static void pend_check(void *arg)
 {
-    link_notif_act(uid, positive);
+    int64_t now = esp_timer_get_time();
+    bool changed = false, more = false;
     taskENTER_CRITICAL(&s_mux);
-    int i = find(uid);
-    if (i >= 0) drop(i);
+    for (int i = s_npend - 1; i >= 0; i--) {
+        if (now - s_pend[i].t >= PEND_US) {
+            pend_drop(i);
+            changed = true;
+        } else {
+            more = true;
+        }
+    }
     taskEXIT_CRITICAL(&s_mux);
+    if (more) esp_timer_start_once(s_tmr, 1000000);
+    if (changed) {
+        s_failed = true;
+        bus_notif_t ev = {.event = DL_NOTIF_MODIFIED};
+        bus_post(BUS_LINK, BUS_LINK_NOTIF, &ev, sizeof(ev));
+    }
+}
+
+bool notif_act(uint32_t uid, bool positive)
+{
+    if (!s_tmr) {
+        const esp_timer_create_args_t a = {.callback = pend_check, .name = "notif"};
+        if (esp_timer_create(&a, &s_tmr) != ESP_OK) return false;
+    }
+    if (!link_notif_act(uid, positive)) return false;
+    taskENTER_CRITICAL(&s_mux);
+    int k = pend_find(uid);
+    if (k < 0 && s_npend == PEND_MAX) pend_drop(0);
+    if (k < 0) k = s_npend++;
+    s_pend[k].uid = uid;
+    s_pend[k].t = esp_timer_get_time();
+    taskEXIT_CRITICAL(&s_mux);
+    if (!esp_timer_is_active(s_tmr)) esp_timer_start_once(s_tmr, PEND_US);
+    return true;
+}
+
+bool notif_take_failed(void)
+{
+    bool f = s_failed;
+    s_failed = false;
+    return f;
 }
 
 void notif_clear_all(void)
 {
     taskENTER_CRITICAL(&s_mux);
     s_nn = 0;
+    s_npend = 0;
     memset(&s_media, 0, sizeof(s_media));
     taskEXIT_CRITICAL(&s_mux);
 }
@@ -103,6 +167,12 @@ void notif_filter_next(void)
 {
     s_filter = (notif_filter() + 1) % 3;
     settings_set_u8("avisos", (uint8_t)s_filter);
+    if (s_filter == 2) { /* off: forget the texts already here */
+        taskENTER_CRITICAL(&s_mux);
+        s_nn = 0;
+        s_npend = 0;
+        taskEXIT_CRITICAL(&s_mux);
+    }
 }
 
 const char *notif_filter_text(void)
