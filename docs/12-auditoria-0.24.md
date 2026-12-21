@@ -68,3 +68,18 @@ tirar (o % deve começar perto de 100); Mesa só com toques por 12 min na bateri
 **Teste físico (checklist):** abrir a Casa e tocar numa luz no primeiro segundo (deve acender após
 sincronizar, ou avisar); apagar um cômodo com grupo de luzes (cada luz uma vez); com o alarme aberto, mudar o
 estado pelo HA (as opções fecham); tela apagada com a Casa aberta por 2 min e acender (reconecta).
+
+## v0.25.1: Ajustes em anel e confirmação no Dial
+
+- **Design system:** Ajustes deixou a lista longa e segue o padrão de anel dos outros apps
+  (`ui_ring_menu`): 5 grupos (Tela, Relógio, Knob, Energia, Sistema), cada um abre um anel com os itens; o
+  centro mostra o valor do item em foco. Tocar troca a opção ou abre o editor de anel (números). As 15 linhas
+  de status ficaram em Sistema → Diagnóstico (só leitura, o knob rola). Reiniciar pede dois toques. Ícones
+  novos na fonte de 56 px (sol, relógio, bateria, chip, lua, folha, cama, escudo...).
+- **D01** corrigido no código: toda mudança pelo WebUI (POST) precisa de uma sessão aprovada no Dial. O
+  navegador pede, o Dial acorda e pergunta "Permitir acesso?" com o IP do navegador; ✓ libera 30 min (renovados
+  a cada uso), ✕ ou 60 s sem resposta negam. O token fica só na RAM (reinício pede de novo). Exceção: a rede de
+  configuração do Wi-Fi (modo AP), em que a pessoa está diante do QR code do Dial. Leitura (GET) continua livre.
+
+**Teste físico (checklist):** abrir Ajustes e percorrer os 5 grupos; mudar brilho e "Apagar"; Diagnóstico e
+voltar; no WebUI salvar algo (o Dial pergunta; ✓; salva) e um OTA logo depois (não pergunta de novo).

@@ -77,6 +77,7 @@
 #include "mdns.h"
 #include "freertos/semphr.h"
 #include "net.h"
+#include "webauth.h"
 #include "settings.h"
 #include "nvs.h"
 
@@ -939,6 +940,10 @@ static esp_err_t h_guard(httpd_req_t *req)
         httpd_resp_set_status(req, "403 Forbidden");
         return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"só pela página do Dial\"}");
     }
+    if (!webauth_allowed(req)) { /* the web UI asks the Dial, then repeats the request */
+        httpd_resp_set_status(req, "401 Unauthorized");
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"auth\":true,\"error\":\"confirme no Dial\"}");
+    }
     esp_err_t (*h)(httpd_req_t *) = (esp_err_t (*)(httpd_req_t *))req->user_ctx;
     return h(req);
 }
@@ -1048,6 +1053,8 @@ static void http_start(void)
         {.uri = "/api/apps", .method = HTTP_POST, .handler = h_apps_install},
         {.uri = "/api/apps/remove", .method = HTTP_POST, .handler = h_apps_remove},
         {.uri = "/api/apps/sync", .method = HTTP_POST, .handler = h_apps_sync},
+        {.uri = "/api/auth/request", .method = HTTP_POST, .handler = webauth_h_request},
+        {.uri = "/api/auth/status", .method = HTTP_GET, .handler = webauth_h_status},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_uri_t u = uris[i];

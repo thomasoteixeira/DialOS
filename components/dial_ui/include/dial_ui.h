@@ -66,6 +66,21 @@ LV_FONT_DECLARE(dial_icons_56); /* hero icons of the ring menus (DIAL_I56_*) */
 #define DIAL_I56_BELL "\xEF\x83\xB3"    /* F0F3 */
 #define DIAL_I56_PHONE "\xEF\x82\x95"   /* F095 */
 #define DIAL_I56_CLOSE "\xEF\x80\x8D"   /* F00D */
+#define DIAL_I56_SUN "\xEF\x86\x85"      /* F185 */
+#define DIAL_I56_CLOCK "\xEF\x80\x97"    /* F017 */
+#define DIAL_I56_BATTERY "\xEF\x89\x80"  /* F240 */
+#define DIAL_I56_CHIP "\xEF\x8B\x9B"     /* F2DB */
+#define DIAL_I56_MOON "\xEF\x86\x86"     /* F186 */
+#define DIAL_I56_POWER "\xEF\x80\x91"    /* F011 */
+#define DIAL_I56_UNLOCK "\xEF\x82\x9C"   /* F09C */
+#define DIAL_I56_SPEED "\xEF\x8F\xBD"    /* F3FD */
+#define DIAL_I56_LEAF "\xEF\x81\xAC"     /* F06C */
+#define DIAL_I56_BED "\xEF\x88\xB6"      /* F236 */
+#define DIAL_I56_INFO "\xEF\x81\x9A"     /* F05A */
+#define DIAL_I56_DOWNLOAD "\xEF\x80\x99" /* F019 */
+#define DIAL_I56_CHART "\xEF\x82\x80"    /* F080 */
+#define DIAL_I56_SHIELD "\xEF\x8F\xAD"   /* F3ED */
+#define DIAL_I56_ROTATE "\xEF\x8B\xB1"   /* F2F1 */
 
 /* Small glyphs in dial_font_20 (besides the LV_SYMBOL_* set). */
 #define DIAL_SYM_BULB "\xEF\x83\xAB"   /* F0EB lightbulb */

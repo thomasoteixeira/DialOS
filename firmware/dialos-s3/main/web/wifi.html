@@ -49,7 +49,12 @@ button.g{background:#1d2330;color:var(--fg)}button:disabled{opacity:.4}
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function j(u,o){o=o||{};if(o.method==='POST')o.headers={'X-Dial':'1'};const r=await fetch(u,o);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d}
+let tok=sessionStorage.getItem('dt')||'';
+async function auth(){alert('Confirme no Dial: toque em ✓ e feche este aviso.');try{const a=await(await fetch('/api/auth/request',{method:'POST',headers:{'X-Dial':'1'}})).json();
+  for(let i=0;i<65;i++){await new Promise(r=>setTimeout(r,1000));const s=await(await fetch('/api/auth/status?id='+a.id)).json();
+    if(s.state==='allowed'){tok=s.token;sessionStorage.setItem('dt',tok);return true}if(s.state!=='pending')return false}}catch(e){}return false}
+async function j(u,o,again){o=o||{};if(o.method==='POST')o.headers={'X-Dial':'1','X-Dial-Token':tok};const r=await fetch(u,o);const d0=await r.clone().json().catch(()=>({}));
+  if(r.status===401&&d0.auth&&!again&&await auth())return j(u,o,true);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d}
 let saved=[],waiting='';
 const bars=r=>r>-55?'▂▄▆█':r>-67?'▂▄▆':r>-77?'▂▄':'▂';
 async function status(){try{const w=await j('/api/wifi');saved=w.saved;

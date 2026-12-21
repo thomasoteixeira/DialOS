@@ -159,7 +159,18 @@ let info=null,busy=false,selSsid=null,expectVer=null,expT=0;
 const toast=(m,ms=3500)=>{const t=$('#toast');t.innerHTML=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),ms)};
 const ring=p=>{$('#arc').style.strokeDashoffset=553*(1-Math.max(0,Math.min(100,p))/100)};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-async function j(url,opt){opt=opt||{};if(opt.method==='POST')opt.headers={'X-Dial':'1'};const r=await fetch(url,opt);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d}
+/* changes need a session approved on the Dial (30 min, renewed by use) */
+let tok=sessionStorage.getItem('dt')||'',authP=null;
+function auth(){return authP||(authP=(async()=>{try{toast('Confirme no Dial: toque em ✓',60000);
+  const a=await(await fetch('/api/auth/request',{method:'POST',headers:{'X-Dial':'1'}})).json();
+  for(let i=0;i<65;i++){await new Promise(r=>setTimeout(r,1000));const s=await(await fetch('/api/auth/status?id='+a.id)).json();
+    if(s.state==='allowed'){tok=s.token;sessionStorage.setItem('dt',tok);toast('Permitido no Dial por 30 min');return true}
+    if(s.state!=='pending'){toast('Não permitido no Dial');return false}}
+  toast('O Dial não respondeu');return false}catch(e){toast('Sem resposta do Dial');return false}finally{authP=null}})())}
+async function ensureAuth(){if(tok){try{const c=await(await fetch('/api/auth/status?check=1',{headers:{'X-Dial-Token':tok}})).json();if(c.valid)return true}catch(e){}}return auth()}
+async function j(url,opt,again){opt=opt||{};if(opt.method==='POST')opt.headers={'X-Dial':'1','X-Dial-Token':tok};const r=await fetch(url,opt);const d=await r.json().catch(()=>({}));
+  if(r.status===401&&d.auth&&!again&&await auth())return j(url,opt,true);
+  if(!r.ok)throw new Error(d.error||r.statusText);return d}
 function render(){
   if(!info)return;
   $('#hdr').textContent=`${info.project} · ${info.running}${info.pending_verify?' · em verificação':''}`;
@@ -193,10 +204,11 @@ async function followOta(){
     if(s.phase==='rebooting'){expectVer=s.version||'?';break}}
   $('#phase').textContent='reiniciando…';$('#ver').textContent='↻';
 }
-function upload(f){
+async function upload(f){
   if(!f||busy)return;if(!/\.bin$/i.test(f.name)){toast('Escolha um arquivo .bin');return}
-  busy=true;render();ring(0);$('#phase').textContent='enviando '+f.name;
-  const x=new XMLHttpRequest();x.open('POST','/api/ota');x.setRequestHeader('X-Dial','1');
+  busy=true;render();if(!await ensureAuth()){busy=false;render();return}
+  ring(0);$('#phase').textContent='enviando '+f.name;
+  const x=new XMLHttpRequest();x.open('POST','/api/ota');x.setRequestHeader('X-Dial','1');x.setRequestHeader('X-Dial-Token',tok);
   x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded*100/e.total);ring(p);$('#ver').textContent=p+'%'}};
   x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch(e){}
     if(x.status===200&&d.ok){expectVer=d.version;$('#phase').textContent='reiniciando…';$('#ver').textContent='↻';toast(`Gravado <b>${esc(d.version)}</b>. Reiniciando…`)}
@@ -230,8 +242,9 @@ async function dcRefresh(){try{const d=await j('/api/dialcore');
 $('#dcgh').onclick=async()=>{if(!confirm('Atualizar o DialCore com a versão mais recente?'))return;
   try{await j('/api/dialcore/ota/url',{method:'POST',body:'{}'});dcBusy=true;dcRefresh()}catch(e){toast(esc(e.message))}};
 $('#dcup').onclick=()=>$('#dcfile').click();
-$('#dcfile').onchange=e=>{const f=e.target.files[0];if(!f)return;
-  const x=new XMLHttpRequest();x.open('POST','/api/dialcore/ota');x.setRequestHeader('X-Dial','1');
+$('#dcfile').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+  if(!await ensureAuth()){e.target.value='';return}
+  const x=new XMLHttpRequest();x.open('POST','/api/dialcore/ota');x.setRequestHeader('X-Dial','1');x.setRequestHeader('X-Dial-Token',tok);
   x.upload.onprogress=ev=>{if(ev.lengthComputable)$('#dcp').textContent='enviando ao Dial '+Math.round(ev.loaded*100/ev.total)+'%'};
   x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch(_){}if(x.status===200&&d.ok){dcBusy=true}else toast('Recusado: '+esc(d.error||x.statusText))};
   x.send(f);e.target.value=''};
