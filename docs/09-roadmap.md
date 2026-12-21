@@ -223,10 +223,13 @@ rádio, áudio ou OTA volta o DialCore ao normal sozinho. O S3 não entra em lig
 linha de interrupção utilizável (é lido por polling) e o knob é lido por bordas, perdidas no light sleep.
 Ajustes → **Economia**: "na bateria" (padrão), "sempre" (para testar no USB) ou "nunca". Falta medir o
 consumo com a bateria instalada.
-- **Futuro: cobrir com a mão para apagar** (como o Apple Watch). O Dial não tem sensor de luz e o toque
-  (CST816D) informa um ponto só. Passo 1: captura escondida no WebUI dos registradores crus do toque (palma,
-  dedo parado, toque normal) para achar a assinatura da palma. Passo 2: palma por ~1 s apaga e trava, com
-  háptico, e o toque não chega ao app. Plano B (evitar): toque parado no centro por ~1,5 s.
+- **Cobrir com a mão para apagar (v0.28.0, a validar no aparelho).** O toque (CST816D) informa um ponto só e
+  não tem sinal de palma, então o Dial aprende a assinatura: Ajustes → Tela → Aprender mão grava os
+  registradores crus (0x00–0x0F) com a tela parada, com a palma e com um dedo, e procura um registrador cujo
+  valor sob a palma nunca aparece nos outros casos (coordenadas não contam). Se achar, palma por 0,5 s apaga e
+  trava (relógio ou tela apagada, como no tempo de descanso), com háptico, e a palma não chega ao app. Se o
+  toque não diferenciar a palma, o Dial avisa "Não reconheci a mão" e a função fica desligada. As faixas
+  medidas ficam em `GET /api/palm` para ajuste. Plano B, se não houver assinatura: toque parado no centro.
 - Sem sons de interface: o Dial **não tem alto-falante**, só a saída de 3,5 mm. O feedback da UI é o háptico.
 
 ## Fase 5: Utilitários, desk companion, áudio e conversa (fechada)

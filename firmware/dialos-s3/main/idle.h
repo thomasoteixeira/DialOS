@@ -25,6 +25,8 @@ void idle_start(void);
 void idle_keep_awake(bool on);
 /* Wake the screen now (timer alarm): as if the user had unlocked it. */
 void idle_wake(void);
+/* A palm covered the screen (any task): dark and locked now, with a haptic. */
+void idle_cover(void);
 /* Screen off or on the always-on clock (any task). */
 bool idle_screen_dark(void);
 /* Screen fully off (no clock, faded out, no unlock in progress). */

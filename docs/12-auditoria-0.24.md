@@ -122,3 +122,16 @@ ao econômico, ver Diagnóstico/log); tocar um timer com a tela apagada (som sai
 **Teste físico (checklist):** Mesa → Avisos com o iPhone: mandar 3 mensagens seguidas (as 3 aparecem certas);
 apagar uma no iPhone enquanto chega (some do Dial); Recusar uma chamada/limpar uma mensagem (some e não volta);
 tocar música com título longo (aparece com "…").
+
+## v0.28.0: cobrir com a mão (roadmap)
+
+- Ajustes → Tela → **Aprender mão**: 1,5 s sem tocar, palma cobrindo a tela até vibrar, depois um dedo
+  arrastando. O Dial procura um registrador do toque que só muda com a palma. Achou: "Pronto" e a função liga.
+  Não achou: "Não reconheci a mão" (o toque não diferencia), e nada muda.
+- **Cobrir c/ mão** liga/desliga. Palma por 0,5 s com a tela acesa: apaga e trava (relógio ou tela apagada), com
+  háptico; o toque da palma não chega ao app, nem ao soltar. Não age durante OTA nem com o Timer tocando.
+- O toque passou a ler 16 registradores por amostra (eram 7). `GET /api/palm` mostra a assinatura e as faixas.
+
+**Teste físico (checklist):** toque normal continua igual (apps, anel, desbloqueio); Aprender mão e dizer o
+resultado (se falhar, mandar o JSON de `/api/palm`); com a Casa aberta, cobrir a tela (apaga, nenhuma luz muda);
+desbloquear depois normalmente.

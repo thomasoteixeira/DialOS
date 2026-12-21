@@ -119,6 +119,83 @@ bool dial_touch_read(uint16_t *x, uint16_t *y)
     return d;
 }
 
+/* ---- palm cover (dial_bsp.h) */
+static dial_palm_sig_t s_sig; /* op OFF: no detection */
+static void (*s_on_palm)(void);
+static volatile bool s_palm;
+static int64_t s_palm_t0, s_palm_last;
+static bool s_palm_fired;
+static uint8_t (*volatile s_cap)[DIAL_TOUCH_RAW];
+static volatile int s_cap_max, s_cap_n;
+
+void dial_touch_set_palm(const dial_palm_sig_t *sig, void (*on_palm)(void))
+{
+    portENTER_CRITICAL(&s_mux);
+    s_sig = sig && sig->reg < DIAL_TOUCH_RAW ? *sig : (dial_palm_sig_t){0};
+    s_on_palm = on_palm;
+    if (s_sig.op == DIAL_PALM_OFF) s_palm = false;
+    portEXIT_CRITICAL(&s_mux);
+}
+
+bool dial_touch_palm(void)
+{
+    return s_palm;
+}
+
+void dial_touch_capture(uint8_t (*buf)[DIAL_TOUCH_RAW], int max)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_cap_n = 0;
+    s_cap_max = max;
+    s_cap = buf;
+    portEXIT_CRITICAL(&s_mux);
+}
+
+int dial_touch_capture_stop(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_cap = NULL;
+    int n = s_cap_n;
+    portEXIT_CRITICAL(&s_mux);
+    return n;
+}
+
+static bool palm_match(const dial_palm_sig_t *g, const uint8_t *d)
+{
+    uint8_t v = d[g->reg];
+    switch (g->op) {
+    case DIAL_PALM_GE: return v >= g->val;
+    case DIAL_PALM_LE: return v <= g->val;
+    case DIAL_PALM_EQ: return v == g->val;
+    default: return false;
+    }
+}
+
+/* one sample: is a palm on? (touch task) */
+static bool palm_step(const uint8_t *d, bool down, int64_t now)
+{
+    void (*cb)(void) = NULL;
+    portENTER_CRITICAL(&s_mux);
+    if (s_cap && s_cap_n < s_cap_max) memcpy(s_cap[s_cap_n++], d, DIAL_TOUCH_RAW);
+    dial_palm_sig_t g = s_sig;
+    portEXIT_CRITICAL(&s_mux);
+    bool m = g.op != DIAL_PALM_OFF && palm_match(&g, d);
+    if (m && !s_palm) {
+        s_palm = true;
+        s_palm_t0 = now;
+        s_palm_fired = false;
+    }
+    if (m || down) s_palm_last = now;
+    if (s_palm && !s_palm_fired && m && now - s_palm_t0 >= DIAL_PALM_HOLD_MS * 1000LL) {
+        s_palm_fired = true;
+        cb = s_on_palm;
+    }
+    /* gone: nothing on the screen for 300 ms (the edge of the hand leaving is no tap) */
+    if (s_palm && now - s_palm_last > 300000) s_palm = false;
+    if (cb) cb();
+    return s_palm;
+}
+
 void dial_input_set_rotate180(bool on)
 {
     s_rot180 = on;
@@ -227,10 +304,12 @@ static void touch_task(void *arg)
             continue;
         }
         vTaskDelay(pdMS_TO_TICKS(s_touch_period_ms));
-        uint8_t reg = 0x00, d[7];
+        uint8_t reg = 0x00, d[DIAL_TOUCH_RAW];
         if (i2c_master_transmit_receive(s_tp, &reg, 1, d, sizeof(d), 20) != ESP_OK) continue;
         bool down = d[2] != 0;
-        if (down) s_touch_last = esp_timer_get_time();
+        int64_t t = esp_timer_get_time();
+        if (down) s_touch_last = t;
+        if (palm_step(d, down, t)) down = false; /* a palm is no touch */
         uint16_t x = ((d[3] & 0x0F) << 8) | d[4];
         uint16_t y = ((d[5] & 0x0F) << 8) | d[6];
         if (x >= DIAL_LCD_W) x = DIAL_LCD_W - 1;

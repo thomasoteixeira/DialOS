@@ -28,6 +28,9 @@ static const int s_cbatt_opts[] = {60, 180, 300, 600, 1800, 0}; /* clock on batt
 static state_t s_state = ST_ACTIVE;
 static lv_timer_t *s_timer;
 static bool s_keep, s_low_batt, s_wake;
+static volatile bool s_cover_req; /* idle_cover(), from the touch task */
+static bool s_covered;
+static int64_t s_cover_t;
 static int64_t s_active_since; /* last unlock: counts as input */
 /* unlock attempt */
 static bool s_attempt, s_touching, s_unlock_anim;
@@ -129,6 +132,12 @@ bool idle_screen_off(void)
 void idle_keep_awake(bool on)
 {
     s_keep = on;
+}
+
+void idle_cover(void)
+{
+    s_cover_req = true;
+    if (s_timer) lv_timer_ready(s_timer);
 }
 
 void idle_wake(void)
@@ -237,6 +246,7 @@ static void enter(state_t st)
     if (!s_unlock_anim) lv_obj_set_hidden(s_clock, st != ST_CLOCK);
     switch (st) {
     case ST_ACTIVE:
+        s_covered = false;
         s_peek_until = 0;
         dial_ui_disarm_wake_gate();
         s_active_since = esp_timer_get_time();
@@ -418,15 +428,26 @@ static void tick(lv_timer_t *t)
     if (s_active_since > last) last = s_active_since;
     int64_t idle_s = (now - last) / 1000000;
     int dim = s_dim_opts[dim_idx()], off = s_off_opts[off_idx()];
+    if (s_cover_req) {
+        s_cover_req = false;
+        if ((s_state == ST_ACTIVE || s_state == ST_DIM) && !s_keep && !ui_shell_busy() && !s_wake) {
+            s_covered = true;
+            s_cover_t = now;
+            dial_haptic_play(DIAL_HAPTIC_SOFT);
+        }
+    }
     state_t want = ST_ACTIVE;
+    bool idle_off = off && idle_s >= off;
     if (s_wake) {
         s_wake = false;
     } else if (s_keep || ui_shell_busy()) {
         want = ST_ACTIVE;
-    } else if (off && idle_s >= off) {
+    } else if (idle_off || s_covered) {
         /* on battery the clock stays only a few minutes (Ajustes), then off */
         int cb = s_cbatt_opts[cbatt_idx()];
-        bool clock_time = s_usb || !cb || idle_s < off + cb;
+        int64_t dark_s = idle_off ? idle_s - off : 0;
+        if (s_covered && (now - s_cover_t) / 1000000 > dark_s) dark_s = (now - s_cover_t) / 1000000;
+        bool clock_time = s_usb || !cb || dark_s < cb;
         want = clock_allowed() && clock_time ? ST_CLOCK : ST_OFF;
         if (want == ST_OFF && now < s_peek_until && !s_low_batt) want = ST_CLOCK;
     } else if (dim && idle_s >= dim) {

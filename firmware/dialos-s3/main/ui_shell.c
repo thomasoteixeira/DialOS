@@ -10,6 +10,7 @@
 #include "net.h"
 #include "screen.h"
 #include "idle.h"
+#include "palm.h"
 #include "knob_dyn.h"
 #include "ui.h"
 #include "timer.h"
@@ -370,6 +371,7 @@ void ui_shell_build(void)
     lv_timer_create(ota_overlay_tick, 150, NULL);
     screen_policy_start();
     idle_start();
+    palm_init();
     tmr_start_engine();
     dial_ui_set_knob_cb(knob_router);
 }

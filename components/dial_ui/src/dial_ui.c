@@ -335,6 +335,7 @@ static void render_ready_cb(lv_event_t *e)
 
 static void touch_read_cb(lv_indev_t *in, lv_indev_data_t *data)
 {
+    static bool pressed;
     uint16_t x, y;
     if (dial_touch_read(&x, &y)) {
         if (kd_busy(&s_kd)) kd_stop(&s_kd); /* a finger stops the coast */
@@ -351,7 +352,11 @@ static void touch_read_cb(lv_indev_t *in, lv_indev_data_t *data)
         data->point.x = x;
         data->point.y = y;
         data->state = s_touch_block ? LV_INDEV_STATE_RELEASED : LV_INDEV_STATE_PRESSED;
+        pressed = data->state == LV_INDEV_STATE_PRESSED;
     } else {
+        /* the press turned out to be a palm: it never happened (no click on lifting) */
+        if (pressed && dial_touch_palm()) lv_indev_reset(in, NULL);
+        pressed = false;
         if (s_touch_gated) {
             s_touch_gated = false;
             input_seen(DIAL_WAKE_TOUCH_UP, 0);
