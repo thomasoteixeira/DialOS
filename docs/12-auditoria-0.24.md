@@ -68,3 +68,11 @@ tirar (o % deve começar perto de 100); Mesa só com toques por 12 min na bateri
 **Teste físico (checklist):** abrir a Casa e tocar numa luz no primeiro segundo (deve acender após
 sincronizar, ou avisar); apagar um cômodo com grupo de luzes (cada luz uma vez); com o alarme aberto, mudar o
 estado pelo HA (as opções fecham); tela apagada com a Casa aberta por 2 min e acender (reconecta).
+
+## v0.25.1: ZProbe com uma sonda só (par da zigbee-probe v0.9.6)
+
+- O ZProbe fica com a sonda (MAC) que ouviu primeiro: linhas, `A` e `Y` de outra sonda são ignorados.
+  Outra sonda só entra se a nossa ficar 20 s calada.
+- Sonda 0.9.6+ obedece a um controlador por vez (Cardputer ou Dial). Se o outro for o dono, o comando
+  volta `Y` e o Dial avisa "sonda ocupada por outro controlador". O dono perde a vez com 12 s sem KA.
+- Sonda antiga (< 0.9.6) continua funcionando como antes.

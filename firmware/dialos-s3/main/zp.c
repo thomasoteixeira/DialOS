@@ -6,6 +6,9 @@
  *                 'A' seq8 confirmation. A command is resent every 70 ms
  *                 until its 'A' (or 4 s); KA every 3 s keeps the probe on the
  *                 work channel (it falls back to 1 after 12 s of silence).
+ *                 Probe 0.9.6+: one controller (MAC) owns the probe; others
+ *                 get 'Y' seq8 (busy). We lock on one probe MAC and only
+ *                 take another after 20 s without ours (v0.25.1).
  *   channels      the probe meets on Wi-Fi 1; we ask WCH <work> (13 for
  *                 Zigbee 25), the channel the Wi-Fi monitor measures.
  *                 Hunting alternates 1 <-> work every 2 s (enowLinkTick).
@@ -64,6 +67,8 @@ static volatile bool s_seq_reset = true;
 static volatile int s_ack = -1;
 static uint8_t s_c6mac[6];
 static volatile bool s_c6mac_ok;
+static volatile uint32_t s_c6mac_rx;   /* last packet from the locked probe (ms) */
+static volatile int s_ack_busy = -1;   /* 'Y': probe owned by another controller */
 static volatile bool s_mon_new;
 static dl_wifi_mon_t s_mon;
 
@@ -145,13 +150,24 @@ static void notice(const char *m)
 static void on_rx(const uint8_t mac[6], int8_t rssi, uint8_t ch, const uint8_t *d, size_t n)
 {
     if (n < 5 || memcmp(d, MAGIC, 3) != 0) return;
-    if (d[3] == 'A') {
-        s_ack = d[4];
+    /* probe 0.9.6: stay with one probe (MAC); another one only after 20 s of silence */
+    uint32_t t = now_ms();
+    if (s_c6mac_ok && memcmp(mac, s_c6mac, 6)) {
+        if (d[3] != 'L' || t - s_c6mac_rx < 20000) return;
+        memcpy(s_c6mac, mac, 6);
+        s_seq_reset = true;
+    }
+    if (s_c6mac_ok) s_c6mac_rx = t;
+    if (d[3] == 'A' || d[3] == 'Y') {
+        if (!s_c6mac_ok) return;
+        if (d[3] == 'A') s_ack = d[4];
+        else s_ack_busy = d[4];
         return;
     }
     if (d[3] != 'L' || n < 7) return;
     if (!s_c6mac_ok) {
         memcpy(s_c6mac, mac, 6);
+        s_c6mac_rx = t;
         s_c6mac_ok = true;
     }
     uint16_t seq = d[4] | (d[5] << 8);
@@ -199,7 +215,12 @@ static void cmd(const char *c)
 static void cmd_tick(uint32_t now)
 {
     if (s_cmd_busy) {
-        if (s_ack == s_cmd_seq) {
+        if (s_ack_busy == s_cmd_seq) {
+            s_cmd_busy = false;
+            s_cmd_fail++;
+            if (!strncmp(s_cmd, "WCH", 3)) s_wch_done = true;
+            notice("sonda ocupada por outro controlador");
+        } else if (s_ack == s_cmd_seq) {
             s_cmd_busy = false;
             s_cmd_ok++;
             if (!strncmp(s_cmd, "WCH", 3)) s_wch_done = true;
@@ -222,6 +243,7 @@ static void cmd_tick(uint32_t now)
         memmove(s_cmdq[0], s_cmdq[1], sizeof(s_cmdq[0]) * (CMDQ - 1));
         s_cmdq_n--;
         s_cmd_seq++;
+        s_ack_busy = -1;
         cmd_send_cur();
         s_cmd_t0 = s_cmd_tx = now;
         s_cmd_busy = true;
