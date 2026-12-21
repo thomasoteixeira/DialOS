@@ -34,6 +34,8 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_mac.h"
+#include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -389,7 +391,9 @@ static bool upgrade_header(const char *p, const char *old, const char *hdr)
         while (fgets(line, 512, in)) {
             line[strcspn(line, "\r\n")] = 0;
             if (!line[0]) continue;
-            fprintf(out, "%s%.*s\n", line, extra, ",,,,,,,,");
+            fputs(line, out);
+            for (int k = 0; k < extra; k++) fputc(',', out);
+            fputc('\n', out);
         }
         ok = !ferror(out);
     }
@@ -415,7 +419,7 @@ static void check_header(const char *p, const char *hdr)
 {
     FILE *f = fopen(p, "r");
     if (!f) return;
-    char h[400] = "";
+    char h[640] = "";
     if (!fgets(h, sizeof(h), f)) h[0] = 0;
     fclose(f);
     h[strcspn(h, "\r\n")] = 0;
@@ -745,12 +749,23 @@ static void on_ble(uint8_t d, uint8_t id, const void *data, size_t len, void *ar
     xSemaphoreGive(s_mx);
 }
 
+static bool s_wifi_used; /* the DialCore Wi-Fi monitor fed this point */
+
 static void walk_save(void)
 {
     s_point++;
     char *row = malloc(512);
     if (!row) return;
-    zp_summary_csv(z, &s_res, s_session, s_point, s_loc, now_ms(), s_baseline, "dial", row, 512);
+    /* CSV schema 2 (core): identity of the capture; transport = how the lines came */
+    uint8_t mac[6];
+    char host[20], cap[20], probe[8] = "";
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(host, sizeof(host), "dial-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(cap, sizeof(cap), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    if (s_c6mac_ok) snprintf(probe, sizeof(probe), "%02x%02x%02x", s_c6mac[3], s_c6mac[4], s_c6mac[5]);
+    zp_meta_t m = {s_session, s_point, s_loc, now_ms(), s_baseline, "enow", cap, host,
+                   esp_app_get_description()->version, probe, s_wifi_used ? "dialcore" : ""};
+    zp_summary_csv(z, &s_res, &m, row, 512);
     append("walk_summary.csv", ZP_SUMMARY_HDR, row);
     free(row);
     char p[64];
@@ -760,7 +775,7 @@ static void walk_save(void)
     FILE *f = fopen(p, "a");
     if (f) {
         if (!had) fprintf(f, "%s\n", ZP_DETAIL_HDR);
-        zp_detail_csv(z, s_session, s_point, s_loc, detail_row, f);
+        zp_detail_csv(z, &m, detail_row, f);
         fclose(f);
     }
     load_pontos();
@@ -782,7 +797,8 @@ static void walk_tick(uint32_t now)
     }
     /* wait for the last ED answer (over ESP-NOW it can take ~2 s) */
     if (el >= ZP_WALK_MS && (z->wk_ed_n >= 4 || el >= ZP_WALK_MS + 3000)) {
-        zp_walk_link(z, s_pk - s_wk_pk0, s_lost - s_wk_lost0);
+        zp_walk_link(z, ZP_LINK_ESPNOW, s_pk - s_wk_pk0, s_lost - s_wk_lost0);
+        s_wifi_used = z->wifi_acc_n > 0;
         zp_walk_finish(z, &s_res);
         snprintf(s_res_loc, sizeof(s_res_loc), "%s", s_loc);
         s_have_res = true;
