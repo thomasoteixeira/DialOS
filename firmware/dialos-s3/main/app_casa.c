@@ -628,7 +628,8 @@ static ring_mode_t items_for(const level_t *t)
             else if (c == CAT_ENER) {
                 char b[12];
                 const char *u = pw(s_en.home, b, sizeof(b));
-                snprintf(it.val, sizeof(it.val), "%.5s%s", b, u[0] == 'k' ? "k" : "");
+                if (s_en.home_ok) snprintf(it.val, sizeof(it.val), "%.5s%s", b, u[0] == 'k' ? "k" : "");
+                else snprintf(it.val, sizeof(it.val), "—");
             }
             else if (c == CAT_SEG) {
                 const char *w = "ok";
@@ -729,7 +730,8 @@ static ring_mode_t items_for(const level_t *t)
             switch (p) {
             case EP_NOW:
                 u = pw(s_en.home, b, sizeof(b));
-                snprintf(it.val, sizeof(it.val), "%.5s%s", b, u[0] == 'k' ? "k" : "");
+                if (s_en.home_ok) snprintf(it.val, sizeof(it.val), "%.5s%s", b, u[0] == 'k' ? "k" : "");
+                else snprintf(it.val, sizeof(it.val), "—");
                 break;
             case EP_BAT:
                 if (s_en.has_soc) snprintf(it.val, sizeof(it.val), "%d%%", s_en.soc);
@@ -899,7 +901,7 @@ static void home_center(center_t *c, cat_t cat)
     case CAT_ENER: {
         char t[24];
         pw_text(s_en.home, t, sizeof(t));
-        snprintf(c->sub, sizeof(c->sub), "casa %s", t);
+        snprintf(c->sub, sizeof(c->sub), "casa %s", s_en.home_ok ? t : "—");
         if (s_en.has_pv) {
             pw_text(s_en.pv, t, sizeof(t));
             snprintf(c->sub2, sizeof(c->sub2), "solar %s", t);
@@ -973,8 +975,13 @@ static void energy_center(epage_t p, center_t *c)
     c->color = EPAGES[p].color;
     switch (p) {
     case EP_NOW:
-        u = pw(s_en.home, c->big, sizeof(c->big));
-        snprintf(c->sub, sizeof(c->sub), "%s na casa", u);
+        if (s_en.home_ok) {
+            u = pw(s_en.home, c->big, sizeof(c->big));
+            snprintf(c->sub, sizeof(c->sub), "%s na casa", u);
+        } else {
+            snprintf(c->big, sizeof(c->big), "—");
+            snprintf(c->sub, sizeof(c->sub), "casa: falta uma medição");
+        }
         if (s_en.has_pv) {
             pw_text(s_en.pv, t, sizeof(t));
             snprintf(c->sub2, sizeof(c->sub2), "solar %s", t);
@@ -985,6 +992,10 @@ static void energy_center(epage_t p, center_t *c)
             else if (s_en.grid > 20) snprintf(c->hint, sizeof(c->hint), "importando %s", t);
             else snprintf(c->hint, sizeof(c->hint), "rede parada");
             c->hint_color = s_en.grid > 20 ? C_WARN : C_OK;
+        }
+        if (s_en.partial) {
+            snprintf(c->hint, sizeof(c->hint), "dados parciais: confira no HA");
+            c->hint_color = C_WARN;
         }
         break;
     case EP_BAT:
@@ -1021,19 +1032,30 @@ static void energy_center(epage_t p, center_t *c)
             kwh(s_en.t_imp, b, sizeof(b));
             snprintf(c->hint, sizeof(c->hint), "exportou %.10s · importou %.10s", a, b);
         }
+        if (s_en.today_partial) {
+            snprintf(c->hint, sizeof(c->hint), "parcial: o HA não deu todos os totais");
+            c->hint_color = C_WARN;
+        }
         break;
     case EP_PHASES: {
         int32_t sum = 0;
         size_t l = 0;
+        bool all = true;
         for (int i = 0; i < s_en.n_ph; i++) {
-            sum += s_en.ph[i];
-            u = pw(s_en.ph[i], b, sizeof(b));
+            if (s_en.ph[i] == INT32_MIN) { /* unavailable: its letter stays, no number */
+                all = false;
+                snprintf(b, sizeof(b), "—");
+            } else {
+                sum += s_en.ph[i];
+                u = pw(s_en.ph[i], b, sizeof(b));
+            }
             l += (size_t)snprintf(c->sub + l, sizeof(c->sub) - l, "%s%c %s", i ? " · " : "", 'A' + i, b);
             if (l >= sizeof(c->sub)) break;
         }
         (void)u;
-        pw_text(sum, c->bigt, sizeof(c->bigt));
-        snprintf(c->sub2, sizeof(c->sub2), "%s", sum < 0 ? "negativo = exportando" : "da rede");
+        if (all) pw_text(sum, c->bigt, sizeof(c->bigt));
+        else snprintf(c->bigt, sizeof(c->bigt), "—");
+        snprintf(c->sub2, sizeof(c->sub2), "%s", !all ? "uma fase sem leitura" : sum < 0 ? "negativo = exportando" : "da rede");
         break;
     }
     case EP_LOADS: {

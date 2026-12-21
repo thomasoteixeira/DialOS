@@ -91,13 +91,19 @@ typedef struct {
 #define HA_MAX_LOADS 6
 typedef struct {
     bool ok;                      /* HA has solar, grid or battery in its energy settings */
-    bool has_pv, has_grid, has_bat, has_soc;
-    int32_t pv, grid, bat, home;  /* W; grid > 0 = importing, bat > 0 = discharging, home = sum */
+    bool has_pv, has_grid, has_bat, has_soc; /* every source of that kind known */
+    int32_t pv, grid, bat;        /* W, sums of the sources; grid > 0 = importing, bat > 0 = discharging */
+    bool home_ok;                 /* the house could be computed (all sources known, not negative) */
+    int32_t home;                 /* W, only with home_ok */
+    bool partial;                 /* a source unknown or the numbers do not add up: not shown as exact */
+    uint8_t n_src[3];             /* sources configured: solar, grid, battery */
     int8_t soc;                   /* battery % */
     int n_ph;
-    int32_t ph[3];                /* W per phase of the grid meter */
-    bool has_today;               /* today, as the HA energy dashboard counts it (kWh, NAN = none) */
+    int32_t ph[3];                /* W per phase of the grid meter, INT32_MIN = unknown (keeps its letter) */
+    bool has_today;               /* today, as the HA energy dashboard counts it (kWh, NAN = unknown) */
+    bool today_partial;           /* some of today's statistics unknown */
     float t_pv, t_imp, t_exp, t_bd, t_bc, t_home;
+    int64_t at_us;                /* last live update (esp_timer) */
     int n_loads;
     struct {
         char name[32];

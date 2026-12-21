@@ -135,3 +135,18 @@ tocar música com título longo (aparece com "…").
 **Teste físico (checklist):** toque normal continua igual (apps, anel, desbloqueio); Aprender mão e dizer o
 resultado (se falhar, mandar o JSON de `/api/palm`); com a Casa aberta, cobrir a tela (apaga, nenhuma luz muda);
 desbloquear depois normalmente.
+
+## v0.29.0: energia do HA honesta (D08)
+
+- Todas as fontes de cada tipo (várias redes, inversores ou baterias) são somadas; antes só a primeira contava.
+- Potência no formato novo do HA (`power_config`): sensor normal, invertido ou par entrada/saída.
+- Unidade lida de cada sensor (W, kW, MW); unidade desconhecida ou estado `unknown` vira "sem leitura", nunca 0.
+- "Casa agora" só aparece com todas as fontes conhecidas; faltando uma, mostra "—" e "falta uma medição". Soma
+  negativa (sensores fora de compasso além de 50 W) vira "dados parciais", não 0.
+- Fases mantêm a letra: fase sem leitura aparece "A —" e o total fica "—".
+- Totais de hoje: cada estatística que falha vira desconhecida (não fica o número velho); casa de hoje só com
+  todas; aviso "parcial". Na virada do dia os totais zeram e são pedidos de novo na hora.
+- Conferido o template no HA de Araruama (rede Shelly, solar e bateria GoodWe).
+
+**Teste físico (checklist):** Casa → Energia em Araruama: "agora" bate com o painel de energia do HA; "hoje"
+bate com o HA; desligar um sensor (ou esperar ficar indisponível) mostra "—", não 0.
