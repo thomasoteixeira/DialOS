@@ -23,6 +23,7 @@ typedef enum {
 typedef struct {
     zp_link_t link;
     int enow_ch, work_ch, zb_ch;
+    int zb_ch_c6;       /* the channel the C6 says it is on, last heartbeat (0 = unknown or stale) */
     char probe_ver[16], c6_app[32];
     uint32_t fps;
     float air_pct;

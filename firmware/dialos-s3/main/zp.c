@@ -1111,6 +1111,7 @@ void zp_status(zp_status_t *o)
     o->cmd_fail = s_cmd_fail;
     o->ck_bad = z->ck_bad;
     o->hb_age_ms = now - z->last_hb_ms;
+    o->zb_ch_c6 = o->hb_age_ms < 3000 ? z->hb_ch : 0;
     o->walking = z->walking;
     if (z->walking) {
         uint32_t el = now - z->wk_t0;

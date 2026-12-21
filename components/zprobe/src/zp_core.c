@@ -277,6 +277,8 @@ char zp_line(zp_core_t *z, char *line, uint32_t now)
         z->air_us = n >= 9 ? strtoul(f[8], NULL, 10) : 0;
         z->frames_total += z->fps;
         z->last_hb_ms = now;
+        int hc = atoi(f[2]);
+        z->hb_ch = hc >= 11 && hc <= 26 ? hc : 0;
         if (z->walking) {
             /* 0.9.9: distinct seconds (up_s; a repeat does not count) and a second
                with the probe on another channel adds no frames/airtime */
@@ -290,6 +292,7 @@ char zp_line(zp_core_t *z, char *line, uint32_t now)
                 z->wk_frames += z->fps;
                 z->wk_air += z->air_us;
                 z->wk_h++;
+                if (z->channel >= 11 && !z->hb_ch) z->wk_no_ch++; /* the C6 did not confirm its channel */
             }
         }
     } else if (t == 'N' && n >= 5) {
@@ -391,7 +394,7 @@ void zp_walk_start(zp_core_t *z, uint32_t now)
     z->wk_ed_max = -128;
     z->wifi_acc_pps = z->wifi_acc_n = 0;
     z->wifi_acc_max = -127;
-    z->wk_bad_ch = 0;
+    z->wk_bad_ch = z->wk_no_ch = 0;
     z->wk_last_up = -1;
     z->wk_link_rx = z->wk_link_lost = 0;
 }
@@ -428,6 +431,10 @@ int zp_walk_quality(int secs, int bad_ch, int ed_n, uint32_t link_rx, uint32_t l
     }
     if (ed_n < 3) {
         snprintf(why, n, "ED %d/4", ed_n);
+        return ZP_Q_PARTIAL;
+    }
+    if (!tot) { /* no ESP-NOW count is not 0% loss */
+        snprintf(why, n, "ESP-NOW sem amostra");
         return ZP_Q_PARTIAL;
     }
     if (n) why[0] = 0;
@@ -568,7 +575,7 @@ void zp_walk_finish(zp_core_t *z, zp_result_t *r)
     int link = clampi((r->best + 95) * 60 / 45, 0, 60);
     int red = (r->routers_ok < 4 ? r->routers_ok : 4) * 10;
     r->score = link + red;
-    r->quality = zp_walk_quality(r->secs, z->wk_bad_ch, z->wk_ed_n, z->wk_link_rx, z->wk_link_lost, r->why,
+    r->quality = zp_walk_quality(r->secs, z->wk_bad_ch + z->wk_no_ch, z->wk_ed_n, z->wk_link_rx, z->wk_link_lost, r->why,
                                  sizeof(r->why));
     if (r->quality == ZP_Q_INVALID) r->score = -1;
     /* no Wi-Fi monitor: interference is ED only; noted, quality unchanged */

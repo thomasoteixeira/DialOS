@@ -89,6 +89,7 @@ typedef struct {
     uint32_t fps, aps, frames_total, air_us;
     int c6_wch;
     uint32_t last_hb_ms;
+    int hb_ch;                    /* Zigbee channel the C6 says it is on (0 = it did not say) */
     char nstate[12];
     int ed_last_p50, ed_last_busy;
     int ed[27], ed_avg[27];
@@ -108,6 +109,7 @@ typedef struct {
     int wifi_acc_max;
     int wifi_ch;
     int wk_bad_ch;                /* heartbeats with the probe on another channel */
+    int wk_no_ch;                 /* heartbeats without the channel: not confirmed */
     uint32_t wk_link_rx, wk_link_lost; /* ESP-NOW packets during the walk (zp_walk_link) */
 } zp_core_t;
 

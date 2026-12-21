@@ -157,6 +157,20 @@ int ha_rooms(int house, ha_room_t *out, int max);
 void ha_watch_lights(int house, const char *const *area_ids, int n);
 void ha_unwatch(int house);
 bool ha_watch_ready(int house);
+/* Telemetry of one house since boot (GET /api/metrics). */
+typedef struct {
+    int conn;                  /* ha_conn_t */
+    bool synced;
+    uint32_t connects, drops;  /* auth_ok, then connections lost */
+    uint32_t msgs;             /* messages from HA */
+    uint32_t calls, call_err;  /* commands sent; HA answered an error */
+    uint32_t call_lost;        /* no answer, connection lost, not sent or held too long */
+    uint32_t reply_ms_avg, reply_ms_max;
+    uint32_t online_s;         /* since the last auth_ok, 0 = offline */
+    uint32_t stack_free;       /* engine task, bytes never used */
+} ha_stats_t;
+void ha_stats(int house, ha_stats_t *out);
+
 /* Copy of the energy numbers; false when HA has no energy dashboard. */
 bool ha_energy(int house, ha_energy_t *out);
 /* The camera list (read at connect and on ha_refresh); returns the count. */

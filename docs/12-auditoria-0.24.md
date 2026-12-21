@@ -158,3 +158,23 @@ bate com o HA; desligar um sensor (ou esperar ficar indisponível) mostra "—",
 - Sem monitor Wi-Fi: `quality_why` ganha "sem Wi-Fi" (qualidade não muda).
 - Checksum obrigatório depois da 1ª linha com `*XX` (zera ao trocar de sonda).
 - Testes de host novos em `tests/zprobe`.
+
+## v0.30.0: ZProbe com canal confirmado, câmeras com limites e telemetria (D15/D25, D07, D18)
+
+- **D15/D25 (ZProbe):** o canal só conta como certo quando o próprio C6 diz, no batimento, que está nele; a
+  tela Link mostra "C6 em outro canal" ou "canal não confirmado" e não fica "pronto para medir". Batimento sem
+  canal durante a medição conta como não confirmado (captura inválida). Sem contagem de ESP-NOW a perda aparece
+  "—" e a captura fica "parcial: ESP-NOW sem amostra" (não é 0%). Junto com a v0.29.1 da outra sessão
+  (segundos distintos, linhas de outro canal descartadas).
+- **D07 (câmeras):** imagem de origem até 8192 px por lado; o quadro fica no máximo da largura pedida e 2× de
+  altura; só decodifica com folga de 512 kB de PSRAM ("pouca memória: imagem pulada"); confere o tamanho
+  decodificado; JPEG precisa começar e terminar certo (imagem cortada é recusada); a imagem inteira tem 10 s.
+  Ritmo adaptativo: espera o mesmo tempo que a câmera levou (entre ~8 e 1 quadro/s; 1/s com PSRAM curta). O
+  cache de imagens do LVGL está desligado (`LV_CACHE_DEF_SIZE=0`), então não há quadro velho em cache.
+- **D18 (telemetria):** `GET /api/metrics` ganhou, por casa: estado, conexões, quedas, mensagens, comandos
+  enviados/erro/perdidos, tempo de resposta médio e máximo, tempo online e pilha livre da tarefa; câmeras:
+  quadros, erros, pulos por memória, tempo médio/máximo e pilha; PSRAM livre/mínimo/maior bloco.
+
+**Teste físico (checklist):** ZProbe → Link com o C6 no canal certo ("pronto") e trocando o canal no C6
+("C6 em outro canal"); câmera ao vivo por 10 min (sem travar, sem "pouca memória"); abrir `/api/metrics` e
+me mandar o JSON depois de um dia de uso.

@@ -208,9 +208,10 @@ static void update_main(const zp_status_t *s)
     default:
         if (s->link == ZP_OK || s->link == ZP_STAY1) {
             uint32_t tot = s->enow_pk + s->enow_lost;
-            unsigned loss = tot ? (unsigned)(s->enow_lost * 100 / tot) : 0;
-            if (s->mon_on) snprintf(b, sizeof(b), "perda %u%% · Wi-Fi %d p/s", loss, s->wifi_pps);
-            else snprintf(b, sizeof(b), "perda %u%% · canal %d", loss, s->enow_ch);
+            char ls[8] = "—"; /* no sample is not 0% */
+            if (tot) snprintf(ls, sizeof(ls), "%u%%", (unsigned)(s->enow_lost * 100 / tot));
+            if (s->mon_on) snprintf(b, sizeof(b), "perda %s · Wi-Fi %d p/s", ls, s->wifi_pps);
+            else snprintf(b, sizeof(b), "perda %s · canal %d", ls, s->enow_ch);
         } else {
             snprintf(b, sizeof(b), "ESP-NOW pelo DialCore");
         }
@@ -559,7 +560,8 @@ static void update_link(const zp_status_t *s)
     int loss = rx + lost ? (int)(100 * lost / (rx + lost)) : -1;
     bool up = s->link == ZP_OK || s->link == ZP_STAY1;
     bool hb = up && s->hb_age_ms < 2500;
-    bool chan = up && s->zb_ch >= 11;
+    /* the channel counts only when the C6 itself says it is on it */
+    bool chan = up && s->zb_ch >= 11 && s->zb_ch_c6 == s->zb_ch;
     char b[64];
 
     lv_color_t c_link = up ? DIAL_COLOR_OK : s->link == ZP_NO_CORE ? DIAL_COLOR_BAD : DIAL_COLOR_WARN;
@@ -577,8 +579,12 @@ static void update_link(const zp_status_t *s)
         lv_label_set_text(s_lk_verdict, "pronto para medir");
         lv_obj_set_style_text_color(s_lk_verdict, DIAL_COLOR_OK, 0);
     } else {
-        lv_label_set_text(s_lk_verdict, !up ? "C6 não conectado" : !hb ? "C6 calado" : loss > 10 ? "perdendo pacotes"
-                                                                                                 : "aguarde...");
+        lv_label_set_text(s_lk_verdict, !up                       ? "C6 não conectado"
+                                        : !hb                     ? "C6 calado"
+                                        : !chan && s->zb_ch_c6    ? "C6 em outro canal"
+                                        : !chan                   ? "canal não confirmado"
+                                        : loss > 10               ? "perdendo pacotes"
+                                                                  : "aguarde...");
         lv_obj_set_style_text_color(s_lk_verdict, up ? DIAL_COLOR_WARN : DIAL_COLOR_BAD, 0);
     }
     if (up) {
@@ -590,8 +596,14 @@ static void update_link(const zp_status_t *s)
         lv_label_set_text(s_lk_l1, link_text(s, t, sizeof(t)));
     }
     if (up)
-        snprintf(b, sizeof(b), "sinal há %u,%u s · Zigbee %d", (unsigned)(s->hb_age_ms / 1000),
-                 (unsigned)(s->hb_age_ms % 1000 / 100), s->zb_ch);
+    {
+        char zc[24];
+        if (s->zb_ch_c6 == s->zb_ch) snprintf(zc, sizeof(zc), "Zigbee %d", s->zb_ch);
+        else if (s->zb_ch_c6) snprintf(zc, sizeof(zc), "Zigbee %d (C6 no %d)", s->zb_ch, s->zb_ch_c6);
+        else snprintf(zc, sizeof(zc), "Zigbee %d (?)", s->zb_ch);
+        snprintf(b, sizeof(b), "sinal há %u,%u s · %s", (unsigned)(s->hb_age_ms / 1000),
+                 (unsigned)(s->hb_age_ms % 1000 / 100), zc);
+    }
     else snprintf(b, sizeof(b), "ESP-NOW pelo DialCore");
     lv_label_set_text(s_lk_l2, b);
     snprintf(b, sizeof(b), "C6 %s · Wi-Fi %s", s->probe_ver[0] ? s->probe_ver : "?",

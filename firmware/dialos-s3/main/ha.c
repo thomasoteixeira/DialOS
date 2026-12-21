@@ -155,6 +155,10 @@ typedef struct {
     } en_stat[EN_STATS];
     int n_en_stat;
     int en_stat_day;
+    /* telemetry (ha_stats) */
+    uint32_t st_connects, st_drops, st_msgs, st_calls, st_err, st_lost, st_rn, st_rmax;
+    uint64_t st_rsum;
+    int64_t st_online_us;
     char en_loads[HA_MAX_LOADS][64];
     int n_en_loads;
     int64_t en_stat_us;
@@ -1256,6 +1260,7 @@ static int energy_stat_index(house_t *h, int id)
 
 static void on_message(house_t *h, const char *data, size_t len)
 {
+    h->st_msgs++;
     cJSON *m = cJSON_ParseWithLength(data, len);
     if (!m) return;
     const cJSON *type = cJSON_GetObjectItem(m, "type");
@@ -1276,6 +1281,8 @@ static void on_message(house_t *h, const char *data, size_t len)
         snprintf(msg, sizeof(msg), "conectado%s%s", cJSON_IsString(v) ? " · HA " : "",
                  cJSON_IsString(v) ? v->valuestring : "");
         h->epoch++;
+        h->st_connects++;
+        h->st_online_us = esp_timer_get_time();
         set_conn(h, HA_ONLINE, msg);
         ESP_LOGI(TAG, "%s: %s", s_names[h->house], msg);
         h->meta_failed = false;
@@ -1299,7 +1306,13 @@ static void on_message(house_t *h, const char *data, size_t len)
     } else if (!strcmp(t, "result")) {
         bool ok = cJSON_IsTrue(cJSON_GetObjectItem(m, "success"));
         for (int i = 0; id && i < HA_INFLIGHT; i++) {
-            if (h->inflight[i].id == id) h->inflight[i].id = 0; /* answered (an error is reported below) */
+            if (h->inflight[i].id != id) continue;
+            h->inflight[i].id = 0; /* answered (an error is reported below) */
+            uint32_t ms = (uint32_t)((esp_timer_get_time() - h->inflight[i].t) / 1000);
+            h->st_rsum += ms;
+            h->st_rn++;
+            if (ms > h->st_rmax) h->st_rmax = ms;
+            if (!ok) h->st_err++;
         }
         int si = energy_stat_index(h, id);
         if (ok && id && id == h->en_prefs_id) on_energy_prefs(h, cJSON_GetObjectItem(m, "result"));
@@ -1363,8 +1376,11 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         bool lost = false;
         for (int i = 0; i < HA_INFLIGHT; i++) {
             lost |= h->inflight[i].id != 0;
+            h->st_lost += h->inflight[i].id != 0;
             h->inflight[i].id = 0;
         }
+        if (h->st_online_us) h->st_drops++;
+        h->st_online_us = 0;
         xSemaphoreGiveRecursive(h->proto);
         if (lost) report(h, "a conexão caiu: confira se o comando foi feito");
         if (h->conn != HA_AUTH_FAILED) {
@@ -1458,10 +1474,12 @@ static void send_call(house_t *h, cmd_t *c)
     cmd_free(c);
     if (ws_send(h, m) < 0) {
         free(m);
+        h->st_lost++;
         report(h, "falha ao enviar: não foi feito");
         return;
     }
     free(m);
+    h->st_calls++;
     /* followed until HA answers: its error is shown, no answer is reported */
     int slot = 0;
     for (int i = 0; i < HA_INFLIGHT; i++) {
@@ -1528,6 +1546,7 @@ static void expire(house_t *h)
         if (now - h->held[i].t_us > HA_HOLD_US) {
             cmd_free(&h->held[i]);
             dropped++;
+            h->st_lost++;
         } else {
             h->held[k++] = h->held[i];
         }
@@ -1539,6 +1558,7 @@ static void expire(house_t *h)
         if (h->inflight[i].id && now - h->inflight[i].t > HA_REPLY_US) {
             h->inflight[i].id = 0;
             late = true;
+            h->st_lost++;
         }
     }
     if (late) report(h, "o HA não respondeu: confira se foi feito");
@@ -1998,7 +2018,8 @@ static esp_err_t cam_get(const char *url, const char *auth, uint8_t **jpeg, size
     if (total > HA_JPEG_MAX) return ESP_ERR_INVALID_SIZE;
     size_t got = 0, cap = total > 0 ? (size_t)total : 128 * 1024;
     uint8_t *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-    while (buf) {
+    int64_t until = esp_timer_get_time() + 10000000; /* the whole image, not each read */
+    while (buf && esp_timer_get_time() < until) {
         if (got == cap) { /* chunked: grow */
             if (cap >= HA_JPEG_MAX) break;
             size_t nc = cap * 2 > HA_JPEG_MAX ? HA_JPEG_MAX : cap * 2;
@@ -2015,6 +2036,13 @@ static esp_err_t cam_get(const char *url, const char *auth, uint8_t **jpeg, size
     if (!buf || !got || (total > 0 && got != (size_t)total) || !esp_http_client_is_complete_data_received(cl)) {
         free(buf);
         return ESP_FAIL;
+    }
+    /* a JPEG: starts with SOI and ends with EOI (a cut image would decode as garbage) */
+    bool eoi = false;
+    for (size_t i = got > 32 ? got - 32 : 0; i + 1 < got; i++) eoi |= buf[i] == 0xFF && buf[i + 1] == 0xD9;
+    if (got < 4 || buf[0] != 0xFF || buf[1] != 0xD8 || !eoi) {
+        free(buf);
+        return ESP_ERR_INVALID_SIZE;
     }
     *jpeg = buf;
     *len = got;
@@ -2070,4 +2098,24 @@ esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, s
     free(auth);
     free(url);
     return r;
+}
+
+void ha_stats(int house, ha_stats_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    if (house < 0 || house >= HA_HOUSES) return;
+    house_t *h = &s_h[house];
+    o->conn = h->conn;
+    o->synced = h->synced;
+    o->connects = h->st_connects;
+    o->drops = h->st_drops;
+    o->msgs = h->st_msgs;
+    o->calls = h->st_calls;
+    o->call_err = h->st_err;
+    o->call_lost = h->st_lost;
+    o->reply_ms_avg = h->st_rn ? (uint32_t)(h->st_rsum / h->st_rn) : 0;
+    o->reply_ms_max = h->st_rmax;
+    int64_t on = h->st_online_us;
+    o->online_s = on ? (uint32_t)((esp_timer_get_time() - on) / 1000000) : 0;
+    o->stack_free = h->task ? (uint32_t)uxTaskGetStackHighWaterMark(h->task) : 0;
 }

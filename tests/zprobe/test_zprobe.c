@@ -87,6 +87,7 @@ int main(void)
     CHECK(z.h[idx[0]].a == 0x0000 && z.h[idx[2]].a == 0x1bc9);
 
     zp_result_t r;
+    zp_walk_link(&z, 600, 0); /* ESP-NOW counted: no sample would be partial */
     zp_walk_finish(&z, &r);
     /* best -60: link = 35*60/45 = 46; routers >= -80: coordinator + d1d5 = 2 -> 20 (the mmW at -85 is not) */
     CHECK(r.best == -60 && r.second == -75 && r.coord == -60);
@@ -150,6 +151,7 @@ int main(void)
     CHECK(feed("R,15,7777,238b,3,-50,-48,200,2,0,90", 231000) == 0);
     CHECK(feed("D,25,-300,200,238b,7777,0000,7777,0000,30,0,0,40", 231000) == 0);
     zp_walk_wifi(&z, 50, -70);
+    zp_walk_link(&z, 300, 0);
     zp_walk_finish(&z, &r);
     CHECK(r.quality == ZP_Q_OK && r.secs == 30 && !strcmp(r.why, ""));
 
@@ -160,7 +162,16 @@ int main(void)
     char why[32];
     CHECK(zp_walk_quality(30, 0, 4, 80, 20, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ESP-NOW perdeu 20%"));
     CHECK(zp_walk_quality(30, 0, 1, 0, 0, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ED 1/4"));
-    CHECK(zp_walk_quality(30, 2, 4, 0, 0, why, sizeof(why)) == ZP_Q_OK);
+    CHECK(zp_walk_quality(30, 2, 4, 0, 0, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ESP-NOW sem amostra"));
+    CHECK(zp_walk_quality(30, 2, 4, 100, 0, why, sizeof(why)) == ZP_Q_OK);
+    /* heartbeats that do not say the channel: not confirmed, no score */
+    zp_walk_start(&z, 300000);
+    for (int s = 0; s < 30; s++) CHECK(feed("H,0.7.1,0,100,0,3,40,13,20000", 300000 + s * 1000) == 'H');
+    for (int k = 0; k < 4; k++) CHECK(feed("I,25,40,-88,-90,-80,-75,5", 330000) == 'I');
+    zp_walk_link(&z, 100, 0);
+    zp_walk_finish(&z, &r);
+    CHECK(r.quality == ZP_Q_INVALID && z.hb_ch == 0);
+    CHECK(feed("H,0.7.1,25,100,0,3,40,13,20000", 340000) == 'H' && z.hb_ch == 25);
     CHECK(!strcmp(zp_quality_text(ZP_Q_INVALID), "invalida"));
 
     /* unknown device gets a label; beacon makes it a router */

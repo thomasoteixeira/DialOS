@@ -26,3 +26,11 @@ bool cam_take(cam_frame_t *f);
 void cam_error(char *out, int n);
 /* Stop: the task ends after the fetch in progress and drops what it has. */
 void cam_stop(void);
+
+/* Telemetry since boot (GET /api/metrics). */
+typedef struct {
+    uint32_t frames, fetch_err, decode_err, mem_skip;
+    uint32_t fetch_ms_avg, fetch_ms_max;
+    uint32_t stack_free; /* bytes never used, 0 = not running */
+} cam_stats_t;
+void cam_stats(cam_stats_t *out);

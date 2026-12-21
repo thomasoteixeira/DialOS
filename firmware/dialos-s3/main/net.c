@@ -49,6 +49,7 @@
 #include "metrics.h"
 #include "power.h"
 #include "ha.h"
+#include "casa_cam.h"
 #include "esp_system.h"
 #include "pin.h"
 #include "link.h"
@@ -896,6 +897,39 @@ static esp_err_t h_metrics(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "internal_slope_bph", m.internal_slope);
     cJSON_AddNumberToObject(o, "psram_slope_bph", m.psram_slope);
     cJSON_AddNumberToObject(o, "internal_min", m.internal_min);
+    cJSON_AddNumberToObject(o, "internal_largest", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(o, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddNumberToObject(o, "psram_min", heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddNumberToObject(o, "psram_largest", heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    cJSON *hs = cJSON_AddArrayToObject(o, "houses");
+    for (int i = 0; i < HA_HOUSES; i++) {
+        ha_stats_t st;
+        ha_stats(i, &st);
+        cJSON *x = cJSON_CreateObject();
+        cJSON_AddNumberToObject(x, "conn", st.conn);
+        cJSON_AddBoolToObject(x, "synced", st.synced);
+        cJSON_AddNumberToObject(x, "online_s", st.online_s);
+        cJSON_AddNumberToObject(x, "connects", st.connects);
+        cJSON_AddNumberToObject(x, "drops", st.drops);
+        cJSON_AddNumberToObject(x, "msgs", st.msgs);
+        cJSON_AddNumberToObject(x, "calls", st.calls);
+        cJSON_AddNumberToObject(x, "call_err", st.call_err);
+        cJSON_AddNumberToObject(x, "call_lost", st.call_lost);
+        cJSON_AddNumberToObject(x, "reply_ms_avg", st.reply_ms_avg);
+        cJSON_AddNumberToObject(x, "reply_ms_max", st.reply_ms_max);
+        cJSON_AddNumberToObject(x, "stack_free", st.stack_free);
+        cJSON_AddItemToArray(hs, x);
+    }
+    cam_stats_t cs;
+    cam_stats(&cs);
+    cJSON *c = cJSON_AddObjectToObject(o, "cam");
+    cJSON_AddNumberToObject(c, "frames", cs.frames);
+    cJSON_AddNumberToObject(c, "fetch_err", cs.fetch_err);
+    cJSON_AddNumberToObject(c, "decode_err", cs.decode_err);
+    cJSON_AddNumberToObject(c, "mem_skip", cs.mem_skip);
+    cJSON_AddNumberToObject(c, "fetch_ms_avg", cs.fetch_ms_avg);
+    cJSON_AddNumberToObject(c, "fetch_ms_max", cs.fetch_ms_max);
+    cJSON_AddNumberToObject(c, "stack_free", cs.stack_free);
     EXT_RAM_BSS_ATTR static metrics_sample_t v[METRICS_SAMPLES];
     int k = metrics_samples(v, METRICS_SAMPLES);
     cJSON *a = cJSON_AddArrayToObject(o, "samples"); /* [min, internal, psram, largest] */
@@ -906,7 +940,6 @@ static esp_err_t h_metrics(httpd_req_t *req)
     return send_json(req, o);
 }
 
-/* The battery log (power.h): [min, mV, %x10, dark %, saving %] every 5 min. */
 static esp_err_t h_palm(httpd_req_t *req)
 {
     char b[640];
@@ -915,6 +948,7 @@ static esp_err_t h_palm(httpd_req_t *req)
     return httpd_resp_sendstr(req, b);
 }
 
+/* The battery log (power.h): [min, mV, %x10, dark %, saving %] every 5 min. */
 static esp_err_t h_power(httpd_req_t *req)
 {
     power_log_t *l = malloc(POWER_LOG_N * sizeof(*l));

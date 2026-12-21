@@ -24,6 +24,8 @@ static int s_want_w;
 static cam_frame_t s_frame; /* newest decoded, not taken yet */
 static char s_err[48];
 static uint32_t s_gen; /* bumped when the camera or the house changes */
+static cam_stats_t s_st;
+static uint64_t s_st_sum;
 
 static void lock(void)
 {
@@ -48,33 +50,43 @@ static void set_err(uint32_t gen, const char *m)
 #define CAM_WORK 8192
 static uint8_t *s_work;
 
-static bool decode(uint8_t *jpg, size_t len, int max_w, cam_frame_t *f)
+/* Limits, whatever the camera sends: the source at most 8192 px a side, the
+ * frame at most max_w wide and 2 max_w tall, and enough PSRAM left after it. */
+#define SRC_MAX 8192
+#define PSRAM_SPARE (512 * 1024)
+
+static esp_err_t decode(uint8_t *jpg, size_t len, int max_w, cam_frame_t *f)
 {
     if (!s_work) s_work = heap_caps_malloc(CAM_WORK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!s_work) s_work = heap_caps_malloc(CAM_WORK, MALLOC_CAP_SPIRAM);
-    if (!s_work) return false;
+    if (!s_work) return ESP_ERR_NO_MEM;
+    if (max_w < 16) max_w = 16;
     esp_jpeg_image_cfg_t cfg = {.indata = jpg, .indata_size = len, .out_format = JPEG_IMAGE_FORMAT_RGB565,
                                 .advanced = {.working_buffer = s_work, .working_buffer_size = CAM_WORK}};
     esp_jpeg_image_output_t info;
-    if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK || !info.width || !info.height) return false;
+    if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK || !info.width || !info.height) return ESP_FAIL;
+    if (info.width > SRC_MAX || info.height > SRC_MAX) return ESP_ERR_INVALID_SIZE;
     int s = 0;
-    while (s < 3 && (info.width >> s) > max_w) s++;
+    while (s < 3 && ((info.width >> s) > max_w || (info.height >> s) > 2 * max_w)) s++;
+    int w = info.width >> s, h = info.height >> s;
+    if (!w || !h || w > max_w || h > 2 * max_w) return ESP_ERR_INVALID_SIZE; /* 1/8 is the decoder's limit */
     cfg.out_scale = (esp_jpeg_image_scale_t)s;
-    int div = 1 << s;
-    size_t need = (size_t)(info.width / div) * (info.height / div) * 2;
+    size_t need = (size_t)w * h * 2;
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < need + PSRAM_SPARE) return ESP_ERR_NO_MEM;
     uint8_t *px = heap_caps_malloc(need, MALLOC_CAP_SPIRAM);
-    if (!px) return false;
+    if (!px) return ESP_ERR_NO_MEM;
     cfg.outbuf = px;
     cfg.outbuf_size = need;
     esp_jpeg_image_output_t out;
-    if (esp_jpeg_decode(&cfg, &out) != ESP_OK) {
+    /* what came out must be what was planned (the buffer was sized for it) */
+    if (esp_jpeg_decode(&cfg, &out) != ESP_OK || out.width != w || out.height != h) {
         free(px);
-        return false;
+        return ESP_FAIL;
     }
     f->px = px;
-    f->w = (uint16_t)(info.width / div);
-    f->h = (uint16_t)(info.height / div);
-    return true;
+    f->w = (uint16_t)w;
+    f->h = (uint16_t)h;
+    return ESP_OK;
 }
 
 static void cam_task(void *arg)
@@ -113,19 +125,28 @@ static void cam_task(void *arg)
         uint8_t *jpg;
         size_t len;
         esp_err_t r = ha_camera_jpeg(house, id, w, &jpg, &len);
+        uint32_t fms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
         if (r != ESP_OK) {
-            set_err(gen, r == ESP_ERR_INVALID_STATE ? "sem acesso à câmera" : "câmera não respondeu");
+            s_st.fetch_err++;
+            set_err(gen, r == ESP_ERR_INVALID_STATE ? "sem acesso à câmera"
+                         : r == ESP_ERR_INVALID_SIZE ? "imagem cortada ou grande demais" : "câmera não respondeu");
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
         cam_frame_t f = {0};
-        bool ok = decode(jpg, len, w, &f);
+        esp_err_t dr = decode(jpg, len, w, &f);
         free(jpg);
-        if (!ok) {
-            set_err(gen, "imagem inválida");
+        if (dr != ESP_OK) {
+            if (dr == ESP_ERR_NO_MEM) s_st.mem_skip++;
+            else s_st.decode_err++;
+            set_err(gen, dr == ESP_ERR_NO_MEM ? "pouca memória: imagem pulada"
+                         : dr == ESP_ERR_INVALID_SIZE ? "imagem grande demais" : "imagem inválida");
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
+        s_st.frames++;
+        s_st_sum += fms;
+        if (fms > s_st.fetch_ms_max) s_st.fetch_ms_max = fms;
         snprintf(f.id, sizeof(f.id), "%s", id);
         f.house = (int8_t)house;
         f.at_us = esp_timer_get_time();
@@ -139,11 +160,14 @@ static void cam_task(void *arg)
         }
         unlock();
         ESP_LOGD(TAG, "%s %dx%d in %d ms", id, f.w, f.h, (int)((esp_timer_get_time() - t0) / 1000));
-        /* live: the next frame right away (on the same connection), at most
-         * ~8 per second so HA and the camera are not hammered */
+        /* live, adaptive: the next frame after as long again as this one took
+         * (a slow camera or HA is not hammered), between ~8 and 1 per second;
+         * 1 per second when PSRAM runs short */
         int64_t dt = esp_timer_get_time() - t0;
-        if (dt < 125000) vTaskDelay(pdMS_TO_TICKS((125000 - dt) / 1000));
-        else vTaskDelay(1); /* let the UI task draw */
+        int64_t gap = dt < 125000 ? 125000 - dt : dt;
+        if (gap > 1000000) gap = 1000000;
+        if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 2 * PSRAM_SPARE) gap = 1000000;
+        vTaskDelay(gap >= 1000 ? pdMS_TO_TICKS(gap / 1000) : 1); /* and the UI task draws */
     }
 }
 
@@ -216,4 +240,12 @@ void cam_stop(void)
     s_run = false;
     s_want[0] = 0;
     unlock();
+}
+
+void cam_stats(cam_stats_t *o)
+{
+    *o = s_st;
+    o->fetch_ms_avg = s_st.frames ? (uint32_t)(s_st_sum / s_st.frames) : 0;
+    TaskHandle_t t = s_task;
+    o->stack_free = t ? (uint32_t)uxTaskGetStackHighWaterMark(t) : 0;
 }
