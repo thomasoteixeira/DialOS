@@ -9,7 +9,7 @@ código** (falta teste físico quando depende de hardware), **parcial**, **abert
 |---|---|
 | v0.24.1 | D19, D23, D24, D21, D01 (token), D13, D14, D16 (inércia), D17 (toast, silenciar), D06 |
 | v0.25 | D05, D04, D03, D22, D09 (Casa confiável), D01 (mesmo site) |
-| v0.25.x | revisão do design system (Ajustes primeiro), D01 (confirmação no Dial) |
+| v0.25.2 | revisão do design system (Ajustes primeiro), D01 (confirmação no Dial) |
 | v0.26 | D20 (contrato de energia S3 ↔ DialCore) |
 | depois | D10–D12, D08, D15/D25, D07, D18 |
 
@@ -69,7 +69,15 @@ tirar (o % deve começar perto de 100); Mesa só com toques por 12 min na bateri
 sincronizar, ou avisar); apagar um cômodo com grupo de luzes (cada luz uma vez); com o alarme aberto, mudar o
 estado pelo HA (as opções fecham); tela apagada com a Casa aberta por 2 min e acender (reconecta).
 
-## v0.25.1: Ajustes em anel e confirmação no Dial
+## v0.25.1: ZProbe com uma sonda só (par da zigbee-probe v0.9.6)
+
+- O ZProbe fica com a sonda (MAC) que ouviu primeiro: linhas, `A` e `Y` de outra sonda são ignorados.
+  Outra sonda só entra se a nossa ficar 20 s calada.
+- Sonda 0.9.6+ obedece a um controlador por vez (Cardputer ou Dial). Se o outro for o dono, o comando
+  volta `Y` e o Dial avisa "sonda ocupada por outro controlador". O dono perde a vez com 12 s sem KA.
+- Sonda antiga (< 0.9.6) continua funcionando como antes.
+
+## v0.25.2: Ajustes em anel e confirmação no Dial
 
 - **Design system:** Ajustes deixou a lista longa e segue o padrão de anel dos outros apps
   (`ui_ring_menu`): 5 grupos (Tela, Relógio, Knob, Energia, Sistema), cada um abre um anel com os itens; o
