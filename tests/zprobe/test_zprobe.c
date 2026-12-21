@@ -1,4 +1,4 @@
-/* Host tests for the ZProbe core: real line formats from the c6-probe and
+/* Host tests for the ZProbe core (canonical: zigbee-probe/core): real line formats from the c6-probe and
  * the Cardputer rules (score 60 + 40, interference, CSV columns). */
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,7 +87,7 @@ int main(void)
     CHECK(z.h[idx[0]].a == 0x0000 && z.h[idx[2]].a == 0x1bc9);
 
     zp_result_t r;
-    zp_walk_link(&z, 600, 0); /* ESP-NOW counted: no sample would be partial */
+    zp_walk_link(&z, ZP_LINK_ESPNOW, 600, 0); /* ESP-NOW counted: no sample would be partial */
     zp_walk_finish(&z, &r);
     /* best -60: link = 35*60/45 = 46; routers >= -80: coordinator + d1d5 = 2 -> 20 (the mmW at -85 is not) */
     CHECK(r.best == -60 && r.second == -75 && r.coord == -60);
@@ -103,14 +103,16 @@ int main(void)
     CHECK(zp_interf_score(-80, -127, 0, false) == 60);
     CHECK(zp_interf_score(-128, -40, 500, true) == 100);
 
-    char row[400];
-    zp_summary_csv(&z, &r, 3, 7, "Cozinha", 123456, true, "dial", row, sizeof(row));
+    char row[600];
+    zp_meta_t m = {3, 7, "Cozinha", 123456, true, "enow", "0a1b2c3d4e5f6071", "dial-a1b2c3", "0.30.1", "c6:d1:e2",
+                   "dialcore"};
+    zp_summary_csv(&z, &r, &m, row, sizeof(row));
     CHECK(commas(row) == commas(ZP_SUMMARY_HDR));
-    CHECK(!strncmp(row, "3,7,Cozinha,123456,baseline,dial,66,3,2,1,-60,COORDENADOR,-75,Escrit Int,-60,", 76));
+    CHECK(!strncmp(row, "3,7,Cozinha,123456,baseline,enow,66,3,2,1,-60,COORDENADOR,-75,Escrit Int,-60,", 76));
     CHECK(r.quality == ZP_Q_OK && r.why[0] == 0);
-    CHECK(strstr(row, ",21,ok,") && row[strlen(row) - 1] == ',');
+    CHECK(strstr(row, ",21,ok,,2,0a1b2c3d4e5f6071,dial-a1b2c3,0.30.1,c6:d1:e2,0.7.1," ZP_CORE_VERSION ",25,238b,dialcore,"));
     int rows = 0;
-    zp_detail_csv(&z, 3, 7, "Cozinha", emit_count, &rows);
+    zp_detail_csv(&z, &m, emit_count, &rows);
     CHECK(rows == 3);
 
     /* capture quality: a dropped link is not a dead spot */
@@ -118,7 +120,9 @@ int main(void)
     for (int s = 0; s < 10; s++) CHECK(feed("H,0.7.1,25,100,0,3,40,13,20000", 50000 + s * 1000) == 'H');
     zp_walk_finish(&z, &r);
     CHECK(r.quality == ZP_Q_INVALID && r.score == -1 && !strcmp(r.why, "link 10/30 s"));
-    zp_summary_csv(&z, &r, 3, 8, "Sala", 1, true, "dial", row, sizeof(row));
+    zp_meta_t m2 = {3, 8, "Sala, \"grande\"", 1, true, "cabo", "x", "cardputer-1", "0.9.10", "", ""};
+    zp_summary_csv(&z, &r, &m2, row, sizeof(row));
+    CHECK(!strncmp(row, "3,8,Sala   grande ,1,", 20));
     CHECK(commas(row) == commas(ZP_SUMMARY_HDR) && strstr(row, ",invalida,link 10/30 s"));
     zp_walk_start(&z, 90000);
     for (int s = 0; s < 30; s++) CHECK(feed("H,0.7.1,15,100,0,3,40,13,20000", 90000 + s * 1000) == 'H');
@@ -127,7 +131,7 @@ int main(void)
     zp_walk_start(&z, 130000);
     for (int s = 0; s < 25; s++) CHECK(feed("H,0.7.1,25,100,0,3,40,13,20000", 130000 + s * 1000) == 'H');
     for (int k = 0; k < 4; k++) CHECK(feed("I,25,40,-88,-90,-80,-75,5", 160000) == 'I');
-    zp_walk_link(&z, 100, 2);
+    zp_walk_link(&z, ZP_LINK_ESPNOW, 100, 2);
     zp_walk_finish(&z, &r);
     CHECK(r.quality == ZP_Q_PARTIAL && r.score >= 0 && !strcmp(r.why, "link 25/30 s; sem Wi-Fi"));
 
@@ -151,24 +155,39 @@ int main(void)
     CHECK(feed("R,15,7777,238b,3,-50,-48,200,2,0,90", 231000) == 0);
     CHECK(feed("D,25,-300,200,238b,7777,0000,7777,0000,30,0,0,40", 231000) == 0);
     zp_walk_wifi(&z, 50, -70);
-    zp_walk_link(&z, 300, 0);
+    zp_walk_link(&z, ZP_LINK_ESPNOW, 300, 0);
     zp_walk_finish(&z, &r);
     CHECK(r.quality == ZP_Q_OK && r.secs == 30 && !strcmp(r.why, ""));
+
+    /* audit 20/12, test 2: the same heartbeat 30 times, ED on another channel
+       with one sample, a frame from another channel -> not a valid point */
+    zp_walk_start(&z, 400000);
+    for (int s = 0; s < 30; s++) CHECK(feed("H,0.9.9,25,1234,0,0,1,13,1000,77,0,0", 400000) == 'H');
+    for (int k = 0; k < 4; k++) CHECK(feed("I,11,1,-90,-90,-90,-90,0", 400000) == 'I');
+    CHECK(feed("D,11,-55,100,238b,3456,0000,3456,0000,0,0,0,30", 400000) == 0);
+    zp_walk_link(&z, ZP_LINK_ESPNOW, 30, 0);
+    zp_walk_finish(&z, &r);
+    CHECK(r.quality == ZP_Q_INVALID && r.secs == 1 && r.score == -1 && z.wk_ed_n == 0);
 
     /* once a checksummed line arrived, a line without one is rejected */
     uint32_t bad0 = z.ck_bad;
     char raw[32] = "H,0.9.9,25,1,0,0,1,13,0";
     CHECK(zp_line(&z, raw, 0) == 0 && z.ck_bad == bad0 + 1);
     char why[32];
-    CHECK(zp_walk_quality(30, 0, 4, 80, 20, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ESP-NOW perdeu 20%"));
-    CHECK(zp_walk_quality(30, 0, 1, 0, 0, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ED 1/4"));
-    CHECK(zp_walk_quality(30, 2, 4, 0, 0, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ESP-NOW sem amostra"));
-    CHECK(zp_walk_quality(30, 2, 4, 100, 0, why, sizeof(why)) == ZP_Q_OK);
+    CHECK(zp_walk_quality(30, 0, 4, ZP_LINK_ESPNOW, 80, 20, why, sizeof(why)) == ZP_Q_PARTIAL &&
+          !strcmp(why, "ESP-NOW perdeu 20%"));
+    CHECK(zp_walk_quality(30, 0, 1, ZP_LINK_ESPNOW, 0, 0, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ED 1/4"));
+    CHECK(zp_walk_quality(30, 2, 4, ZP_LINK_ESPNOW, 0, 0, why, sizeof(why)) == ZP_Q_PARTIAL &&
+          !strcmp(why, "ESP-NOW sem amostra"));
+    CHECK(zp_walk_quality(30, 2, 4, ZP_LINK_ESPNOW, 100, 0, why, sizeof(why)) == ZP_Q_OK);
+    /* wired (cable, USB): no packet count, and that is fine */
+    CHECK(zp_walk_quality(30, 0, 4, ZP_LINK_WIRED, 0, 0, why, sizeof(why)) == ZP_Q_OK);
+    CHECK(zp_walk_quality(30, 0, 4, ZP_LINK_WIRED, 10, 90, why, sizeof(why)) == ZP_Q_OK);
     /* heartbeats that do not say the channel: not confirmed, no score */
     zp_walk_start(&z, 300000);
     for (int s = 0; s < 30; s++) CHECK(feed("H,0.7.1,0,100,0,3,40,13,20000", 300000 + s * 1000) == 'H');
     for (int k = 0; k < 4; k++) CHECK(feed("I,25,40,-88,-90,-80,-75,5", 330000) == 'I');
-    zp_walk_link(&z, 100, 0);
+    zp_walk_link(&z, ZP_LINK_ESPNOW, 100, 0);
     zp_walk_finish(&z, &r);
     CHECK(r.quality == ZP_Q_INVALID && z.hb_ch == 0);
     CHECK(feed("H,0.7.1,25,100,0,3,40,13,20000", 340000) == 'H' && z.hb_ch == 25);

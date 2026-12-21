@@ -1,11 +1,13 @@
 /*
- * ZProbe core: the analysis of the Cardputer app (thomasoteixeira/zigbee-probe,
- * cardputer/src/main.cpp v0.7) in plain C, without Arduino or ESP-IDF, so it
- * builds and is tested on the host.
+ * ZProbe core: the analysis shared by the Cardputer app and the Dial
+ * (DialOS ZProbe), in plain C without Arduino or ESP-IDF, tested on the host.
  *
- * Same lines from the c6-probe (`*XX` checksum), same device table, same
- * point score (60 + 40), same interference 0-100, same CSV columns. Moving
- * this to zigbee-probe/core/ later (shared by the two apps) is a copy.
+ * The canonical copy lives in thomasoteixeira/zigbee-probe, core/. DialOS
+ * vendors it byte for byte (components/zprobe) and its CI checks that; change
+ * it here, never in the copy.
+ *
+ * Lines from the c6-probe (`*XX` checksum), device table, point score
+ * (60 + 40), interference 0-100, capture quality and CSV rows.
  *
  * Not thread safe: the caller serializes (zp.c holds a mutex).
  */
@@ -23,6 +25,13 @@ extern "C" {
 #define ZP_WS 48    /* samples per device during a point measurement */
 #define ZP_REG_MAX 200
 #define ZP_WALK_MS 30000u
+
+#define ZP_CORE_VERSION "1.0.0"
+#define ZP_CSV_SCHEMA 2
+
+/* how the probe's lines reach the host: wired (UART, USB) has no packet loss
+   to measure; ESP-NOW does, and no count at all is not "0% loss" */
+enum { ZP_LINK_WIRED = 0, ZP_LINK_ESPNOW = 1 };
 
 typedef struct {
     uint16_t nwk; /* 0xffff = unknown */
@@ -110,6 +119,7 @@ typedef struct {
     int wifi_ch;
     int wk_bad_ch;                /* heartbeats with the probe on another channel */
     int wk_no_ch;                 /* heartbeats without the channel: not confirmed */
+    int wk_link;                  /* ZP_LINK_* (zp_walk_link) */
     uint32_t wk_link_rx, wk_link_lost; /* ESP-NOW packets during the walk (zp_walk_link) */
 } zp_core_t;
 
@@ -119,8 +129,16 @@ void zp_init(zp_core_t *z, uint16_t pan, int channel);
 bool zp_reg_add_csv(zp_core_t *z, const char *line);
 
 /* One line from the probe (without '\n'); modified in place. Returns the
- * line type ('H', 'R', ...) or 0 when rejected (bad checksum, other PAN). */
+ * line type ('H', 'R', ...) or 0 when rejected (bad checksum, other PAN).
+ * zp_line = zp_ck_accept + zp_parse; a host that also reads the line itself
+ * (Cardputer: router Z/V) calls the two and keeps a copy in between. */
 char zp_line(zp_core_t *z, char *line, uint32_t now_ms);
+/* Checksum: strips "*XX"; once a checksummed line arrived a line without one
+ * is rejected (ck_seen; clear it when another probe is taken). Counts ck_bad. */
+bool zp_ck_accept(zp_core_t *z, char *line);
+char zp_parse(zp_core_t *z, char *line, uint32_t now_ms);
+int zp_reg_by_nwk(const zp_core_t *z, uint16_t a);
+int zp_reg_by_ieee(const zp_core_t *z, uint64_t ieee);
 
 /* "*XX": XOR of the characters, appended (what the probe expects). */
 void zp_with_ck(const char *cmd, char *out, size_t n);
@@ -154,27 +172,44 @@ int zp_live(const zp_core_t *z, uint32_t now_ms, int *idx, int max, int *routers
 void zp_walk_start(zp_core_t *z, uint32_t now_ms);
 void zp_walk_wifi(zp_core_t *z, int pps, int max_rssi);
 void zp_walk_finish(zp_core_t *z, zp_result_t *r);
-/* ESP-NOW packets received / lost (sequence gaps) during the walk; call
- * before zp_walk_finish (cable: leave at 0). */
-void zp_walk_link(zp_core_t *z, uint32_t rx, uint32_t lost);
+/* How the lines came (ZP_LINK_*) and, for ESP-NOW, packets received / lost
+ * (sequence gaps) during the walk; call before zp_walk_finish. */
+void zp_walk_link(zp_core_t *z, int link, uint32_t rx, uint32_t lost);
 /* The quality rules (pure, for tests): heartbeats in 30 s, heartbeats on
- * another channel, ED answers (of 4), ESP-NOW rx/lost. */
-int zp_walk_quality(int secs, int bad_ch, int ed_n, uint32_t link_rx, uint32_t link_lost, char *why, size_t n);
+ * another channel or without one, ED answers (of 4), link type and ESP-NOW
+ * rx/lost (ignored when wired). */
+int zp_walk_quality(int secs, int bad_ch, int ed_n, int link, uint32_t link_rx, uint32_t link_lost, char *why,
+                    size_t n);
 const char *zp_quality_text(int q); /* "ok", "parcial", "invalida" */
 
 int zp_interf_score(int ed_p50, int wifi_max, int wifi_pps, bool wifi_on);
 const char *zp_interf_text(int v);
 const char *zp_score_text(int s);
 
-/* CSV rows (same columns as the Cardputer; no trailing newline). */
+/* CSV rows (no trailing newline). Schema 2 (zigbee-probe 0.9.10) only adds
+ * columns at the end of walk_summary.csv; a row with "schema" empty is an
+ * older (legacy) measurement and stays valid. Text fields are cleaned
+ * (comma, quote, CR/LF -> space), so a plain split on ',' reads them. */
 extern const char ZP_SUMMARY_HDR[];
 extern const char ZP_DETAIL_HDR[];
 extern const char ZP_NOTES_HDR[];
-int zp_summary_csv(const zp_core_t *z, const zp_result_t *r, uint32_t session, uint32_t point, const char *loc,
-                   uint32_t ms, bool baseline, const char *transport, char *out, size_t n);
+typedef struct {
+    uint32_t session, point; /* host boot counter and point counter (local) */
+    const char *loc;
+    uint32_t ms;             /* host uptime: not a clock shared between hosts */
+    bool baseline;
+    const char *transport;   /* "cabo", "usb", "enow" (how the lines came) */
+    const char *capture_id;  /* random hex per measurement: dedup on import */
+    const char *host;        /* "cardputer-a1b2c3", "dial-a1b2c3" */
+    const char *host_ver;
+    const char *probe;       /* C6 MAC (last 3 bytes) or "" when unknown */
+    const char *wifi_src;    /* Wi-Fi monitor: "host" (same radio as the host), "dialcore", "" = none */
+} zp_meta_t;
+int zp_summary_csv(const zp_core_t *z, const zp_result_t *r, const zp_meta_t *m, char *out, size_t n);
+/* Copies s into out with ',', '"', CR and LF replaced by spaces. */
+const char *zp_csv_clean(const char *s, char *out, size_t n);
 /* Detail rows for every device with walk data; calls emit() per row. */
-void zp_detail_csv(const zp_core_t *z, uint32_t session, uint32_t point, const char *loc,
-                   void (*emit)(const char *row, void *ctx), void *ctx);
+void zp_detail_csv(const zp_core_t *z, const zp_meta_t *m, void (*emit)(const char *row, void *ctx), void *ctx);
 
 #ifdef __cplusplus
 }

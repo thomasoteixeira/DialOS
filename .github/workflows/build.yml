@@ -29,6 +29,14 @@ jobs:
           cmake -S tests -B build/tests -DCMAKE_BUILD_TYPE=Debug
           cmake --build build/tests -j
           ctest --test-dir build/tests --output-on-failure
+      - name: ZProbe core = copy of zigbee-probe/core (commit in components/zprobe/UPSTREAM)
+        run: |
+          sha=$(cat components/zprobe/UPSTREAM)
+          base=https://raw.githubusercontent.com/thomasoteixeira/zigbee-probe/$sha/core
+          for f in include/zp_core.h src/zp_core.c CMakeLists.txt; do
+            curl -fsSL "$base/$f" | diff -u - "components/zprobe/$f"
+          done
+          curl -fsSL "$base/test/test_zp_core.c" | diff -u - tests/zprobe/test_zprobe.c
       - name: Validate app packages (apps/*/app.json)
         run: python3 tools/pack_apps.py --check
 

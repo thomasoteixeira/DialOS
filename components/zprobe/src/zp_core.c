@@ -1,5 +1,4 @@
-/* ZProbe core (see zp_core.h). Comments point at the Cardputer function each
- * piece mirrors, so a change there is easy to carry over. */
+/* ZProbe core (see zp_core.h). Canonical copy: zigbee-probe/core. */
 #include "zp_core.h"
 
 #include <stdio.h>
@@ -32,14 +31,14 @@ void zp_init(zp_core_t *z, uint16_t pan, int channel)
 
 /* ------------------------------------------------------------ registry (loadRegistry) */
 
-static int reg_by_nwk(const zp_core_t *z, uint16_t a)
+int zp_reg_by_nwk(const zp_core_t *z, uint16_t a)
 {
     for (int i = 0; i < z->nreg; i++)
         if (z->reg[i].nwk == a) return i;
     return -1;
 }
 
-static int reg_by_ieee(const zp_core_t *z, uint64_t x)
+int zp_reg_by_ieee(const zp_core_t *z, uint64_t x)
 {
     for (int i = 0; i < z->nreg; i++)
         if (z->reg[i].ieee == x) return i;
@@ -76,7 +75,7 @@ static zp_heard_t *heard(zp_core_t *z, uint16_t a)
     zp_heard_t *h = &z->h[z->nh++];
     memset(h, 0, sizeof(*h));
     h->a = a;
-    h->reg = (int16_t)reg_by_nwk(z, a);
+    h->reg = (int16_t)zp_reg_by_nwk(z, a);
     return h;
 }
 
@@ -168,7 +167,7 @@ static void add_org(zp_core_t *z, uint16_t a, int frames)
 static void match_ieee(zp_core_t *z, zp_heard_t *h, uint64_t ieee)
 {
     if (!h || !ieee || h->reg >= 0) return;
-    int r = reg_by_ieee(z, ieee);
+    int r = zp_reg_by_ieee(z, ieee);
     if (r >= 0) h->reg = (int16_t)r;
 }
 
@@ -256,14 +255,25 @@ static void walk_on_ed(zp_core_t *z, int ch, int ns, int p50, int mx, int busy)
     z->wk_ed_busy_sum += busy;
 }
 
-char zp_line(zp_core_t *z, char *line, uint32_t now)
+bool zp_ck_accept(zp_core_t *z, char *line)
 {
     bool has_ck = strrchr(line, '*') != NULL;
     if (!zp_check_ck(line) || (!has_ck && z->ck_seen)) {
         z->ck_bad++;
-        return 0;
+        return false;
     }
     if (has_ck) z->ck_seen = true;
+    return true;
+}
+
+char zp_line(zp_core_t *z, char *line, uint32_t now)
+{
+    if (!zp_ck_accept(z, line)) return 0;
+    return zp_parse(z, line, now);
+}
+
+char zp_parse(zp_core_t *z, char *line, uint32_t now)
+{
     if (!line[0]) return 0;
     z->lines++;
     char *f[18];
@@ -396,11 +406,13 @@ void zp_walk_start(zp_core_t *z, uint32_t now)
     z->wifi_acc_max = -127;
     z->wk_bad_ch = z->wk_no_ch = 0;
     z->wk_last_up = -1;
+    z->wk_link = ZP_LINK_WIRED;
     z->wk_link_rx = z->wk_link_lost = 0;
 }
 
-void zp_walk_link(zp_core_t *z, uint32_t rx, uint32_t lost)
+void zp_walk_link(zp_core_t *z, int link, uint32_t rx, uint32_t lost)
 {
+    z->wk_link = link;
     z->wk_link_rx = rx;
     z->wk_link_lost = lost;
 }
@@ -409,12 +421,14 @@ void zp_walk_link(zp_core_t *z, uint32_t rx, uint32_t lost)
  * or the probe was on another channel. Partial (scored, flagged): a few
  * seconds missing, fewer than 3 of the 4 ED answers, or ESP-NOW lost more
  * than 10% of the packets. */
-int zp_walk_quality(int secs, int bad_ch, int ed_n, uint32_t link_rx, uint32_t link_lost, char *why, size_t n)
+int zp_walk_quality(int secs, int bad_ch, int ed_n, int link, uint32_t link_rx, uint32_t link_lost, char *why,
+                    size_t n)
 {
-    uint32_t tot = link_rx + link_lost;
+    bool wl = link == ZP_LINK_ESPNOW;
+    uint32_t tot = wl ? link_rx + link_lost : 0;
     int loss = tot ? (int)(100 * link_lost / tot) : 0;
     if (bad_ch >= 3) { /* first: since 0.9.9 those seconds are not link seconds */
-        snprintf(why, n, "C6 fora do canal %d s", bad_ch);
+        snprintf(why, n, "C6 fora do canal %d s", bad_ch); /* or did not say it */
         return ZP_Q_INVALID;
     }
     if (secs < 20) {
@@ -433,7 +447,7 @@ int zp_walk_quality(int secs, int bad_ch, int ed_n, uint32_t link_rx, uint32_t l
         snprintf(why, n, "ED %d/4", ed_n);
         return ZP_Q_PARTIAL;
     }
-    if (!tot) { /* no ESP-NOW count is not 0% loss */
+    if (wl && !tot) { /* no ESP-NOW count is not 0% loss */
         snprintf(why, n, "ESP-NOW sem amostra");
         return ZP_Q_PARTIAL;
     }
@@ -575,8 +589,8 @@ void zp_walk_finish(zp_core_t *z, zp_result_t *r)
     int link = clampi((r->best + 95) * 60 / 45, 0, 60);
     int red = (r->routers_ok < 4 ? r->routers_ok : 4) * 10;
     r->score = link + red;
-    r->quality = zp_walk_quality(r->secs, z->wk_bad_ch + z->wk_no_ch, z->wk_ed_n, z->wk_link_rx, z->wk_link_lost, r->why,
-                                 sizeof(r->why));
+    r->quality = zp_walk_quality(r->secs, z->wk_bad_ch + z->wk_no_ch, z->wk_ed_n, z->wk_link, z->wk_link_rx,
+                                 z->wk_link_lost, r->why, sizeof(r->why));
     if (r->quality == ZP_Q_INVALID) r->score = -1;
     /* no Wi-Fi monitor: interference is ED only; noted, quality unchanged */
     if (z->wifi_acc_n == 0 && r->quality != ZP_Q_INVALID) {
@@ -590,36 +604,55 @@ void zp_walk_finish(zp_core_t *z, zp_result_t *r)
 const char ZP_SUMMARY_HDR[] =
     "session,point,location,ms,phase,transport,score,routers_heard,routers_ok,routers_good,"
     "best_rssi,best,second_rssi,second,coord_rssi,frames,secs,fps,air_pct,mmw_orig_pct,mmw_tx_pct,"
-    "ed_p50,ed_max,ed_busy,wifi_ch,wifi_pps,wifi_max_rssi,interf,quality,quality_why";
+    "ed_p50,ed_max,ed_busy,wifi_ch,wifi_pps,wifi_max_rssi,interf,quality,quality_why,"
+    "schema,capture_id,host,host_ver,probe,probe_ver,core_ver,zb_ch,pan,wifi_src,ed_n,link_rx,link_lost";
 const char ZP_DETAIL_HDR[] =
-    "session,point,location,nwk,label,type,median,max,count,tx_frames,tx_bytes,orig_frames,mmw";
+    "session,point,location,nwk,label,type,median,max,count,tx_frames,tx_bytes,orig_frames,mmw,capture_id";
 const char ZP_NOTES_HDR[] = "session,point,location,ms,note";
 
-int zp_summary_csv(const zp_core_t *z, const zp_result_t *r, uint32_t session, uint32_t point, const char *loc,
-                   uint32_t ms, bool baseline, const char *transport, char *out, size_t n)
+const char *zp_csv_clean(const char *s, char *out, size_t n)
 {
-    (void)z;
-    return snprintf(out, n,
-                    "%u,%u,%s,%u,%s,%s,%d,%d,%d,%d,%d,%s,%d,%s,%d,%u,%d,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%d,%d,%d,%d,%s,%s",
-                    (unsigned)session, (unsigned)point, loc, (unsigned)ms, baseline ? "baseline" : "depois",
-                    transport, r->score, r->routers_heard, r->routers_ok, r->routers_good, r->best, r->best_lab,
-                    r->second, r->second_lab, r->coord, (unsigned)r->frames, r->secs, (double)r->fps,
-                    (double)r->air_pct, (double)r->mmw_org_pct, (double)r->mmw_tx_pct, r->ed_p50, r->ed_max,
-                    r->ed_busy, r->wifi_ch, r->wifi_pps, r->wifi_max, r->interf, zp_quality_text(r->quality), r->why);
+    size_t k = 0;
+    if (!n) return out;
+    for (; s && *s && k + 1 < n; s++) {
+        char ch = *s;
+        out[k++] = (ch == ',' || ch == '"' || ch == '\r' || ch == '\n') ? ' ' : ch;
+    }
+    out[k] = 0;
+    return out;
 }
 
-void zp_detail_csv(const zp_core_t *z, uint32_t session, uint32_t point, const char *loc,
-                   void (*emit)(const char *row, void *ctx), void *ctx)
+int zp_summary_csv(const zp_core_t *z, const zp_result_t *r, const zp_meta_t *m, char *out, size_t n)
 {
-    char buf[24], row[192];
+    char loc[48], bl[24], sl[24], host[32], hv[16], pr[20], pv[16];
+    return snprintf(out, n,
+                    "%u,%u,%s,%u,%s,%s,%d,%d,%d,%d,%d,%s,%d,%s,%d,%u,%d,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%d,%d,%d,%d,%s,%s,"
+                    "%d,%s,%s,%s,%s,%s,%s,%d,%04x,%s,%d,%u,%u",
+                    (unsigned)m->session, (unsigned)m->point, zp_csv_clean(m->loc, loc, sizeof(loc)), (unsigned)m->ms,
+                    m->baseline ? "baseline" : "depois", m->transport ? m->transport : "", r->score, r->routers_heard,
+                    r->routers_ok, r->routers_good, r->best, zp_csv_clean(r->best_lab, bl, sizeof(bl)), r->second,
+                    zp_csv_clean(r->second_lab, sl, sizeof(sl)), r->coord, (unsigned)r->frames, r->secs,
+                    (double)r->fps, (double)r->air_pct, (double)r->mmw_org_pct, (double)r->mmw_tx_pct, r->ed_p50,
+                    r->ed_max, r->ed_busy, r->wifi_ch, r->wifi_pps, r->wifi_max, r->interf,
+                    zp_quality_text(r->quality), r->why, ZP_CSV_SCHEMA, m->capture_id ? m->capture_id : "",
+                    zp_csv_clean(m->host, host, sizeof(host)), zp_csv_clean(m->host_ver, hv, sizeof(hv)),
+                    zp_csv_clean(m->probe, pr, sizeof(pr)), zp_csv_clean(z->probe_ver, pv, sizeof(pv)),
+                    ZP_CORE_VERSION, z->channel, z->pan, m->wifi_src ? m->wifi_src : "", z->wk_ed_n,
+                    (unsigned)z->wk_link_rx, (unsigned)z->wk_link_lost);
+}
+
+void zp_detail_csv(const zp_core_t *z, const zp_meta_t *m, void (*emit)(const char *row, void *ctx), void *ctx)
+{
+    char buf[24], lb[24], lc[48], row[192];
     for (int i = 0; i < z->nh; i++) {
         const zp_heard_t *h = &z->h[i];
         if (!h->wn && !h->worg && !h->wtx) continue;
         int mx = -127;
         for (int k = 0; k < h->wn; k++) mx = maxi(mx, h->w[k]);
-        snprintf(row, sizeof(row), "%u,%u,%s,%x,%s,%c,%d,%d,%u,%u,%u,%u,%d", (unsigned)session, (unsigned)point,
-                 loc, h->a, zp_label(z, h, buf), zp_type(z, h), h->wn ? zp_median(h->w, h->wn) : -127, mx,
-                 (unsigned)h->wn, (unsigned)h->wtx, (unsigned)h->wtxb, (unsigned)h->worg, zp_is_mmw(z, h) ? 1 : 0);
+        snprintf(row, sizeof(row), "%u,%u,%s,%x,%s,%c,%d,%d,%u,%u,%u,%u,%d,%s", (unsigned)m->session,
+                 (unsigned)m->point, zp_csv_clean(m->loc, lc, sizeof(lc)), h->a, zp_csv_clean(zp_label(z, h, buf), lb, sizeof(lb)), zp_type(z, h), h->wn ? zp_median(h->w, h->wn) : -127, mx,
+                 (unsigned)h->wn, (unsigned)h->wtx, (unsigned)h->wtxb, (unsigned)h->worg, zp_is_mmw(z, h) ? 1 : 0,
+                 m->capture_id ? m->capture_id : "");
         emit(row, ctx);
     }
 }

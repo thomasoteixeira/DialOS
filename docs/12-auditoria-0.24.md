@@ -179,6 +179,10 @@ bate com o HA; desligar um sensor (ou esperar ficar indisponível) mostra "—",
 ("C6 em outro canal"); câmera ao vivo por 10 min (sem travar, sem "pouca memória"); abrir `/api/metrics` e
 me mandar o JSON depois de um dia de uso.
 
+## 0.30.1 — par da zigbee-probe v0.9.10 (núcleo comum + CSV esquema 2)
+- `components/zprobe` agora é **cópia byte a byte** de `zigbee-probe/core` (commit em `components/zprobe/UPSTREAM`); o CI baixa esse commit e compara (`.h`, `.c`, `CMakeLists.txt` e o teste). Regra de análise muda **lá**, nunca aqui.
+- Qualidade sabe o transporte: o Dial chama `zp_walk_link(z, ZP_LINK_ESPNOW, rx, lost)`.
+- CSV esquema 2: `transport=enow` (antes `dial`), `host=dial-xxxxxx`, `capture_id` aleatório, sonda (fim do MAC), versões, canal/PAN, `wifi_src=dialcore` só quando o monitor do DialCore alimentou o ponto. Migração de cabeçalho aceita qualquer número de colunas novas.
 ## 0.31.0: correções do teste de campo
 
 - **Energia não aparecia:** o HA responde `energy/get_prefs` com `energy_sources` (lista com `type`), e o Dial procurava `solar_sources`/`grid_sources`. Agora lê os dois formatos. `/api/metrics` mostra `houses[].energy` (ok, fontes, idade).
