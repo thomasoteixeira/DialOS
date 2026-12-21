@@ -230,6 +230,17 @@ static void load_config(house_t *h)
     nvs_close(n);
 }
 
+/* scheme://host:port of a URL, lower case: the token belongs to it. */
+static void origin(const char *url, char *out, size_t n)
+{
+    const char *p = strstr(url, "://");
+    p = p ? p + 3 : url;
+    size_t l = strcspn(p, "/?#") + (size_t)(p - url);
+    if (l >= n) l = n - 1;
+    for (size_t i = 0; i < l; i++) out[i] = (char)tolower((unsigned char)url[i]);
+    out[l] = 0;
+}
+
 esp_err_t ha_config_set(int house, const char *url, const char *token, const char *entities)
 {
     if (house < 0 || house >= HA_HOUSES) return ESP_ERR_INVALID_ARG;
@@ -240,6 +251,19 @@ esp_err_t ha_config_set(int house, const char *url, const char *token, const cha
     esp_err_t e = nvs_open("ha", NVS_READWRITE, &n);
     if (e != ESP_OK) return e;
     char k[8];
+    if (url && !(token && *token)) {
+        /* A new server never gets the old one's token: it must come again. */
+        char old[HA_URL_LEN] = "", a[HA_URL_LEN], b[HA_URL_LEN];
+        size_t l = sizeof(old);
+        key(k, "url", house);
+        nvs_get_str(n, k, old, &l);
+        origin(old, a, sizeof(a));
+        origin(url, b, sizeof(b));
+        if (old[0] && strcmp(a, b) != 0) {
+            nvs_close(n);
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
     if (url) {
         key(k, "url", house);
         nvs_set_str(n, k, url);

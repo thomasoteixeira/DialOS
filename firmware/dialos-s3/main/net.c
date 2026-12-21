@@ -831,8 +831,9 @@ static esp_err_t h_ha_set(httpd_req_t *req)
     cJSON_Delete(j);
     if (r != ESP_OK) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, r == ESP_ERR_INVALID_SIZE ? "{\"ok\":false,\"error\":\"texto longo demais\"}"
-                                                                 : "{\"ok\":false,\"error\":\"endereço ou token inválido\"}");
+        return httpd_resp_sendstr(req, r == ESP_ERR_INVALID_SIZE    ? "{\"ok\":false,\"error\":\"texto longo demais\"}"
+                                       : r == ESP_ERR_INVALID_STATE ? "{\"ok\":false,\"error\":\"o endereço mudou: cole o token de novo\"}"
+                                                                    : "{\"ok\":false,\"error\":\"endereço ou token inválido\"}");
     }
     report_line("ha: house %d saved", house);
     return httpd_resp_sendstr(req, "{\"ok\":true}");
@@ -916,6 +917,7 @@ static esp_err_t h_power(httpd_req_t *req)
         cJSON_AddItemToArray(a, cJSON_CreateIntArray(v, 5));
     }
     free(l);
+    cJSON_AddNumberToObject(o, "now", power_now_min()); /* the log's time base, for the chart */
     return send_json(req, o);
 }
 

@@ -16,6 +16,7 @@
 #include "net.h"
 #include "power.h"
 #include "settings.h"
+#include "timer.h"
 #include "zp.h"
 
 static const char *TAG = "energy";
@@ -189,7 +190,8 @@ static void task(void *arg)
 
         /* Hibernate: screen off long enough on battery, nothing going on. */
         int hib = s_hib_opts[hib_idx()];
-        if (hib && !p.usb && allowed && off && off_for > (int64_t)hib * 1000000 && !b) {
+        /* A timer lives in RAM: deep sleep would lose it and its alarm. */
+        if (hib && !p.usb && allowed && off && off_for > (int64_t)hib * 1000000 && !b && !tmr_active()) {
             ESP_LOGW(TAG, "hibernating after %d min with the screen off", hib / 60);
             power_hibernate();
         }

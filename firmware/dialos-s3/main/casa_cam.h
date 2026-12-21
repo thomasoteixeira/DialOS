@@ -11,6 +11,8 @@ typedef struct {
     uint8_t *px; /* RGB565, w * h * 2 bytes, PSRAM; the taker frees it with free() */
     uint16_t w, h;
     char id[64]; /* the camera it shows */
+    int8_t house; /* of which house */
+    int64_t at_us; /* when it arrived (esp_timer) */
 } cam_frame_t;
 
 /* Start fetching (the task is created once and reused). */
@@ -19,7 +21,8 @@ void cam_start(int house);
 void cam_set(const char *id, int max_w);
 /* Take the newest frame, if any; the caller owns f->px. */
 bool cam_take(cam_frame_t *f);
-/* The last error ("" when the last fetch worked). */
+/* The last error for the current camera ("" when its last fetch worked).
+ * Results of a request made for another camera or house are dropped. */
 void cam_error(char *out, int n);
 /* Stop: the task ends after the fetch in progress and drops what it has. */
 void cam_stop(void);

@@ -223,6 +223,10 @@ rádio, áudio ou OTA volta o DialCore ao normal sozinho. O S3 não entra em lig
 linha de interrupção utilizável (é lido por polling) e o knob é lido por bordas, perdidas no light sleep.
 Ajustes → **Economia**: "na bateria" (padrão), "sempre" (para testar no USB) ou "nunca". Falta medir o
 consumo com a bateria instalada.
+- **Futuro: cobrir com a mão para apagar** (como o Apple Watch). O Dial não tem sensor de luz e o toque
+  (CST816D) informa um ponto só. Passo 1: captura escondida no WebUI dos registradores crus do toque (palma,
+  dedo parado, toque normal) para achar a assinatura da palma. Passo 2: palma por ~1 s apaga e trava, com
+  háptico, e o toque não chega ao app. Plano B (evitar): toque parado no centro por ~1,5 s.
 - Sem sons de interface: o Dial **não tem alto-falante**, só a saída de 3,5 mm. O feedback da UI é o háptico.
 
 ## Fase 5: Utilitários, desk companion, áudio e conversa (fechada)

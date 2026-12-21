@@ -146,8 +146,9 @@ static void tick_haptic(void)
 
 static bool need_ready(void)
 {
+    comp_touch(); /* every tap and turn counts as use: Bluetooth stays on */
     if (ready()) return true;
-    ui_toast(comp_enabled() ? "iPad/iPhone não conectado" : "Bluetooth desligado");
+    ui_toast(!comp_enabled() ? "Bluetooth desligado" : !comp_active() ? "Ligando o Bluetooth…" : "iPad/iPhone não conectado");
     return false;
 }
 
@@ -469,6 +470,7 @@ static void build_mode(void)
 
 static void show(view_t v)
 {
+    if (v != s_v) dial_ui_knob_stop();
     s_v = v;
     /* Rolar and the lists: free; volume: a value; slides, apps, undo: one per detent */
     int km = KD_FREE;

@@ -14,4 +14,5 @@ int tmr_duration(void);
 void tmr_toggle(void);       /* start / pause / resume; ringing: stop */
 void tmr_reset(void);
 tmr_state_t tmr_state(void);
+bool tmr_active(void);       /* running, paused or ringing: no hibernation (any task) */
 int tmr_left(void);          /* seconds left (the duration when stopped) */

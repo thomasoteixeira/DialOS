@@ -11,6 +11,7 @@
 #include "driver/rtc_io.h"
 #include "driver/gpio.h"
 #include "esp_system.h"
+#include "esp_rtc_time.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -68,10 +69,17 @@ static int curve(int mv)
     return curve10(mv) / 10;
 }
 
+/* Minutes on the RTC timer: it keeps counting through deep sleep and does not
+ * jump when SNTP sets the clock (it restarts with the log on a power loss). */
+uint32_t power_now_min(void)
+{
+    return (uint32_t)(esp_rtc_get_time_us() / 60000000ULL);
+}
+
 static void log_add(int mv, int pct10, int dark_pct, int sleep_pct)
 {
     power_log_t *e = &s_log[s_log_head];
-    e->min = (uint32_t)(time(NULL) / 60);
+    e->min = power_now_min();
     e->mv = (uint16_t)mv;
     e->pct10 = (int16_t)pct10;
     e->dark = (uint8_t)dark_pct;
@@ -153,9 +161,10 @@ static void toast(const char *t, uint8_t h)
 
 static void task(void *arg)
 {
-    int ema = -1, usb_n = 0, bat_n = 0, empty_s = 0, warned = 100;
-    int64_t minute_t = 0, usb_since = 0, unplug_t = 0, log_t = 0;
-    int dark_s = 0, sleep_s = 0, secs = 0;
+    int ema = -1, usb_n = 0, bat_n = 0, warned = 100;
+    bool known = false; /* source not decided yet (s_p.usb starts as a guess) */
+    int64_t minute_t = 0, usb_since = 0, unplug_t = 0, log_t = 0, empty_t = 0, last_t = 0;
+    int64_t dark_us = 0, sleep_us = 0, secs_us = 0;
     uint8_t vf = settings_get_u8("vfull", 75);
     if (vf <= 100) s_vfull = 4000 + vf * 2;
     for (int i = 0; i < 31; i++) s_hist[i] = -1;
@@ -169,7 +178,10 @@ static void task(void *arg)
             bool usb = s_p.usb;
             if (usb_n >= 2) usb = true;
             if (bat_n >= 2) usb = false;
-            if (usb != s_p.usb) {
+            if (!known && (usb_n >= 2 || bat_n >= 2)) {
+                known = true;
+                if (usb) usb_since = now; /* booted on USB: a charge window starts now */
+            } else if (known && usb != s_p.usb) {
                 ESP_LOGI(TAG, "%s", usb ? "USB" : "battery");
                 ema = -1;
                 warned = 100;
@@ -230,24 +242,29 @@ static void task(void *arg)
                     warned = 10;
                     toast("Bateria em 10%: ligue no USB", DIAL_HAPTIC_BUZZ);
                 }
-                empty_s = s_p.pct <= SLEEP_PCT ? empty_s + 1 : 0;
-                if (empty_s == 25) toast("Bateria acabando: desligando", DIAL_HAPTIC_BUZZ);
-                if (empty_s >= 30) go_to_sleep();
+                /* empty for 30 s of real time (the sampling period varies) */
+                if (s_p.pct > SLEEP_PCT) empty_t = 0;
+                else if (!empty_t) {
+                    empty_t = now;
+                    toast("Bateria acabando: desligando", DIAL_HAPTIC_BUZZ);
+                } else if (now - empty_t >= 30000000) go_to_sleep();
             }
             dial_ui_set_backlight_cap(s_p.low ? 50 : 100);
         }
         /* the log: every 5 min, with how much of it the screen was dark */
         bool dark = idle_screen_dark();
         int step = dark ? 5 : 1; /* dark: every 5 s, the chip sleeps in between */
-        secs += step;
-        if (dark) dark_s += step;
-        if (dark && energy_saving()) sleep_s += step;
+        int64_t dt = last_t ? now - last_t : 0; /* real time since the last pass */
+        last_t = now;
+        secs_us += dt;
+        if (dark) dark_us += dt;
+        if (dark && energy_sleeping()) sleep_us += dt; /* really in light sleep, not just dark */
         if (!log_t) log_t = now;
         if (now - log_t >= 300000000LL) {
             log_t = now;
-            log_add(s_p.mv, s_p.usb ? -1 : curve10(s_p.mv), secs ? dark_s * 100 / secs : 0,
-                    secs ? sleep_s * 100 / secs : 0);
-            secs = dark_s = sleep_s = 0;
+            log_add(s_p.mv, s_p.usb ? -1 : curve10(s_p.mv), secs_us ? (int)(dark_us * 100 / secs_us) : 0,
+                    secs_us ? (int)(sleep_us * 100 / secs_us) : 0);
+            secs_us = dark_us = sleep_us = 0;
         }
         vTaskDelay(pdMS_TO_TICKS(step * 1000));
     }

@@ -140,16 +140,23 @@ bool dial_input_armed(void)
     return s_armed;
 }
 
-static bool s_tp_wake = true; /* off if the touch INT turns out to rest low */
+/* This arm: the touch INT is a wake source. Not if it rested low when arming
+ * (it would wake us at once, forever); then the task retries every second and
+ * polls the touch meanwhile, instead of giving the touch up until a reboot. */
+static volatile bool s_tp_wake;
+
+static void tp_wake_on(void)
+{
+    s_tp_wake = true;
+    gpio_wakeup_enable(DIAL_PIN_TP_INT, GPIO_INTR_LOW_LEVEL);
+    gpio_intr_enable(DIAL_PIN_TP_INT);
+}
 
 static void arm(void)
 {
     s_was_armed = true;
-    /* a touch INT resting low would wake us at once, forever: knob only then */
-    if (s_tp_wake && !gpio_get_level(DIAL_PIN_TP_INT)) {
-        s_tp_wake = false;
-        ESP_LOGW(TAG, "touch INT rests low: only the knob wakes from light sleep");
-    }
+    s_tp_wake = gpio_get_level(DIAL_PIN_TP_INT);
+    if (!s_tp_wake) ESP_LOGW(TAG, "touch INT low when arming: polling the touch until it rises");
     gpio_wakeup_enable(DIAL_PIN_KNOB_CW, GPIO_INTR_LOW_LEVEL);
     gpio_wakeup_enable(DIAL_PIN_KNOB_CCW, GPIO_INTR_LOW_LEVEL);
     if (s_tp_wake) gpio_wakeup_enable(DIAL_PIN_TP_INT, GPIO_INTR_LOW_LEVEL);
@@ -160,9 +167,16 @@ static void arm(void)
     if (s_tp_wake) gpio_intr_enable(DIAL_PIN_TP_INT);
 }
 
+/* Armed without the touch INT: one read of the controller. */
+static bool touch_polled_down(void)
+{
+    uint8_t reg = 0x02, n = 0;
+    return i2c_master_transmit_receive(s_tp, &reg, 1, &n, 1, 20) == ESP_OK && (n & 0x0F);
+}
+
 bool dial_input_touch_wakes(void)
 {
-    return s_tp_wake;
+    return true; /* hibernation checks the INT level itself, every time */
 }
 
 /* Back to edges and polling (the ISR already disabled the level interrupts). */
@@ -194,7 +208,16 @@ static void touch_task(void *arg)
     s_touch_task = xTaskGetCurrentTaskHandle();
     for (;;) {
         if (s_armed) {
-            ulTaskNotifyTake(pdTRUE, portMAX_DELAY); /* nothing to poll: a wake input or a request */
+            /* nothing to poll: a wake input or a request (each second if the touch could not be armed) */
+            bool got = ulTaskNotifyTake(pdTRUE, s_tp_wake ? portMAX_DELAY : pdMS_TO_TICKS(1000));
+            if (!got && s_armed && !s_tp_wake) {
+                if (gpio_get_level(DIAL_PIN_TP_INT)) tp_wake_on();
+                else if (touch_polled_down()) {
+                    restore(); /* a touch: awake, as if it had woken us */
+                    if (s_knob_notify) xTaskNotifyGive(s_knob_notify);
+                    continue;
+                }
+            }
             if (s_armed && s_sleep_req) continue;
         }
         if (s_was_armed) restore();

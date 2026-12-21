@@ -74,8 +74,15 @@ void ui_toast(const char *text)
     }
     lv_label_set_text(s_toast, text);
     lv_obj_set_hidden(s_toast, false);
-    lv_timer_t *t = lv_timer_create(toast_hide, 2200, NULL);
+    /* one restartable timer: an older toast's timer must not hide this one early */
+    static lv_timer_t *t;
+    if (!t) {
+        t = lv_timer_create(toast_hide, 2200, NULL);
+        lv_timer_set_auto_delete(t, false);
+    }
     lv_timer_set_repeat_count(t, 1);
+    lv_timer_reset(t);
+    lv_timer_resume(t);
     dial_haptic_play(DIAL_HAPTIC_SOFT);
 }
 
@@ -111,6 +118,7 @@ void ui_shell_open(const dial_app_t *app)
     if (s_app) return;
     dial_haptic_play(DIAL_HAPTIC_CLICK);
     s_app = app;
+    dial_ui_knob_stop(); /* no coast carried into the app */
     dial_ui_set_knob_mode(KD_FREE); /* each app starts free; editors narrow it */
     s_app_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_app_scr, DIAL_COLOR_BG, 0);
@@ -151,6 +159,7 @@ void ui_shell_close(void)
     }
     if (s_app->close) s_app->close();
     s_app = NULL;
+    dial_ui_knob_stop();
     dial_ui_set_knob_mode(KD_FREE);
     lv_screen_load_anim(s_launcher, LV_SCREEN_LOAD_ANIM_FADE_IN, 160, 0, true); /* deletes the app screen */
     s_app_scr = NULL;

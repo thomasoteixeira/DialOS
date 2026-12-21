@@ -30,12 +30,13 @@ typedef struct {
 /* The battery log: one sample every 5 min, the last 24 h (web UI). */
 #define POWER_LOG_N 288
 typedef struct {
-    uint32_t min;   /* unix time / 60 */
+    uint32_t min;   /* power_now_min() when logged */
     uint16_t mv;    /* compensated */
     int16_t pct10;  /* % x 10, -1 on USB */
     uint8_t dark;   /* % of the 5 min with the screen dark */
     uint8_t sleep;  /* % of the 5 min saving */
 } power_log_t;
+uint32_t power_now_min(void); /* monotonic minutes, the log's time base */
 int power_log(power_log_t *out, int max);
 
 void power_boot_check(void); /* first thing in app_main: back to sleep if still empty */

@@ -308,7 +308,7 @@ uint32_t apps_generation(void)
 
 static esp_err_t write_file(const char *path, const char *data, size_t len)
 {
-    if (!s_mounted) return ESP_OK;
+    if (!s_mounted) return ESP_ERR_INVALID_STATE;
     char tmp[320];
     snprintf(tmp, sizeof(tmp), "%.300s.tmp", path);
     FILE *f = fopen(tmp, "wb");
@@ -319,7 +319,8 @@ static esp_err_t write_file(const char *path, const char *data, size_t len)
         remove(tmp);
         return ESP_FAIL;
     }
-    remove(path);
+    /* LittleFS renames over the old file atomically: a power cut leaves the
+     * old version or the new one, never none */
     return rename(tmp, path) == 0 ? ESP_OK : ESP_FAIL;
 }
 
@@ -329,26 +330,38 @@ esp_err_t apps_install(const char *json, size_t len, bool uploaded, char *err, s
         snprintf(err, el, "maior que %d KB", APP_MAX_BYTES / 1024);
         return ESP_ERR_INVALID_SIZE;
     }
-    dial_ui_lock();
-    esp_err_t e = load_mem(json, len, uploaded, err, el);
+    /* 1. validate only, nothing active yet */
     char id[32] = "";
-    if (e == ESP_OK) {
-        /* id again from the text, cheaper than looking it up */
+    {
         cJSON *r = cJSON_ParseWithLength(json, len);
-        snprintf(id, sizeof(id), "%s", str(r, "id") ? str(r, "id") : "");
+        if (!r) {
+            snprintf(err, el, "JSON inválido perto do byte %d", (int)(cJSON_GetErrorPtr() ? cJSON_GetErrorPtr() - json : 0));
+            return ESP_ERR_INVALID_ARG;
+        }
+        dpk_t *p = heap_caps_malloc(sizeof(dpk_t), MALLOC_CAP_SPIRAM);
+        bool ok = p && validate(r, p, err, el);
+        if (ok) snprintf(id, sizeof(id), "%s", p->id);
+        if (!p) snprintf(err, el, "sem memória");
+        free(p);
         cJSON_Delete(r);
-        push_extras();
+        if (!ok) return p ? ESP_ERR_INVALID_ARG : ESP_ERR_NO_MEM;
     }
-    dial_ui_unlock();
-    if (e != ESP_OK || !id[0]) return e;
+    /* 2. stored on flash: only then does it replace the running version */
     char path[300];
     snprintf(path, sizeof(path), "%s/%s.json", uploaded ? DIR_UP : DIR_GH, id);
-    if (write_file(path, json, len) != ESP_OK) {
-        snprintf(err, el, "instalado, mas não foi gravado na flash");
+    esp_err_t w = write_file(path, json, len);
+    if (w != ESP_OK) {
+        snprintf(err, el, w == ESP_ERR_INVALID_STATE ? "armazenamento indisponível: não instalado"
+                                                     : "não foi gravado na flash: não instalado");
         return ESP_FAIL;
     }
-    ESP_LOGI(TAG, "installed %s (%s)", id, uploaded ? "upload" : "GitHub");
-    return ESP_OK;
+    /* 3. active */
+    dial_ui_lock();
+    esp_err_t e = load_mem(json, len, uploaded, err, el);
+    if (e == ESP_OK) push_extras();
+    dial_ui_unlock();
+    if (e == ESP_OK) ESP_LOGI(TAG, "installed %s (%s)", id, uploaded ? "upload" : "GitHub");
+    return e;
 }
 
 esp_err_t apps_remove(const char *id)

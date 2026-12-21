@@ -23,6 +23,7 @@ static char s_want[64];
 static int s_want_w;
 static cam_frame_t s_frame; /* newest decoded, not taken yet */
 static char s_err[48];
+static uint32_t s_gen; /* bumped when the camera or the house changes */
 
 static void lock(void)
 {
@@ -34,10 +35,10 @@ static void unlock(void)
     xSemaphoreGive(s_mtx);
 }
 
-static void set_err(const char *m)
+static void set_err(uint32_t gen, const char *m)
 {
     lock();
-    snprintf(s_err, sizeof(s_err), "%s", m);
+    if (gen == s_gen) snprintf(s_err, sizeof(s_err), "%s", m); /* else: about a camera no longer wanted */
     unlock();
 }
 
@@ -102,6 +103,7 @@ static void cam_task(void *arg)
         snprintf(id, sizeof(id), "%s", s_want);
         w = s_want_w;
         int house = s_house;
+        uint32_t gen = s_gen;
         unlock();
         if (!id[0]) {
             vTaskDelay(pdMS_TO_TICKS(100));
@@ -112,7 +114,7 @@ static void cam_task(void *arg)
         size_t len;
         esp_err_t r = ha_camera_jpeg(house, id, w, &jpg, &len);
         if (r != ESP_OK) {
-            set_err(r == ESP_ERR_INVALID_STATE ? "sem acesso à câmera" : "câmera não respondeu");
+            set_err(gen, r == ESP_ERR_INVALID_STATE ? "sem acesso à câmera" : "câmera não respondeu");
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
@@ -120,15 +122,21 @@ static void cam_task(void *arg)
         bool ok = decode(jpg, len, w, &f);
         free(jpg);
         if (!ok) {
-            set_err("imagem inválida");
+            set_err(gen, "imagem inválida");
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
         snprintf(f.id, sizeof(f.id), "%s", id);
+        f.house = (int8_t)house;
+        f.at_us = esp_timer_get_time();
         lock();
-        free(s_frame.px);
-        s_frame = f;
-        s_err[0] = 0;
+        if (gen == s_gen) {
+            free(s_frame.px);
+            s_frame = f;
+            s_err[0] = 0;
+        } else {
+            free(f.px); /* late: the camera or the house changed while it was fetched */
+        }
         unlock();
         ESP_LOGD(TAG, "%s %dx%d in %d ms", id, f.w, f.h, (int)((esp_timer_get_time() - t0) / 1000));
         /* live: the next frame right away (on the same connection), at most
@@ -143,6 +151,11 @@ void cam_start(int house)
 {
     if (!s_mtx) s_mtx = xSemaphoreCreateMutex();
     lock();
+    if (house != s_house) {
+        s_gen++;
+        free(s_frame.px);
+        s_frame.px = NULL;
+    }
     s_house = house;
     s_run = true;
     s_err[0] = 0;
@@ -161,7 +174,12 @@ void cam_set(const char *id, int max_w)
 {
     if (!s_mtx) return;
     lock();
-    if (strcmp(s_want, id ? id : "")) s_err[0] = 0; /* an error was about the other camera */
+    if (strcmp(s_want, id ? id : "")) {
+        s_gen++;
+        s_err[0] = 0; /* an error was about the other camera */
+        free(s_frame.px); /* and so was a frame not taken yet */
+        s_frame.px = NULL;
+    }
     snprintf(s_want, sizeof(s_want), "%s", id ? id : "");
     s_want_w = max_w;
     unlock();

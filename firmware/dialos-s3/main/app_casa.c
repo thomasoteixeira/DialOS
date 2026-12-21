@@ -1333,9 +1333,11 @@ static void cam_label(void)
     char err[48];
     cam_error(err, sizeof(err));
     char m[96];
-    bool shown = s_cam_frame.px && !strcmp(s_cam_frame.id, c->id);
+    bool shown = s_cam_frame.px && !strcmp(s_cam_frame.id, c->id) && s_cam_frame.house == s_house;
+    int age = shown ? (int)((esp_timer_get_time() - s_cam_frame.at_us) / 1000000) : 0;
     if (!shown && err[0]) snprintf(m, sizeof(m), "%.28s · %s", c->name, err);
     else if (!shown) snprintf(m, sizeof(m), "%.28s · carregando…", c->name);
+    else if (err[0] || age >= 5) snprintf(m, sizeof(m), "%.24s · parada há %d s", c->name, age); /* not live */
     else snprintf(m, sizeof(m), "%.20s · %.28s", c->group, c->name);
     if (strcmp(lv_label_get_text(s_cam_lbl), m)) lv_label_set_text(s_cam_lbl, m);
 }
@@ -1360,6 +1362,8 @@ static void cam_render(void)
         cam_start(s_house);
     }
     const ha_camera_t *c = cam_sel();
+    /* never leave another camera's (or house's) picture up while this one loads */
+    if (s_cam_frame.px && (!c || strcmp(s_cam_frame.id, c->id) || s_cam_frame.house != s_house)) cam_drop_frame();
     /* HA scales the snapshot down to about this width; 16:9 fills the circle's height */
     cam_set(c ? c->id : "", full ? 640 : (d * 16 / 9 + 15) / 16 * 16);
     cam_label();
@@ -1371,7 +1375,7 @@ static void cam_poll(void)
     cam_frame_t f;
     if (cam_take(&f)) {
         const ha_camera_t *c = cam_sel();
-        if (c && !strcmp(f.id, c->id)) {
+        if (c && !strcmp(f.id, c->id) && f.house == s_house) {
             uint8_t *old = s_cam_frame.px;
             s_cam_frame = f;
             cam_show_frame(); /* points the image at the new frame before the old one goes */
@@ -1412,6 +1416,7 @@ static void render(void)
 static void push(view_t v, int room, const char *id)
 {
     if (s_depth >= DEPTH) return;
+    dial_ui_knob_stop(); /* a new level: the old list's coast must not scroll it */
     level_t *l = &s_st[s_depth++];
     memset(l, 0, sizeof(*l));
     l->v = v;
@@ -1444,6 +1449,7 @@ static void pop(void)
         memset(s_pin_buf, 0, sizeof(s_pin_buf));
         s_pin_len = 0;
     }
+    dial_ui_knob_stop();
     s_depth--;
     render();
 }
