@@ -880,6 +880,7 @@ static esp_err_t h_metrics(httpd_req_t *req)
     metrics_t m;
     metrics_get(&m);
     cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "version", esp_app_get_description()->version);
     cJSON_AddNumberToObject(o, "uptime_s", (double)(esp_timer_get_time() / 1000000));
     cJSON_AddNumberToObject(o, "boot_ms", m.boot_ms);
     cJSON_AddBoolToObject(o, "boot_from_power", m.boot_from_power);

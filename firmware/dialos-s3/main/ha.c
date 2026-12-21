@@ -796,16 +796,24 @@ static void request_cams(house_t *h)
 {
     unsubscribe(h, &h->cams_id);
     h->cams_id = send_template(
-        h, "{%- set ns = namespace(r=[]) -%}"
+        h, "{%- set ns = namespace(a=[], r=[], seen=[]) -%}"
+           /* one entry per camera: its lightest UniFi stream (low, medium) when that
+              entity is enabled; Reolink fluent ones are mirrored in Protect: left out */
            "{%- for s in states.camera | rejectattr('entity_id', 'search', 'fluent')"
            " | rejectattr('state', 'eq', 'unavailable') -%}"
+           "{%- set e = s.entity_id -%}"
+           "{%- set q = 0 if '_low_resolution' in e else (1 if '_medium_resolution' in e else 2) -%}"
+           "{%- set ns.a = ns.a + [[q, e, s]] -%}{%- endfor -%}"
+           "{%- for x in ns.a | sort(attribute='0') -%}{%- set s = x[2] -%}"
+           "{%- set k = x[1] | regex_replace('_(high|medium|low)_resolution_channel', '_') -%}"
+           "{%- if k not in ns.seen -%}{%- set ns.seen = ns.seen + [k] -%}"
            "{%- set n = s.name -%}{%- set m = n | regex_findall('^\\[([^\\]]*)\\]') -%}"
            "{%- set g = 'Interfones' if n.startswith('Interfone') else"
            " (m[0].split(' ')[0] if m else (area_name(s.entity_id) or 'Outras')) -%}"
            "{%- set c = n | regex_replace('^\\[[^\\]]*\\] *', '') | regex_replace('^Interfone +', '')"
            " | regex_replace(' +(High|Low|Medium|Clear|Fluent)( resolution)?( channel)?$', '', ignorecase=True) -%}"
            "{%- set ns.r = ns.r + [[{'Interfones': 0, 'Muro': 1, 'Casa': 2, 'Interno': 3}.get(g, 4), g[:20],"
-           " c[:28], s.entity_id]] -%}{%- endfor -%}"
+           " c[:28], s.entity_id]] -%}{%- endif -%}{%- endfor -%}"
            "{{ (ns.r | sort(attribute='0,1,2'))[:24] | tojson }}");
 }
 
@@ -2062,7 +2070,11 @@ esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, s
     *len = 0;
     if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx || !safe_id(id)) return ESP_ERR_INVALID_ARG;
     house_t *h = &s_h[house];
-    if (h->conn != HA_ONLINE) return ESP_ERR_NOT_FINISHED; /* (re)connecting: try again soon */
+    /* plain HTTP with the token: the WebSocket session need not be up (it may
+       still be reconnecting after the screen woke) */
+    ha_conn_t cs = h->conn;
+    if (cs == HA_AUTH_FAILED) return ESP_ERR_INVALID_STATE;
+    if (cs == HA_UNCONFIGURED || cs == HA_WAIT_WIFI || !in_use(h)) return ESP_ERR_NOT_FINISHED;
     /* http(s)://host[:port] from the configured address (ws:// works too) */
     const char *rest = h->url, *scheme = "http://";
     if (!strncmp(rest, "https://", 8)) scheme = "https://", rest += 8;

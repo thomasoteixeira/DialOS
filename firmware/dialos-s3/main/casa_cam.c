@@ -126,8 +126,8 @@ static void cam_task(void *arg)
         size_t len;
         esp_err_t r = ha_camera_jpeg(house, id, w, &jpg, &len);
         uint32_t fms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
-        if (r == ESP_ERR_NOT_FINISHED) { /* the HA link is coming up (screen just woke) */
-            set_err(gen, "conectando ao HA…");
+        if (r == ESP_ERR_NOT_FINISHED) { /* Wi-Fi coming up (screen just woke) */
+            set_err(gen, "conectando…");
             vTaskDelay(pdMS_TO_TICKS(300));
             continue;
         }

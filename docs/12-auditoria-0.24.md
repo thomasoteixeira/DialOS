@@ -196,3 +196,9 @@ Checklist:
 2. Mesa com o celular conectado: deixar a Mesa fechada por mais de 15 min na bateria; um aviso do iPhone ainda chega.
 3. Câmera logo após acordar a tela: "conectando ao HA…" e depois a imagem.
 4. Ajustes > Tela > Aprender mão, depois cobrir a tela.
+
+## 0.31.1: câmeras sem esperar o WebSocket
+
+- A imagem da câmera vem por HTTP com o token. Ela deixou de esperar a sessão WebSocket do HA ficar "online" (logo após acordar, essa espera era a maior parte da demora). Só não busca sem Wi-Fi, com a casa fora de uso ou com o token recusado.
+- A lista de câmeras prefere o canal de baixa (ou média) resolução do UniFi Protect quando essa entidade está ativada no HA.
+- `/api/metrics` informa `version`.

@@ -177,7 +177,7 @@ bool ha_energy(int house, ha_energy_t *out);
 int ha_cameras(int house, ha_camera_t *out, int max);
 /* Snapshot of a camera through HA (camera_proxy, resized by HA to about `width` px):
  * a JPEG in a PSRAM buffer the caller frees. Blocking (an HTTP request): never from the UI task.
- * ESP_ERR_NOT_FINISHED: the house is not online yet; ESP_ERR_INVALID_STATE: HA said 401/403. */
+ * ESP_ERR_NOT_FINISHED: no Wi-Fi yet or the house is not in use; ESP_ERR_INVALID_STATE: HA said 401/403. */
 esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, size_t *len);
 /* Drop the camera's kept connection (cam task, when it stops). */
 void ha_camera_close(void);
