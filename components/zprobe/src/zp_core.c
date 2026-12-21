@@ -237,9 +237,19 @@ static uint32_t hex(const char *s)
     return (uint32_t)strtoul(s, NULL, 16);
 }
 
-static void walk_on_ed(zp_core_t *z, int p50, int mx, int busy)
+/* zigbee-probe 0.9.9: channel 11-26 and RSSI -128..0, else the line is corrupt;
+   while measuring, a line from another channel does not count for the point */
+static bool frame_ok(const zp_core_t *z, const char *chs, const char *rssis)
 {
-    if (!z->walking) return;
+    int ch = atoi(chs), rssi = atoi(rssis);
+    if (ch < 11 || ch > 26 || rssi < -128 || rssi > 0) return false;
+    return !(z->walking && ch != z->channel);
+}
+
+/* an ED reading counts only on the measured channel and with 20+ samples */
+static void walk_on_ed(zp_core_t *z, int ch, int ns, int p50, int mx, int busy)
+{
+    if (!z->walking || ch != z->channel || ns < 20) return;
     z->wk_ed_n++;
     z->wk_ed_p50_sum += p50;
     z->wk_ed_max = maxi(z->wk_ed_max, mx);
@@ -248,10 +258,12 @@ static void walk_on_ed(zp_core_t *z, int p50, int mx, int busy)
 
 char zp_line(zp_core_t *z, char *line, uint32_t now)
 {
-    if (!zp_check_ck(line)) {
+    bool has_ck = strrchr(line, '*') != NULL;
+    if (!zp_check_ck(line) || (!has_ck && z->ck_seen)) {
         z->ck_bad++;
         return 0;
     }
+    if (has_ck) z->ck_seen = true;
     if (!line[0]) return 0;
     z->lines++;
     char *f[18];
@@ -266,16 +278,25 @@ char zp_line(zp_core_t *z, char *line, uint32_t now)
         z->frames_total += z->fps;
         z->last_hb_ms = now;
         if (z->walking) {
-            z->wk_frames += z->fps;
-            z->wk_air += z->air_us;
-            z->wk_h++;
+            /* 0.9.9: distinct seconds (up_s; a repeat does not count) and a second
+               with the probe on another channel adds no frames/airtime */
+            long up = n >= 10 ? atol(f[9]) : -1;
             int hch = atoi(f[2]);
-            if (z->channel >= 11 && hch >= 11 && hch != z->channel) z->wk_bad_ch++;
+            if (up >= 0 && up == z->wk_last_up) return t;
+            if (up >= 0) z->wk_last_up = up;
+            if (z->channel >= 11 && hch >= 11 && hch != z->channel) {
+                z->wk_bad_ch++;
+            } else {
+                z->wk_frames += z->fps;
+                z->wk_air += z->air_us;
+                z->wk_h++;
+            }
         }
     } else if (t == 'N' && n >= 5) {
         snprintf(z->nstate, sizeof(z->nstate), "%s", f[1]);
     } else if (t == 'R' && n >= 10) {
         /* 1 s summary per transmitter (ESP-NOW mode) */
+        if (!frame_ok(z, f[1], f[5])) return 0;
         uint16_t src = (uint16_t)hex(f[2]);
         uint16_t pan = (uint16_t)hex(f[3]);
         int cnt = atoi(f[4]);
@@ -289,14 +310,16 @@ char zp_line(zp_core_t *z, char *line, uint32_t now)
         match_ieee(z, h, strtoull(f[9], NULL, 16));
     } else if (t == 'O' && f[0][1] == 0 && n >= 5) {
         /* data frames per NWK source (ESP-NOW mode) */
+        if (!frame_ok(z, f[1], "0")) return 0;
         if (hex(f[3]) != z->pan) return 0;
         add_org(z, (uint16_t)hex(f[2]), atoi(f[4]));
     } else if (t == 'I' && n >= 8) {
         if (atoi(f[2]) <= 0) return t;
         z->ed_last_p50 = atoi(f[4]);
         z->ed_last_busy = atoi(f[7]);
-        walk_on_ed(z, z->ed_last_p50, atoi(f[6]), z->ed_last_busy);
+        walk_on_ed(z, atoi(f[1]), atoi(f[2]), z->ed_last_p50, atoi(f[6]), z->ed_last_busy);
     } else if (t == 'D' && n >= 12) {
+        if (!frame_ok(z, f[1], f[2])) return 0;
         uint16_t pan = (uint16_t)hex(f[4]);
         if (pan != z->pan) return 0;
         uint16_t ms = (uint16_t)hex(f[5]), ns = (uint16_t)hex(f[7]);
@@ -306,12 +329,14 @@ char zp_line(zp_core_t *z, char *line, uint32_t now)
         if (f[10][0] == '0' && f[10][1] == 0) add_org(z, ns, 1); /* nft 0 = data */
         if (ieee && ms == ns) match_ieee(z, heard(z, ms), ieee);
     } else if (t == 'C' && n >= 8) {
+        if (!frame_ok(z, f[1], f[2])) return 0;
         if (f[5][0] == 'x') return t;
         uint16_t pan = (uint16_t)hex(f[4]);
         if (pan != z->pan && pan != 0xffff) return 0;
         add_sample(z, (uint16_t)hex(f[5]), atoi(f[2]), atoi(f[3]), 1, now);
         if (n >= 9) add_tx(z, (uint16_t)hex(f[5]), 1, atoi(f[8]));
     } else if (t == 'B' && n >= 10) {
+        if (!frame_ok(z, f[1], f[2])) return 0;
         if ((uint16_t)hex(f[4]) != z->pan) return 0;
         uint16_t src = (uint16_t)hex(f[5]);
         add_sample(z, src, atoi(f[2]), atoi(f[3]), 1, now);
@@ -367,6 +392,7 @@ void zp_walk_start(zp_core_t *z, uint32_t now)
     z->wifi_acc_pps = z->wifi_acc_n = 0;
     z->wifi_acc_max = -127;
     z->wk_bad_ch = 0;
+    z->wk_last_up = -1;
     z->wk_link_rx = z->wk_link_lost = 0;
 }
 
@@ -384,12 +410,12 @@ int zp_walk_quality(int secs, int bad_ch, int ed_n, uint32_t link_rx, uint32_t l
 {
     uint32_t tot = link_rx + link_lost;
     int loss = tot ? (int)(100 * link_lost / tot) : 0;
-    if (secs < 20) {
-        snprintf(why, n, "link %d/30 s", secs);
+    if (bad_ch >= 3) { /* first: since 0.9.9 those seconds are not link seconds */
+        snprintf(why, n, "C6 fora do canal %d s", bad_ch);
         return ZP_Q_INVALID;
     }
-    if (bad_ch >= 3) {
-        snprintf(why, n, "C6 fora do canal %d s", bad_ch);
+    if (secs < 20) {
+        snprintf(why, n, "link %d/30 s", secs);
         return ZP_Q_INVALID;
     }
     if (secs < 27) {
@@ -545,6 +571,11 @@ void zp_walk_finish(zp_core_t *z, zp_result_t *r)
     r->quality = zp_walk_quality(r->secs, z->wk_bad_ch, z->wk_ed_n, z->wk_link_rx, z->wk_link_lost, r->why,
                                  sizeof(r->why));
     if (r->quality == ZP_Q_INVALID) r->score = -1;
+    /* no Wi-Fi monitor: interference is ED only; noted, quality unchanged */
+    if (z->wifi_acc_n == 0 && r->quality != ZP_Q_INVALID) {
+        size_t l = strlen(r->why);
+        snprintf(r->why + l, sizeof(r->why) - l, "%ssem Wi-Fi", l ? "; " : "");
+    }
 }
 
 /* ------------------------------------------------------------ CSV (walkFinish) */

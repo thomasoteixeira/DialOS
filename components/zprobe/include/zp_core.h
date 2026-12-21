@@ -97,10 +97,12 @@ typedef struct {
     int nnets;
     bool scan_busy, scan_done;
     uint32_t lines, ck_bad;
+    bool ck_seen;                 /* a checksummed line arrived: from then on it is required */
 
     /* point measurement */
     bool walking;
     uint32_t wk_t0, wk_frames0, wk_frames, wk_air, wk_h;
+    long wk_last_up;              /* up_s of the last counted H (probe >= 0.9.9), -1 = none */
     int wk_ed_n, wk_ed_p50_sum, wk_ed_max, wk_ed_busy_sum;
     uint32_t wifi_acc_pps, wifi_acc_n;
     int wifi_acc_max;

@@ -136,6 +136,7 @@ tocar música com título longo (aparece com "…").
 resultado (se falhar, mandar o JSON de `/api/palm`); com a Casa aberta, cobrir a tela (apaga, nenhuma luz muda);
 desbloquear depois normalmente.
 
+<<<<<<< Updated upstream
 ## v0.29.0: energia do HA honesta (D08)
 
 - Todas as fontes de cada tipo (várias redes, inversores ou baterias) são somadas; antes só a primeira contava.
@@ -150,3 +151,12 @@ desbloquear depois normalmente.
 
 **Teste físico (checklist):** Casa → Energia em Araruama: "agora" bate com o painel de energia do HA; "hoje"
 bate com o HA; desligar um sensor (ou esperar ficar indisponível) mostra "—", não 0.
+=======
+## 0.29.1 — par da zigbee-probe v0.9.9 (qualidade da captura)
+- `zp_line`: H contado por `up_s` distinto (sonda antiga: por linha); segundo com a sonda em outro canal não soma quadros/airtime nem conta como link ("C6 fora do canal" vem antes de "link x/30").
+- Na medição, D/C/B/R/O de outro canal são ignorados; canal fora de 11–26 ou RSSI fora de −128..0 = linha descartada.
+- ED só vale no canal medido com ≥ 20 amostras.
+- Sem monitor Wi-Fi: `quality_why` ganha "sem Wi-Fi" (qualidade não muda).
+- Checksum obrigatório depois da 1ª linha com `*XX` (zera ao trocar de sonda).
+- Testes de host novos em `tests/zprobe`.
+>>>>>>> Stashed changes

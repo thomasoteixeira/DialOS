@@ -156,6 +156,7 @@ static void on_rx(const uint8_t mac[6], int8_t rssi, uint8_t ch, const uint8_t *
         if (d[3] != 'L' || t - s_c6mac_rx < 20000) return;
         memcpy(s_c6mac, mac, 6);
         s_seq_reset = true;
+        if (z) z->ck_seen = false;   /* another probe may be older (no checksum) */
     }
     if (s_c6mac_ok) s_c6mac_rx = t;
     if (d[3] == 'A' || d[3] == 'Y') {

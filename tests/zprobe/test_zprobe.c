@@ -128,7 +128,35 @@ int main(void)
     for (int k = 0; k < 4; k++) CHECK(feed("I,25,40,-88,-90,-80,-75,5", 160000) == 'I');
     zp_walk_link(&z, 100, 2);
     zp_walk_finish(&z, &r);
-    CHECK(r.quality == ZP_Q_PARTIAL && r.score >= 0 && !strcmp(r.why, "link 25/30 s"));
+    CHECK(r.quality == ZP_Q_PARTIAL && r.score >= 0 && !strcmp(r.why, "link 25/30 s; sem Wi-Fi"));
+
+    /* zigbee-probe 0.9.9: H counted by distinct up_s, other channel adds nothing,
+       ED only on the channel with 20+ samples, frames from another channel ignored */
+    zp_walk_start(&z, 200000);
+    for (int s = 0; s < 30; s++) {
+        char hl[80];
+        snprintf(hl, sizeof(hl), "H,0.9.9,25,100,0,3,40,13,20000,%d,0,0", 500 + s);
+        CHECK(feed(hl, 200000 + s * 1000) == 'H');
+        if (s < 5) CHECK(feed(hl, 200000 + s * 1000) == 'H'); /* repeated second */
+    }
+    CHECK(z.wk_h == 30 && z.wk_frames == 30 * 40);
+    CHECK(feed("H,0.9.9,15,100,0,3,40,13,20000,530,0,0", 231000) == 'H');
+    CHECK(z.wk_h == 30 && z.wk_bad_ch == 1 && z.wk_frames == 30 * 40);
+    CHECK(feed("I,15,40,-60,-60,-55,-50,90", 231000) == 'I'); /* other channel */
+    CHECK(feed("I,25,8,-60,-60,-55,-50,90", 231000) == 'I');  /* too few samples */
+    CHECK(z.wk_ed_n == 0);
+    for (int k = 0; k < 4; k++) CHECK(feed("I,25,40,-88,-90,-80,-75,5", 231000) == 'I');
+    CHECK(z.wk_ed_n == 4);
+    CHECK(feed("R,15,7777,238b,3,-50,-48,200,2,0,90", 231000) == 0);
+    CHECK(feed("D,25,-300,200,238b,7777,0000,7777,0000,30,0,0,40", 231000) == 0);
+    zp_walk_wifi(&z, 50, -70);
+    zp_walk_finish(&z, &r);
+    CHECK(r.quality == ZP_Q_OK && r.secs == 30 && !strcmp(r.why, ""));
+
+    /* once a checksummed line arrived, a line without one is rejected */
+    uint32_t bad0 = z.ck_bad;
+    char raw[32] = "H,0.9.9,25,1,0,0,1,13,0";
+    CHECK(zp_line(&z, raw, 0) == 0 && z.ck_bad == bad0 + 1);
     char why[32];
     CHECK(zp_walk_quality(30, 0, 4, 80, 20, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ESP-NOW perdeu 20%"));
     CHECK(zp_walk_quality(30, 0, 1, 0, 0, why, sizeof(why)) == ZP_Q_PARTIAL && !strcmp(why, "ED 1/4"));
