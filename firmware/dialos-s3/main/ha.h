@@ -179,6 +179,12 @@ int ha_cameras(int house, ha_camera_t *out, int max);
  * a JPEG in a PSRAM buffer the caller frees. Blocking (an HTTP request): never from the UI task.
  * ESP_ERR_NOT_FINISHED: no Wi-Fi yet or the house is not in use; ESP_ERR_INVALID_STATE: HA said 401/403. */
 esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, size_t *len);
+/* Live MJPEG of a light stream (UniFi low, Reolink fluent): on_jpeg gets each
+ * JPEG (the buffer is reused: copy or decode it now) and, about every 0.5 s
+ * while nothing arrives, NULL; it returns false to stop (then ESP_OK).
+ * ESP_ERR_NOT_SUPPORTED: HA has no stream for it. Blocking: the cam task. */
+esp_err_t ha_camera_stream(int house, const char *id, bool (*on_jpeg)(uint8_t *jpg, size_t len, void *ctx),
+                           void *ctx);
 /* Drop the camera's kept connection (cam task, when it stops). */
 void ha_camera_close(void);
 /* Re-read the "dial" label list (no-op when a list is saved). */

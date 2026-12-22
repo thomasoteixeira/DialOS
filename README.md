@@ -1,7 +1,7 @@
 # DialOS
 
 Plataforma de apps para o **Waveshare ESP32-S3-Knob-Touch-LCD-1.8** ("Dial"): launcher, apps nativos,
-engines compartilhadas, apps declarativos, OTA em quatro níveis e multiboot.
+engines compartilhadas, apps declarativos, OTA em quatro níveis (multiboot fora do roadmap por ora).
 
 | Chip | Firmware | Papel |
 |---|---|---|

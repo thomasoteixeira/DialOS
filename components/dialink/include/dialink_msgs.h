@@ -90,7 +90,7 @@ enum {
     DL_BLE_SCAN = DL_TYPE(DL_SVC_BLE, 0x01),    /* dl_ble_scan_t -> result; DL_BLE_SUMMARY when done */
     DL_BLE_SUMMARY = DL_TYPE(DL_SVC_BLE, 0x02), /* event, dl_ble_sum_t                              */
     /* Desk companion: the Dial as a BLE mouse wheel / keyboard / media keys (HID over GATT). */
-    DL_BLE_HID_ENABLE = DL_TYPE(DL_SVC_BLE, 0x03),   /* u8 on -> result                          */
+    DL_BLE_HID_ENABLE = DL_TYPE(DL_SVC_BLE, 0x03),   /* u8 on [, u8 flags: 1 = ANCS] -> result   */
     DL_BLE_HID_STATE = DL_TYPE(DL_SVC_BLE, 0x04),    /* event, dl_hid_state_t (on every change)  */
     DL_BLE_HID_MOUSE = DL_TYPE(DL_SVC_BLE, 0x05),    /* dl_hid_mouse_t (no answer)               */
     DL_BLE_HID_KEY = DL_TYPE(DL_SVC_BLE, 0x06),      /* dl_hid_key_t (no answer)                 */

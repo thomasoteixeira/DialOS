@@ -53,7 +53,7 @@ bool link_sleep_ok(void);
 /* Desk companion: the Dial as a BLE HID device on DialCore (dialink_msgs.h).
    State changes also come as bus events BUS_LINK/BUS_LINK_HID. */
 #include "dialink_msgs.h"
-int link_hid_enable(bool on); /* waits for DialCore: not from the UI task */
+int link_hid_enable(bool on, bool notifications); /* waits for DialCore: not from the UI task */
 int link_hid_forget(void);
 dl_hid_state_t link_hid_state(void);
 void link_hid_mouse(int8_t wheel, int8_t pan);

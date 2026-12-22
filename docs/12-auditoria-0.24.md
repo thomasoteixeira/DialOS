@@ -208,3 +208,15 @@ Checklist:
 - O HID (celular conectado ou aguardando) deixou de manter o DialCore em 240 MHz sem dormir. Em baixo consumo ele fica em light sleep a 80 MHz e mantém o enlace BLE (modem sleep com o cristal principal como clock). Uma tecla ou um tom do S3 o acorda por 10 s.
 - O S3 pede baixo consumo sempre que nada usa o rádio do Core. Um DialCore antigo recusa com -16 e fica normal, como antes.
 - A verificar no aparelho: o iPhone continua conectado com a tela apagada e os avisos chegam.
+
+## 0.32.0: câmeras ao vivo, avisos desligados
+
+- **Câmeras:** a lista escolhe, por câmera (mesmo grupo e nome), o canal mais leve: UniFi low, Reolink fluent e depois medium. Os interfones passaram a usar o `fluent` da integração Reolink, e não a cópia do Protect. Canal leve toca em MJPEG contínuo (`/api/camera_proxy_stream?interval=0.5`, uma conexão só, quadro novo só quando muda). As câmeras que só têm o canal alto (UniFi sem o RTSP "Low" ligado no Protect) seguem por foto reduzida pelo HA. Se o HA não tiver stream para uma câmera, ela volta para foto.
+- **Avisos do iPhone:** desligados por padrão (chave nova `avisos2`). `DL_BLE_HID_ENABLE` ganhou um byte de flags (bit 0 = ANCS). Com os avisos desligados, o DialCore não assina o ANCS e cancela a assinatura na conexão aberta. A mídia (AMS) continua.
+- **Roadmap:** Multiboot e ZProbe Router saíram.
+
+Checklist:
+1. Interfones: imagem ao vivo, contínua.
+2. Uma câmera UniFi: continua por foto (até ligar o RTSP Low no Protect).
+3. Mesa > ajustes > Avisos: "desligados". Uma mensagem no iPhone não aparece no Dial.
+4. Ligar os avisos: uma mensagem nova aparece.

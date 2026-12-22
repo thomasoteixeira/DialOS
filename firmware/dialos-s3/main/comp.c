@@ -6,6 +6,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "notif.h"
 #include "settings.h"
 #include "power.h"
 #include "esp_timer.h"
@@ -51,6 +52,11 @@ void comp_set(bool on)
     if (s_task) xTaskNotifyGive(s_task);
 }
 
+void comp_refresh(void)
+{
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
 void comp_forget(void)
 {
     s_forget = true;
@@ -78,7 +84,7 @@ static void task(void *arg)
         bool on_core = st.state != DL_HID_OFF;
         bool want = want_active();
         if (on_core != want || want) { /* also refresh the state when on */
-            int r = link_hid_enable(want);
+            int r = link_hid_enable(want, notif_filter() != 2);
             if (r) ESP_LOGW(TAG, "HID %s: %d", want ? "on" : "off", r);
             else s_active = want;
         } else {

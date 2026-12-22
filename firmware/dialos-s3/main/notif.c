@@ -1,4 +1,5 @@
 #include "notif.h"
+#include "comp.h"
 
 #include <string.h>
 
@@ -157,8 +158,9 @@ void notif_clear_all(void)
 int notif_filter(void)
 {
     if (s_filter < 0) {
-        s_filter = settings_get_u8("avisos", 1);
-        if (s_filter > 2) s_filter = 1;
+        /* off by default (0.32): a new key, so an older choice does not turn them on */
+        s_filter = settings_get_u8("avisos2", 2);
+        if (s_filter > 2) s_filter = 2;
     }
     return s_filter;
 }
@@ -166,7 +168,8 @@ int notif_filter(void)
 void notif_filter_next(void)
 {
     s_filter = (notif_filter() + 1) % 3;
-    settings_set_u8("avisos", (uint8_t)s_filter);
+    settings_set_u8("avisos2", (uint8_t)s_filter);
+    comp_refresh(); /* DialCore subscribes to the iPhone notifications, or stops */
     if (s_filter == 2) { /* off: forget the texts already here */
         taskENTER_CRITICAL(&s_mux);
         s_nn = 0;

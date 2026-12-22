@@ -91,6 +91,8 @@ static struct ble_npl_event s_tev;
 static esp_timer_handle_t s_tmr;
 
 static void run(void);
+static bool s_ancs_on = true; /* DialOS turns notifications off (setting): no ANCS */
+static uint16_t s_cc_ds, s_cc_ns; /* the ANCS CCCDs we wrote, to unsubscribe */
 
 static bool uuid_is(const ble_uuid_any_t *u, const ble_uuid128_t *ref)
 {
@@ -183,6 +185,8 @@ static int dsc_cb(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_
         return 0;
     }
     static const uint8_t on[2] = {1, 0};
+    if (s_step == S_ANCS_SUB_DS) s_cc_ds = *found;
+    if (s_step == S_ANCS_SUB_NS) s_cc_ns = *found;
     if (*found && !ble_gattc_write_flat(s_conn, *found, on, 2, write_cb, NULL)) return 0;
     ESP_LOGW(TAG, "step %d: no CCCD", s_step);
     s_step = s_step == S_AMS_SUB ? S_ANCS_SVC : S_DONE;
@@ -204,6 +208,7 @@ static void run(void)
 {
     if (s_conn == BLE_HS_CONN_HANDLE_NONE) return;
     int rc = 0;
+    if (s_step >= S_ANCS_SVC && s_step < S_DONE && !s_ancs_on) s_step = S_DONE; /* media only */
     switch (s_step) {
     case S_AMS_SVC:
     case S_ANCS_SVC:
@@ -262,11 +267,31 @@ void apple_start(uint16_t conn)
     }
     s_conn = conn;
     h_eu = h_ns = h_cp = h_ds = 0;
+    s_cc_ds = s_cc_ns = 0;
     ask_reset();
     s_ams_err = false;
     memset(&s_media, 0, sizeof(s_media));
     s_step = S_AMS_SVC;
     run();
+}
+
+void apple_set_notifications(bool on)
+{
+    if (on == s_ancs_on) return;
+    s_ancs_on = on;
+    if (s_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    if (!on) {
+        /* stop iOS sending them on this link too (a reconnection skips ANCS) */
+        static const uint8_t off[2] = {0, 0};
+        if (s_cc_ns) ble_gattc_write_flat(s_conn, s_cc_ns, off, 2, NULL, NULL);
+        if (s_cc_ds) ble_gattc_write_flat(s_conn, s_cc_ds, off, 2, NULL, NULL);
+        s_cc_ns = s_cc_ds = 0;
+        h_ns = h_cp = h_ds = 0; /* their notifications are ignored from now on */
+        ask_reset();
+    } else if (s_step == S_DONE) {
+        s_step = S_ANCS_SVC; /* subscribe now */
+        run();
+    }
 }
 
 void apple_stop(void)

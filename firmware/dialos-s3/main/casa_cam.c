@@ -89,6 +89,71 @@ static esp_err_t decode(uint8_t *jpg, size_t len, int max_w, cam_frame_t *f)
     return ESP_OK;
 }
 
+/* decoded and handed to the UI (false: could not decode, the error is set) */
+static bool publish(uint8_t *jpg, size_t len, int w, const char *id, int house, uint32_t gen, uint32_t fms)
+{
+    cam_frame_t f = {0};
+    esp_err_t dr = decode(jpg, len, w, &f);
+    if (dr != ESP_OK) {
+        if (dr == ESP_ERR_NO_MEM) s_st.mem_skip++;
+        else s_st.decode_err++;
+        set_err(gen, dr == ESP_ERR_NO_MEM ? "pouca memória: imagem pulada"
+                     : dr == ESP_ERR_INVALID_SIZE ? "imagem grande demais" : "imagem inválida");
+        return false;
+    }
+    s_st.frames++;
+    s_st_sum += fms;
+    if (fms > s_st.fetch_ms_max) s_st.fetch_ms_max = fms;
+    snprintf(f.id, sizeof(f.id), "%s", id);
+    f.house = (int8_t)house;
+    f.at_us = esp_timer_get_time();
+    lock();
+    if (gen == s_gen) {
+        free(s_frame.px);
+        s_frame = f;
+        s_err[0] = 0;
+    } else {
+        free(f.px); /* late: the camera or the house changed while it was fetched */
+    }
+    unlock();
+    return true;
+}
+
+/* a light stream (UniFi low / medium, Reolink fluent): played as MJPEG */
+static bool light_stream(const char *id)
+{
+    size_t n = strlen(id);
+    return strstr(id, "_low_resolution") || strstr(id, "_medium_resolution") ||
+           (n > 7 && !strcmp(id + n - 7, "_fluent"));
+}
+
+static bool s_no_stream; /* HA gave no stream for the current camera */
+
+struct live {
+    uint32_t gen;
+    int w, house;
+    int64_t t0;
+    int frames;
+    char id[64];
+};
+
+/* each MJPEG part (or NULL while waiting): false = stop this stream */
+static bool on_live(uint8_t *jpg, size_t len, void *ctx)
+{
+    struct live *lv = ctx;
+    lock();
+    bool keep = s_run && lv->gen == s_gen;
+    unlock();
+    if (!keep || !jpg) return keep;
+    int64_t now = esp_timer_get_time();
+    uint32_t fms = (uint32_t)((now - lv->t0) / 1000); /* since the last frame: the pace */
+    lv->t0 = now;
+    if (publish(jpg, len, lv->w, lv->id, lv->house, lv->gen, fms)) lv->frames++;
+    /* the UI task draws between frames; short PSRAM: slower */
+    vTaskDelay(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 2 * PSRAM_SPARE ? pdMS_TO_TICKS(1000) : 1);
+    return true;
+}
+
 static void cam_task(void *arg)
 {
     for (;;) {
@@ -121,6 +186,27 @@ static void cam_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
+        if (light_stream(id) && !s_no_stream) {
+            struct live lv = {.gen = gen, .w = w, .house = house, .t0 = esp_timer_get_time()};
+            snprintf(lv.id, sizeof(lv.id), "%s", id);
+            esp_err_t r = ha_camera_stream(house, id, on_live, &lv);
+            if (r == ESP_OK) continue; /* stopped: another camera, or closed */
+            ESP_LOGW(TAG, "%s: stream ended (%s) after %d frames", id, esp_err_to_name(r), lv.frames);
+            if (r == ESP_ERR_NOT_FINISHED) {
+                set_err(gen, "conectando…");
+                vTaskDelay(pdMS_TO_TICKS(300));
+                continue;
+            }
+            s_st.fetch_err++;
+            if (r == ESP_ERR_NOT_SUPPORTED) {
+                s_no_stream = true; /* this camera: photos instead */
+                continue;
+            }
+            if (!lv.frames) set_err(gen, r == ESP_ERR_INVALID_STATE ? "HA recusou o acesso à câmera"
+                                                                    : "câmera não respondeu");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
         int64_t t0 = esp_timer_get_time();
         uint8_t *jpg;
         size_t len;
@@ -138,35 +224,14 @@ static void cam_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
-        cam_frame_t f = {0};
-        esp_err_t dr = decode(jpg, len, w, &f);
+        bool ok = publish(jpg, len, w, id, house, gen, fms);
         free(jpg);
-        if (dr != ESP_OK) {
-            if (dr == ESP_ERR_NO_MEM) s_st.mem_skip++;
-            else s_st.decode_err++;
-            set_err(gen, dr == ESP_ERR_NO_MEM ? "pouca memória: imagem pulada"
-                         : dr == ESP_ERR_INVALID_SIZE ? "imagem grande demais" : "imagem inválida");
+        if (!ok) {
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
-        s_st.frames++;
-        s_st_sum += fms;
-        if (fms > s_st.fetch_ms_max) s_st.fetch_ms_max = fms;
-        snprintf(f.id, sizeof(f.id), "%s", id);
-        f.house = (int8_t)house;
-        f.at_us = esp_timer_get_time();
-        lock();
-        if (gen == s_gen) {
-            free(s_frame.px);
-            s_frame = f;
-            s_err[0] = 0;
-        } else {
-            free(f.px); /* late: the camera or the house changed while it was fetched */
-        }
-        unlock();
-        ESP_LOGD(TAG, "%s %dx%d in %d ms", id, f.w, f.h, (int)((esp_timer_get_time() - t0) / 1000));
-        /* live: up to ~8 frames per second (a fetch slower than that is the
-         * pace by itself); 1 per second when PSRAM runs short */
+        /* photos (a full-size camera, resized by HA): up to ~8 per second (a
+         * fetch slower than that is the pace by itself); 1/s with PSRAM short */
         int64_t dt = esp_timer_get_time() - t0;
         int64_t gap = dt < 125000 ? 125000 - dt : 0;
         if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 2 * PSRAM_SPARE) gap = 1000000;
@@ -203,6 +268,7 @@ void cam_set(const char *id, int max_w)
     lock();
     if (strcmp(s_want, id ? id : "")) {
         s_gen++;
+        s_no_stream = false; /* the next one may have a stream */
         s_err[0] = 0; /* an error was about the other camera */
         free(s_frame.px); /* and so was a frame not taken yet */
         s_frame.px = NULL;

@@ -171,7 +171,9 @@ Ordem de entrega:
 4. ✅ (v0.20.0) Energia: Agora, Bateria, Hoje, Fases, Cargas, lidos do painel de energia do HA (nada a
    configurar no Dial).
 5. ✅ (v0.20.0) Câmeras: anel por grupo, snapshot pelo `camera_proxy` (reduzido pelo HA), JPEG em PSRAM,
-   tela cheia a ~2 qps. Falta: segurar no interfone = abrir o portão.
+   tela cheia a ~2 qps. **v0.32.0:** cada câmera usa o seu canal leve (UniFi low/medium, Reolink fluent)
+   em MJPEG contínuo (`camera_proxy_stream`, até 2 qps); as que só têm o canal alto seguem por foto
+   reduzida. Próximo: segurar no interfone = abrir o portão.
 - **Saída:** qualquer luz em ≤ 3 gestos, knob → pixel < 25 ms p95 com 24 itens, snapshot < 1 s,
   24 h sem vazamento de heap. Decisões em aberto listadas em `10` §5.
 
@@ -186,9 +188,7 @@ caso), knob escolhe o canal, toque mede de novo, mostra o canal mais limpo. Grav
 Cardputer. **Rede Zigbee**: sem `channel=` no `config.txt`, o Dial faz o SCAN (beacon request em 11–26)
 na primeira conexão e segue o canal da rede com o PAN do arquivo; o ESP-NOW migra junto. Tocar em
 Rede Zigbee procura de novo.
-**Router: adiado (dez/2026).** O ZigRouter só conversa por cabo (UART/USB), e ESP-NOW nele seria ruim: o
-rádio do C6 é um só, e um router que sai para o Wi-Fi deixa de ouvir a malha. Fica para depois da
-bateria, junto com o H9 (C6 no USB do Dial), e só se o cabo funcionar no Dial (no Cardputer não foi).
+**Router: fora do roadmap (dez/2026)**, ver o fim deste documento.
 v0.13.2 testada no aparelho pelo dono: OTA em um processo só, Interferência e SCAN funcionando.
 **v0.14.0 (falta testar no hardware):** **BLE passivo** no DialCore (NimBLE só observador: escuta, não
 transmite nada), 3 s depois do survey da Interferência e depois de cada ponto, nunca durante os 30 s da
@@ -200,7 +200,7 @@ igual ao do Cardputer. **Barramento de eventos** no DialOS (`02`). Falta a valid
 - No repositório zigbee-probe: extrair o núcleo portátil `core/` (parser `*XX`, `ZF2`, modelo, notas, CSV)
   do app do Cardputer, sem mudar o comportamento dele. Opcional: o `c6-probe` também aceita comandos pelo USB.
 - DialCore: relay ESP-NOW genérico + monitor Wi-Fi do canal sobreposto (serviço `ESPNOW`).
-- App ZProbe no DialOS: Ao vivo, Medir ponto, Interferência (espectro ao redor do círculo), Router,
+- App ZProbe no DialOS: Ao vivo, Medir ponto, Interferência (espectro ao redor do círculo),
   Fase; notas pela WebUI. Transportes ESP-NOW (DialCore → S3 como fallback) e USB.
 - Gravação/atualização do C6 pelo Dial via USB (nível 4).
 - **Survey multi-rádio (antigo Dual Survey) dentro do ZProbe:** em cada "Medir ponto" o Dial grava
@@ -285,16 +285,19 @@ abaixo caso voltem. Daqui em diante o foco é melhorar o que já existe, com bas
   novo **Avisos** põe as notificações no anel, uma por barra, colorida pela categoria; o centro mostra
   app, título e texto, com ✓ (aceitar ou abrir) e ✕ (recusar ou limpar). Avisos novos aparecem como
   toast em qualquer tela, e uma ligação acende a tela. O filtro fica em ajustes > Avisos: todos, só
-  mensagens e ligações (padrão), ou desligados. Na primeira vez, o iOS pergunta se o "Dial" pode ver
+  mensagens e ligações, ou desligados. Na primeira vez, o iOS pergunta se o "Dial" pode ver
   as notificações.
+  **v0.32.0:** os avisos vêm **desligados** (decisão do dono, dez/2026). Ligados em Mesa > ajustes > Avisos,
+  o DialCore assina o ANCS; desligados, ele não assina (e cancela a assinatura na conexão aberta), e só a
+  mídia (AMS) continua.
 - Restrição: uma conexão BLE de cada vez como periférico HID, e o BLE convive com o ESP-NOW do ZProbe
   no mesmo rádio do DialCore; durante uma medição do ZProbe o modo companion pausa.
 
-## Fase 6: Multiboot (por último)
+## Fora do roadmap por ora (dez/2026)
 
-- Hook no bootloader (boot-once do slot `guest` + knob no boot) **testado em placa de sacrifício**
-  antes de qualquer gravação no Dial principal, porque o bootloader não tem OTA.
-- Loja simples de firmwares convidados (lista no GitHub Releases).
+- **Multiboot** (slot `guest`, firmwares convidados): retirado por decisão do dono. A partição continua
+  na tabela; o desenho está em `05` §6, se voltar.
+- **ZProbe Router:** retirado junto. Dependia do C6 no USB do Dial (H9).
 
 ## Dependências
 

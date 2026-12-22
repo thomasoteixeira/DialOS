@@ -357,6 +357,8 @@ bool hid_on_frame(dl_node_t *node, const dl_frame_t *f, int (*host_up)(void))
 {
     switch (f->hdr.type) {
     case DL_BLE_HID_ENABLE: {
+        /* [1] flags (DialOS 0.32+): bit 0 = iPhone notifications (ANCS); older: on */
+        apple_set_notifications(f->len < 2 || (f->payload[1] & 1));
         int r = hid_set(f->len && f->payload[0], host_up);
         dl_node_result(node, f, r, r ? "BLE did not start" : NULL);
         return true;

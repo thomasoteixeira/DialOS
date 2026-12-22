@@ -349,10 +349,10 @@ bool link_low_power(void)
 
 /* ------------------------------------------------------------ desk companion (BLE HID) */
 
-int link_hid_enable(bool on)
+int link_hid_enable(bool on, bool notifications)
 {
-    uint8_t v = on;
-    return link_request(DL_BLE_HID_ENABLE, &v, 1, 4000, NULL, 0);
+    uint8_t v[2] = {on, notifications ? 1 : 0}; /* [1] flags: bit 0 = iPhone notifications */
+    return link_request(DL_BLE_HID_ENABLE, v, 2, 4000, NULL, 0);
 }
 
 int link_hid_forget(void)

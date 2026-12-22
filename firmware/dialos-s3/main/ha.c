@@ -797,23 +797,22 @@ static void request_cams(house_t *h)
     unsubscribe(h, &h->cams_id);
     h->cams_id = send_template(
         h, "{%- set ns = namespace(a=[], r=[], seen=[]) -%}"
-           /* one entry per camera: its lightest UniFi stream (low, medium) when that
-              entity is enabled; Reolink fluent ones are mirrored in Protect: left out */
-           "{%- for s in states.camera | rejectattr('entity_id', 'search', 'fluent')"
+           /* one entry per camera (same group and name): its lightest stream first
+              (UniFi low, Reolink fluent, then medium), which the Dial plays as MJPEG */
+           "{%- for s in states.camera | rejectattr('entity_id', 'search', '_snapshots_')"
            " | rejectattr('state', 'eq', 'unavailable') -%}"
            "{%- set e = s.entity_id -%}"
-           "{%- set q = 0 if '_low_resolution' in e else (1 if '_medium_resolution' in e else 2) -%}"
-           "{%- set ns.a = ns.a + [[q, e, s]] -%}{%- endfor -%}"
-           "{%- for x in ns.a | sort(attribute='0') -%}{%- set s = x[2] -%}"
-           "{%- set k = x[1] | regex_replace('_(high|medium|low)_resolution_channel', '_') -%}"
-           "{%- if k not in ns.seen -%}{%- set ns.seen = ns.seen + [k] -%}"
+           "{%- set q = 0 if ('_low_resolution' in e or e.endswith('_fluent')) else (1 if '_medium_resolution' in e else 2) -%}"
            "{%- set n = s.name -%}{%- set m = n | regex_findall('^\\[([^\\]]*)\\]') -%}"
            "{%- set g = 'Interfones' if n.startswith('Interfone') else"
            " (m[0].split(' ')[0] if m else (area_name(s.entity_id) or 'Outras')) -%}"
            "{%- set c = n | regex_replace('^\\[[^\\]]*\\] *', '') | regex_replace('^Interfone +', '')"
            " | regex_replace(' +(High|Low|Medium|Clear|Fluent)( resolution)?( channel)?$', '', ignorecase=True) -%}"
-           "{%- set ns.r = ns.r + [[{'Interfones': 0, 'Muro': 1, 'Casa': 2, 'Interno': 3}.get(g, 4), g[:20],"
-           " c[:28], s.entity_id]] -%}{%- endif -%}{%- endfor -%}"
+           "{%- set ns.a = ns.a + [[q, g, c, e]] -%}{%- endfor -%}"
+           "{%- for x in ns.a | sort(attribute='0') -%}{%- set k = x[1] ~ '|' ~ x[2] -%}"
+           "{%- if k not in ns.seen -%}{%- set ns.seen = ns.seen + [k] -%}"
+           "{%- set ns.r = ns.r + [[{'Interfones': 0, 'Muro': 1, 'Casa': 2, 'Interno': 3}.get(x[1], 4), x[1][:20],"
+           " x[2][:28], x[3]]] -%}{%- endif -%}{%- endfor -%}"
            "{{ (ns.r | sort(attribute='0,1,2'))[:24] | tojson }}");
 }
 
@@ -2064,14 +2063,11 @@ static esp_err_t cam_get(const char *url, const char *auth, uint8_t **jpeg, size
     return ESP_OK;
 }
 
-esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, size_t *len)
+/* plain HTTP with the token: the WebSocket session need not be up (it may
+   still be reconnecting after the screen woke). *url = "http(s)://host[:port]"
+   with room for a path; *auth = "Bearer ..."; both freed by the caller. */
+static esp_err_t cam_prepare(house_t *h, char **url_out, char **auth_out)
 {
-    *jpeg = NULL;
-    *len = 0;
-    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx || !safe_id(id)) return ESP_ERR_INVALID_ARG;
-    house_t *h = &s_h[house];
-    /* plain HTTP with the token: the WebSocket session need not be up (it may
-       still be reconnecting after the screen woke) */
     ha_conn_t cs = h->conn;
     if (cs == HA_AUTH_FAILED) return ESP_ERR_INVALID_STATE;
     if (cs == HA_UNCONFIGURED || cs == HA_WAIT_WIFI || !in_use(h)) return ESP_ERR_NOT_FINISHED;
@@ -2092,8 +2088,24 @@ esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, s
         free(auth);
         return ESP_ERR_NO_MEM;
     }
-    snprintf(url, HA_URL_LEN + 160, "%s%s/api/camera_proxy/%s?width=%d", scheme, host, id, width);
+    snprintf(url, HA_URL_LEN + 160, "%s%s", scheme, host);
     snprintf(auth, HA_TOK_LEN + 16, "Bearer %s", h->token);
+    *url_out = url;
+    *auth_out = auth;
+    return ESP_OK;
+}
+
+esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, size_t *len)
+{
+    *jpeg = NULL;
+    *len = 0;
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx || !safe_id(id)) return ESP_ERR_INVALID_ARG;
+    house_t *h = &s_h[house];
+    char *url, *auth;
+    esp_err_t pr = cam_prepare(h, &url, &auth);
+    if (pr != ESP_OK) return pr;
+    size_t ul = strlen(url);
+    snprintf(url + ul, HA_URL_LEN + 160 - ul, "/api/camera_proxy/%s?width=%d", id, width);
     esp_err_t r = ESP_FAIL;
     for (int attempt = 0; attempt < 2; attempt++) {
         if (s_cam_cl && s_cam_house != house) ha_camera_close();
@@ -2116,6 +2128,113 @@ esp_err_t ha_camera_jpeg(int house, const char *id, int width, uint8_t **jpeg, s
     memset(auth, 0, HA_TOK_LEN + 16);
     free(auth);
     free(url);
+    return r;
+}
+
+/* Live: HA's MJPEG (/api/camera_proxy_stream, one still every 0.5 s at most,
+   sent only when it changed): multipart, each part with a Content-Length.
+   Not resized by HA: only for the light streams (UniFi low, Reolink fluent). */
+#define MJ_HDR 512
+#define MJ_IDLE_US (20LL * 1000000) /* no byte for this long: dead */
+
+esp_err_t ha_camera_stream(int house, const char *id, bool (*on_jpeg)(uint8_t *jpg, size_t len, void *ctx),
+                           void *ctx)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx || !safe_id(id) || !on_jpeg) return ESP_ERR_INVALID_ARG;
+    house_t *h = &s_h[house];
+    char *url, *auth;
+    esp_err_t r = cam_prepare(h, &url, &auth);
+    if (r != ESP_OK) return r;
+    size_t ul = strlen(url);
+    snprintf(url + ul, HA_URL_LEN + 160 - ul, "/api/camera_proxy_stream/%s?interval=0.5", id);
+    esp_http_client_config_t c = {.url = url, .crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 8000,
+                                  .buffer_size = 4096, .buffer_size_tx = 1024};
+    esp_http_client_handle_t cl = esp_http_client_init(&c);
+    char *hdr = psram_malloc(MJ_HDR);
+    uint8_t *buf = NULL;
+    size_t cap = 0;
+    r = ESP_FAIL;
+    if (!cl || !hdr) {
+        r = ESP_ERR_NO_MEM;
+        goto out;
+    }
+    esp_http_client_set_header(cl, "Authorization", auth);
+    if (esp_http_client_open(cl, 0) != ESP_OK) goto out;
+    memset(auth, 0, HA_TOK_LEN + 16);
+    if (esp_http_client_fetch_headers(cl) < 0) goto out;
+    int st = esp_http_client_get_status_code(cl);
+    if (st != 200) {
+        r = st == 401 || st == 403 ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_SUPPORTED;
+        goto out;
+    }
+    esp_http_client_set_timeout_ms(cl, 500); /* short reads: the caller is asked often */
+    int64_t last = esp_timer_get_time();
+    size_t hn = 0, want = 0, got = 0;
+    bool body = false;
+    for (;;) {
+        int n;
+        if (!body) {
+            n = esp_http_client_read(cl, hdr + hn, 1);
+        } else {
+            n = esp_http_client_read(cl, (char *)buf + got, want - got);
+        }
+        int64_t now = esp_timer_get_time();
+        if (n == -ESP_ERR_HTTP_EAGAIN || n == 0) {
+            if (n == 0 && esp_http_client_is_complete_data_received(cl)) break; /* HA ended it */
+            if (!on_jpeg(NULL, 0, ctx)) {
+                r = ESP_OK;
+                break;
+            }
+            if (now - last > MJ_IDLE_US) {
+                r = ESP_ERR_TIMEOUT;
+                break;
+            }
+            continue;
+        }
+        if (n < 0) break;
+        last = now;
+        if (!body) {
+            hn++;
+            if (hn >= MJ_HDR - 1) break; /* not a part header */
+            if (hn < 4 || memcmp(hdr + hn - 4, "\r\n\r\n", 4)) continue;
+            hdr[hn] = 0;
+            const char *cls = strcasestr(hdr, "content-length:");
+            long L = cls ? strtol(cls + 15, NULL, 10) : -1;
+            if (L <= 0 || L > HA_JPEG_MAX) break;
+            want = (size_t)L;
+            if (want > cap) {
+                uint8_t *nb = heap_caps_realloc(buf, want, MALLOC_CAP_SPIRAM);
+                if (!nb) {
+                    r = ESP_ERR_NO_MEM;
+                    break;
+                }
+                buf = nb;
+                cap = want;
+            }
+            got = 0;
+            body = true;
+            continue;
+        }
+        got += n;
+        if (got < want) continue;
+        body = false;
+        hn = 0;
+        if (want < 4 || buf[0] != 0xFF || buf[1] != 0xD8) continue; /* not a JPEG: skip the part */
+        if (!on_jpeg(buf, want, ctx)) {
+            r = ESP_OK;
+            break;
+        }
+    }
+out:
+    if (cl) {
+        esp_http_client_close(cl);
+        esp_http_client_cleanup(cl);
+    }
+    memset(auth, 0, HA_TOK_LEN + 16);
+    free(auth);
+    free(url);
+    free(hdr);
+    free(buf);
     return r;
 }
 
