@@ -486,31 +486,21 @@ static void diag_cb(void)
 
 static void build_diag(lv_obj_t *v)
 {
-    s_list = lv_obj_create(v);
-    lv_obj_remove_style_all(s_list);
-    lv_obj_set_size(s_list, 260, 290);
-    lv_obj_align(s_list, LV_ALIGN_CENTER, 0, 30);
-    lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(s_list, 10, 0);
-    lv_obj_set_style_pad_ver(s_list, 10, 0);
-    lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
+    s_list = ui_reading(v, 10);
     ui_label(s_list, &dial_font_28, DIAL_COLOR_TEXT, "Diagnóstico");
     for (int i = 0; i < R_N; i++) {
         lv_obj_t *row = lv_obj_create(s_list);
         lv_obj_remove_style_all(row);
-        lv_obj_set_size(row, 230, LV_SIZE_CONTENT);
+        lv_obj_set_size(row, UI_READ_W, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_clickable(row, false);
         ui_label(row, &dial_font_16, DIAL_COLOR_MUTED, s_keys[i]);
         s_vals[i] = ui_label(row, &dial_font_20, DIAL_COLOR_TEXT, "");
-        lv_obj_set_width(s_vals[i], 230);
+        lv_obj_set_width(s_vals[i], UI_READ_W);
         lv_label_set_long_mode(s_vals[i], LV_LABEL_LONG_MODE_WRAP);
     }
-    lv_obj_t *pad = lv_obj_create(s_list); /* room to scroll the last row above the bezel */
-    lv_obj_remove_style_all(pad);
-    lv_obj_set_size(pad, 10, 50);
+    ui_reading_end(s_list);
     diag_tick();
 }
 

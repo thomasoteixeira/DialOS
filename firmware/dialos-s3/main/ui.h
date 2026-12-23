@@ -86,6 +86,13 @@ bool ui_ring_menu_on_gear(const ui_ring_menu_t *m); /* the focus is on the "Opç
 void ui_ring_menu_sub(ui_ring_menu_t *m, const char *text, lv_color_t c);
 void ui_ring_menu_status(ui_ring_menu_t *m, lv_color_t dot, const char *text); /* NULL/"" hides it; band only */
 
+/* Reading block (docs/13 §1.5): a scrolling column of text, UI_READ_W wide,
+   between the back button and the bottom, fading at both ends. Children are
+   labels at most UI_READ_W wide; end with ui_reading_end() (room to scroll). */
+#define UI_READ_W 216
+lv_obj_t *ui_reading(lv_obj_t *parent, int pad_row);
+void ui_reading_end(lv_obj_t *l);
+
 /* Lower level, for views whose ring shows data (Interferência, Ao vivo...). */
 void ui_ring_angles(int i, int n, int *a0, int *a1);
 lv_obj_t *ui_ring_seg(lv_obj_t *parent, int i, int n, int width, lv_color_t c, lv_opa_t opa);

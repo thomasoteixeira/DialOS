@@ -127,6 +127,35 @@ static void scene_ring(void)
     save("ring_opening");
 }
 
+/* A reading block (Diagnóstico), at the top and scrolled. */
+static void scene_reading(void)
+{
+    lv_obj_t *scr = new_screen(true);
+    lv_obj_t *l = ui_reading(scr, 10);
+    lv_obj_move_to_index(l, 0);
+    ui_label(l, &dial_font_28, DIAL_COLOR_TEXT, "Diagnóstico");
+    static const char *const k[] = {"Versão", "Wi-Fi", "Home Assistant", "DialCore", "Memória", "Bateria", "Tela"};
+    static const char *const v[] = {"0.33.2 (abc1234)", "Casa Araruama · -58 dBm · 192.168.1.42",
+                                    "Araruama: conectado · São Paulo: ocioso", "0.9.12 · link ok · baixo consumo",
+                                    "interna 41 KB livres · PSRAM 6,1 MB", "64 % · 3852 mV · 42 mA", "40 MHz · 32 fps"};
+    for (int i = 0; i < 7; i++) {
+        lv_obj_t *row = lv_obj_create(l);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, UI_READ_W, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_COLUMN);
+        ui_label(row, &dial_font_16, DIAL_COLOR_MUTED, k[i]);
+        lv_obj_t *x = ui_label(row, &dial_font_20, DIAL_COLOR_TEXT, v[i]);
+        lv_obj_set_width(x, UI_READ_W);
+        lv_label_set_long_mode(x, LV_LABEL_LONG_MODE_WRAP);
+    }
+    ui_reading_end(l);
+    run_ms(200);
+    save("reading_top");
+    lv_obj_scroll_by_bounded(l, 0, -200, LV_ANIM_OFF);
+    run_ms(200);
+    save("reading_scrolled");
+}
+
 /* Casa: every category, open and collapsed. */
 static void scene_casa(void)
 {
@@ -179,6 +208,7 @@ int main(int argc, char **argv)
     const char *scene = argc > 1 ? argv[1] : "ring";
     if (!strcmp(scene, "ring")) scene_ring();
     else if (!strcmp(scene, "casa")) scene_casa();
+    else if (!strcmp(scene, "reading")) scene_reading();
     else {
         fprintf(stderr, "unknown scene %s\n", scene);
         return 1;

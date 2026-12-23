@@ -450,7 +450,7 @@ static void build_mode(void)
     s_hint = lv_obj_create(v);
     lv_obj_remove_style_all(s_hint);
     lv_obj_set_size(s_hint, 160, 30);
-    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, s_m == M_MEDIA ? 114 : 96);
+    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, s_m == M_MEDIA ? UI_BAND_Y : 96);
     lv_obj_set_flex_flow(s_hint, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(s_hint, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(s_hint, 14, 0);
@@ -460,8 +460,8 @@ static void build_mode(void)
     /* or, while not connected, the state */
     lv_obj_t *st = lv_obj_create(v);
     lv_obj_remove_style_all(st);
-    lv_obj_set_size(st, 240, 24);
-    lv_obj_align(st, LV_ALIGN_CENTER, 0, s_m == M_MEDIA ? 114 : 96);
+    lv_obj_set_size(st, UI_BAND_W, 24); /* the band: inside the ring (docs/13) */
+    lv_obj_align(st, LV_ALIGN_CENTER, 0, s_m == M_MEDIA ? UI_BAND_Y : 96);
     lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(st, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(st, 8, 0);
@@ -471,6 +471,8 @@ static void build_mode(void)
     lv_obj_set_style_radius(s_mdot, 5, 0);
     lv_obj_set_style_bg_opa(s_mdot, LV_OPA_COVER, 0);
     s_mstat = ui_label(st, &dial_font_16, DIAL_COLOR_MUTED, "");
+    lv_obj_set_size(s_mstat, UI_BAND_W - 18, lv_font_get_line_height(&dial_font_16));
+    lv_label_set_long_mode(s_mstat, LV_LABEL_LONG_MODE_DOTS);
 }
 
 static void show(view_t v)

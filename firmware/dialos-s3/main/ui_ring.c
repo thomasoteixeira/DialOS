@@ -399,3 +399,47 @@ void ui_ring_menu_status(ui_ring_menu_t *m, lv_color_t dot, const char *text)
     lv_obj_set_size(m->status, sz.x < UI_BAND_W - 18 ? sz.x + 1 : UI_BAND_W - 18, sz.y); /* fixed height: "…" */
     lv_label_set_text(m->status, text);
 }
+
+/* ------------------------------------------------------------ reading block */
+
+static lv_obj_t *fade(lv_obj_t *parent, int y, bool top)
+{
+    lv_obj_t *f = lv_obj_create(parent);
+    lv_obj_remove_style_all(f);
+    lv_obj_set_size(f, UI_READ_W + 20, 24);
+    lv_obj_align(f, LV_ALIGN_CENTER, 0, y);
+    lv_obj_set_style_bg_opa(f, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(f, DIAL_COLOR_BG, 0);
+    lv_obj_set_style_bg_grad_color(f, DIAL_COLOR_BG, 0);
+    lv_obj_set_style_bg_main_opa(f, top ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_grad_opa(f, top ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_grad_dir(f, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_clickable(f, false);
+    return f;
+}
+
+lv_obj_t *ui_reading(lv_obj_t *parent, int pad_row)
+{
+    /* from under the back button (y -112) to near the bottom (y +132): the
+       circle is at least 214 px wide there; the text fades at both ends */
+    lv_obj_t *l = lv_obj_create(parent);
+    lv_obj_remove_style_all(l);
+    lv_obj_set_size(l, UI_READ_W, 244);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 10);
+    lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(l, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(l, pad_row, 0);
+    lv_obj_set_style_pad_ver(l, 16, 0);
+    lv_obj_set_scrollbar_mode(l, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_scroll_dir(l, LV_DIR_VER);
+    fade(parent, 10 - 122 + 12, true);
+    fade(parent, 10 + 122 - 12, false);
+    return l;
+}
+
+void ui_reading_end(lv_obj_t *l)
+{
+    lv_obj_t *pad = lv_obj_create(l); /* the last line can scroll up past the bottom fade */
+    lv_obj_remove_style_all(pad);
+    lv_obj_set_size(pad, 10, 60);
+}

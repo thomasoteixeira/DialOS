@@ -261,3 +261,11 @@ Checklist:
 - Conferido no renderizador (`tools/sim`, cena `casa`, com uma casa de exemplo): Início, Luzes, Clima, Câmeras, Energia, Segurança, Mídia e Utilidades, abertos e recolhidos.
 
 **Teste físico:** em Araruama, abrir cada categoria com o nome mais longo: nenhum texto encosta nos cards. Parar e ver a dica aparecer embaixo. Com o anel recolhido, tocar numa luz (só abre o anel) e tocar de novo (acende/apaga). Digitar o PIN do alarme (o anel não recolhe).
+
+## 0.33.2: blocos de leitura e textos dos anéis de dados
+
+- `ui_reading()`: coluna rolável de 216 px entre o ‹ e a base, com fade em cima e embaixo; não rola mais por baixo do ‹ nem sai do círculo. Usada no Diagnóstico (Ajustes) e no Resultado do ZProbe, com chave e valor centralizados.
+- ZProbe Resultado: o knob rolava o objeto errado (o anel da nota, não a lista) e nunca rolava. Corrigido.
+- Mesa: na Mídia, o status de conexão (240 px em y +114) passava por cima do anel. Foi para a faixa (172 px em y +118), numa linha só, com "…".
+
+**Teste físico:** Ajustes → Sistema → Diagnóstico: rolar com o knob, o texto some suave sob o ‹. ZProbe → Medir ponto → um resultado: o knob rola. Mesa → Mídia com o celular desconectado: o status cabe dentro do anel.

@@ -119,6 +119,8 @@ static const char *link_text(const zp_status_t *s, char *buf, size_t n)
     }
 }
 
+static lv_obj_t *s_res_list; /* the result's reading block (knob scrolls it) */
+
 static lv_obj_t *new_view(void)
 {
     if (s_view) lv_obj_delete(s_view);
@@ -129,29 +131,18 @@ static lv_obj_t *new_view(void)
     lv_obj_move_to_index(s_view, 0); /* under the back button */
     lv_obj_set_scrollable(s_view, false);
     memset(&s_menu, 0, sizeof(s_menu));
+    s_res_list = NULL;
     return s_view;
 }
 
 static lv_obj_t *new_list(lv_obj_t *parent, int pad_row)
 {
-    lv_obj_t *l = lv_obj_create(parent);
-    lv_obj_remove_style_all(l);
-    lv_obj_set_size(l, 270, 290);
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, 30);
-    lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(l, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(l, pad_row, 0);
-    lv_obj_set_style_pad_ver(l, 10, 0);
-    lv_obj_set_scrollbar_mode(l, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_scroll_dir(l, LV_DIR_VER);
-    return l;
+    return ui_reading(parent, pad_row);
 }
 
 static void list_pad(lv_obj_t *l)
 {
-    lv_obj_t *pad = lv_obj_create(l);
-    lv_obj_remove_style_all(pad);
-    lv_obj_set_size(pad, 10, 110);
+    ui_reading_end(l);
 }
 
 static void act(int i);
@@ -450,9 +441,9 @@ static void build_result(void)
         ui_ring_angles(0, 1, &a0, &a1);
         lv_arc_set_bg_angles(sa, a0, (a0 + (UI_RING_SPAN - 4) * (r.score > 100 ? 100 : r.score) / 100) % 360);
     }
-    lv_obj_t *l = new_list(v, 4);
+    lv_obj_t *l = s_res_list = new_list(v, 4);
     lv_obj_t *t = ui_label(l, &dial_font_20, DIAL_COLOR_TEXT, loc);
-    lv_obj_set_width(t, 240);
+    lv_obj_set_width(t, UI_READ_W);
     lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_DOTS);
     char b[160];
     if (r.quality == ZP_Q_INVALID) {
@@ -461,7 +452,7 @@ static void build_result(void)
         ui_label(l, &dial_font_20, C_ORANGE, "captura inválida");
         snprintf(b, sizeof(b), "%s · não gravou nota\nmeça este ponto de novo", r.why);
         lv_obj_t *w = ui_label(l, &dial_font_16, DIAL_COLOR_MUTED, b);
-        lv_obj_set_width(w, 250);
+        lv_obj_set_width(w, UI_READ_W);
         lv_label_set_long_mode(w, LV_LABEL_LONG_MODE_WRAP);
         s_res_invalid = true;
         result_tail(v, l, "toque: voltar ao ponto");
@@ -503,12 +494,12 @@ static void build_result(void)
              r.best_lab[0] ? r.best_lab : "-", r.best, r.second_lab[0] ? r.second_lab : "-", r.second,
              r.routers_ok, cd);
     lv_obj_t *d = ui_label(l, &dial_font_16, DIAL_COLOR_MUTED, b);
-    lv_obj_set_width(d, 250);
+    lv_obj_set_width(d, UI_READ_W);
     lv_label_set_long_mode(d, LV_LABEL_LONG_MODE_WRAP);
     snprintf(b, sizeof(b), "%.0f f/s · canal ocupado %.1f%%\nmmWave: %.0f%% do tráfego", (double)r.fps, (double)r.air_pct,
              (double)r.mmw_org_pct);
     lv_obj_t *a = ui_label(l, &dial_font_16, r.mmw_org_pct >= 50 ? C_ORANGE : DIAL_COLOR_MUTED, b);
-    lv_obj_set_width(a, 250);
+    lv_obj_set_width(a, UI_READ_W);
     lv_label_set_long_mode(a, LV_LABEL_LONG_MODE_WRAP);
     if (r.talk_n) {
         lv_obj_t *h = ui_label(l, &dial_font_16, DIAL_COLOR_TEXT, "quem gera tráfego");
@@ -914,8 +905,8 @@ static void zp_knob(int steps)
     }
     if (s_v == V_RESULT || s_v == V_CAPTURE) {
         if (s_v == V_RESULT && s_view) {
-            lv_obj_t *l = lv_obj_get_child(s_view, 0);
-            if (l) lv_obj_scroll_by_bounded(l, 0, -steps * 40, LV_ANIM_ON);
+            /* the list itself (child 0 is the score ring: the knob never scrolled before 0.33.2) */
+            if (s_res_list) lv_obj_scroll_by_bounded(s_res_list, 0, -steps * 40, LV_ANIM_ON);
         }
         return;
     }
