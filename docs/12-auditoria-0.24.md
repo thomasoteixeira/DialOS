@@ -292,3 +292,14 @@ Checklist:
 - Fica para a 0.34.1: complicações no relógio, fixar item da Casa na Central de controle, campainha com câmera e háptico de troca de grupo.
 
 **Teste físico:** deslizar ↑ da borda de baixo (abre a de controle), girar o knob (brilho muda), ligar Não perturbe e receber um WhatsApp (sem vibrar, aparece nos avisos). Deslizar ↓ da borda de cima (abre a de avisos), ler e apagar um. Dentro da Casa, entrar dois níveis (dois pontinhos) e segurar ‹ (vai ao Launcher). Deslizar ↓ no meio da tela não deve mais voltar.
+
+## 0.34.1: log de energia com tempo real e hibernação mais firme
+
+Do log da noite (0.34.0):
+- O `/api/crash` era um dump antigo, da v0.32.2 (o crash do `/api/ha`, já corrigido). Agora o JSON diz `"old": true` quando o dump é de outra versão.
+- Depois que a bateria acabou, todos os registros antigos voltaram com minuto 0: dava para ver a queda, mas não em quanto tempo. Agora ficam com minutos negativos (relativos ao boot) e mantêm os intervalos reais.
+- A bateria caiu de ~70% até acabar com cinco saídas de hibernação no caminho (boot "deep sleep"), cada uma seguida de ~15 min acordado. Sem ninguém mexendo, isso indica que algo acordava o Dial sozinho.
+- **Correção:** a hibernação só arma as linhas que estão em repouso alto. Um knob parado entre dois cliques deixa uma linha baixa, e essa linha acordava o Dial na hora, de novo e de novo. A outra linha do knob e o toque continuam acordando.
+- O boot depois da hibernação agora registra o que acordou (7º campo do log: 1 timer, 2 knob, 3 toque, 4 outro).
+
+**Teste físico:** deixar a noite na bateria e mandar o `/api/power` de manhã.

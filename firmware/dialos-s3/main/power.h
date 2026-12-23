@@ -30,14 +30,18 @@ typedef struct {
 /* The battery log: one sample every 5 min, the last 24 h (web UI). */
 #define POWER_LOG_N 288
 typedef struct {
-    uint32_t min;   /* power_now_min() when logged */
+    int32_t min;    /* power_now_min() when logged; < 0: before a power loss (relative) */
     uint16_t mv;    /* compensated */
     int16_t pct10;  /* % x 10, -1 on USB */
     uint8_t dark;   /* % of the 5 min with the screen dark; a boot: esp_reset_reason() */
     uint8_t sleep;  /* % of the 5 min in light sleep */
     uint8_t flags;  /* POWER_F_*: what was on when logged */
-    uint8_t pad;
+    uint8_t wake;   /* a boot from hibernation: POWER_W_* (what woke it) */
 } power_log_t;
+#define POWER_W_TIMER 1
+#define POWER_W_KNOB 2
+#define POWER_W_TOUCH 3
+#define POWER_W_OTHER 4
 #define POWER_F_SAVING 0x01   /* CPU slow, Wi-Fi power save */
 #define POWER_F_SLEEPING 0x02 /* light sleep allowed */
 #define POWER_F_RADIO_OFF 0x04

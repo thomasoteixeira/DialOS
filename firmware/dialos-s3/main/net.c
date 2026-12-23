@@ -977,6 +977,8 @@ static esp_err_t h_crash(httpd_req_t *req)
         }
         cJSON_AddBoolToObject(o, "bt_corrupted", sm->exc_bt_info.corrupted);
         cJSON_AddStringToObject(o, "elf_sha", (const char *)sm->app_elf_sha256);
+        /* a dump left by an older firmware: not about the one running */
+        cJSON_AddBoolToObject(o, "old", strncmp((const char *)sm->app_elf_sha256, esp_app_get_elf_sha256_str(), 9) != 0);
     } else {
         cJSON_AddBoolToObject(o, "none", true);
     }
@@ -1004,8 +1006,9 @@ static esp_err_t h_power(httpd_req_t *req)
     cJSON *a = cJSON_AddArrayToObject(o, "log");
     for (int i = 0; i < n; i++) {
         /* flags: POWER_F_* (power.h); a boot has flags 128 and its reset reason in [3] */
-        int v[6] = {(int)l[i].min, l[i].mv, l[i].pct10, l[i].dark, l[i].sleep, l[i].flags};
-        cJSON_AddItemToArray(a, cJSON_CreateIntArray(v, 6));
+        /* [6]: a boot from hibernation, what woke it (1 timer, 2 knob, 3 touch, 4 other) */
+        int v[7] = {(int)l[i].min, l[i].mv, l[i].pct10, l[i].dark, l[i].sleep, l[i].flags, l[i].wake};
+        cJSON_AddItemToArray(a, cJSON_CreateIntArray(v, 7));
     }
     free(l);
     cJSON_AddNumberToObject(o, "now", power_now_min()); /* the log's time base, for the chart */

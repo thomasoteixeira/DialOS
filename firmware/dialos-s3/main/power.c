@@ -79,11 +79,10 @@ static void log_restore(void)
         /* the log's clock restarted with the power: the old entries end "now"
            (how long it stayed off is unknown) */
         if (s_log_n) {
-            uint32_t last = s_log[s_log_n - 1].min, now = power_now_min();
-            for (int i = 0; i < s_log_n; i++) {
-                uint32_t back = last - s_log[i].min;
-                s_log[i].min = now > back ? now - back : 0;
-            }
+            /* relative to the boot: negative minutes, so the gaps between
+               entries stay true (only the time it stayed off is unknown) */
+            int32_t last = s_log[s_log_n - 1].min, now = (int32_t)power_now_min();
+            for (int i = 0; i < s_log_n; i++) s_log[i].min = now - (last - s_log[i].min) - 1;
         }
     }
     nvs_close(h);
@@ -143,13 +142,13 @@ static uint8_t flags_now(void)
 static void log_add(int mv, int pct10, int dark_pct, int sleep_pct, uint8_t flags)
 {
     power_log_t *e = &s_log[s_log_head];
-    e->min = power_now_min();
+    e->min = (int32_t)power_now_min();
     e->mv = (uint16_t)mv;
     e->pct10 = (int16_t)pct10;
     e->dark = (uint8_t)dark_pct;
     e->sleep = (uint8_t)sleep_pct;
     e->flags = flags;
-    e->pad = 0;
+    e->wake = 0;
     s_log_head = (s_log_head + 1) % POWER_LOG_N;
     if (s_log_n < POWER_LOG_N) s_log_n++;
 }
@@ -174,7 +173,7 @@ static int mean_ma(void)
         first = e;
     }
     if (!first || last->pct10 < 0) return -1;
-    int mins = (int)(last->min - first->min);
+    int mins = last->min - first->min;
     if (mins < 30) return -1;
     int d10 = first->pct10 - last->pct10;
     if (d10 < 0) d10 = 0;
@@ -195,10 +194,16 @@ void power_hibernate(void)
     /* Wake: a knob pulse or a touch (both pull their line low). The RTC
      * domain keeps the pull-ups on while the rest sleeps. */
     /* the touch only if its INT rests high (else it would wake at once) */
-    bool tp = dial_input_touch_wakes() && gpio_get_level(DIAL_PIN_TP_INT);
-    const uint64_t mask = (1ULL << DIAL_PIN_KNOB_CW) | (1ULL << DIAL_PIN_KNOB_CCW) | (tp ? 1ULL << DIAL_PIN_TP_INT : 0);
+    /* only lines resting high: one held low (a knob stopped between detents,
+     * the touch INT stuck) would wake it at once, again and again */
     const int pins[] = {DIAL_PIN_KNOB_CW, DIAL_PIN_KNOB_CCW, DIAL_PIN_TP_INT};
-    for (int i = 0; i < (tp ? 3 : 2); i++) {
+    bool arm[3] = {gpio_get_level(DIAL_PIN_KNOB_CW), gpio_get_level(DIAL_PIN_KNOB_CCW),
+                   dial_input_touch_wakes() && gpio_get_level(DIAL_PIN_TP_INT)};
+    if (!arm[0] && !arm[1] && !arm[2]) arm[0] = arm[1] = true; /* nothing high: as before, never unwakeable */
+    uint64_t mask = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!arm[i]) continue;
+        mask |= 1ULL << pins[i];
         rtc_gpio_init(pins[i]);
         rtc_gpio_set_direction(pins[i], RTC_GPIO_MODE_INPUT_ONLY);
         rtc_gpio_pulldown_dis(pins[i]);
@@ -235,6 +240,15 @@ static void task(void *arg)
     int saves = 0;
     /* a boot: its reason and the rail as read now (a brownout shows up here) */
     log_add(dial_power_rail_mv(), -1, (int)esp_reset_reason(), 0, POWER_F_BOOT);
+    if (esp_reset_reason() == ESP_RST_DEEPSLEEP) { /* what woke it from hibernation */
+        uint32_t c = esp_sleep_get_wakeup_causes();
+        uint64_t pins = (c & BIT(ESP_SLEEP_WAKEUP_EXT1)) ? esp_sleep_get_ext1_wakeup_status() : 0;
+        s_log[(s_log_head - 1 + POWER_LOG_N) % POWER_LOG_N].wake =
+            (c & BIT(ESP_SLEEP_WAKEUP_TIMER))                                              ? POWER_W_TIMER
+            : pins & ((1ULL << DIAL_PIN_KNOB_CW) | (1ULL << DIAL_PIN_KNOB_CCW)) ? POWER_W_KNOB
+            : pins & (1ULL << DIAL_PIN_TP_INT)                                  ? POWER_W_TOUCH
+                                                                                : POWER_W_OTHER;
+    }
     log_save();
     uint8_t vf = settings_get_u8("vfull", 75);
     if (vf <= 100) s_vfull = 4000 + vf * 2;
