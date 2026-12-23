@@ -249,7 +249,7 @@ $('#dcfile').onchange=async e=>{const f=e.target.files[0];if(!f)return;
   x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch(_){}if(x.status===200&&d.ok){dcBusy=true}else toast('Recusado: '+esc(d.error||x.statusText))};
   x.send(f);e.target.value=''};
 let haLoaded=false;
-const haDot=s=>({online:'var(--ok)',connecting:'var(--warn)',wait_wifi:'var(--warn)',unconfigured:'var(--dim)'}[s]||'var(--bad)');
+const haDot=s=>({online:'var(--ok)',connecting:'var(--warn)',wait_wifi:'var(--warn)',unconfigured:'var(--dim)',idle:'var(--dim)'}[s]||'var(--bad)');
 async function haRefresh(){try{const hs=await j('/api/ha');
   if(!haLoaded){haLoaded=true;$('#houses').innerHTML=hs.map(h=>`<div class="house" id="h${h.house}">
     <h3><span class="dot" id="hd${h.house}"></span>${esc(h.name)}</h3>

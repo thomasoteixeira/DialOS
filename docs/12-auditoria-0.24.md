@@ -232,3 +232,9 @@ Checklist:
 
 - Core dump ligado na partição `coredump` (64 kB, ELF, até 24 tarefas, a que travou primeiro). `GET /api/crash` mostra o último: tarefa, PC, causa, endereço e backtrace, para mapear com o `dialos-s3.elf` da release (addr2line), além do SHA do ELF que travou e o do que roda agora.
 - Motivo: o Dial reinicia sozinho parado. Junto com as linhas de boot do `/api/power`, isso separa brownout (bateria) de crash (software).
+
+## 0.32.3: crash da WebUI com a casa ociosa
+
+- Primeiro core dump vindo do aparelho: `httpd` → `h_ha_get` (`net.c:804`) → `cJSON_AddStringToObject` com ponteiro inválido. A tabela de nomes de `ha_conn_t` não tinha o `HA_IDLE` (o estado novo de "HA sob demanda"). Uma casa ociosa lia fora da tabela e travava o Dial. A WebUI consulta `/api/ha` a cada 3 s, então uma aba aberta reiniciava o Dial sempre que a casa estava ociosa, o caso normal na bateria.
+- Corrigido: nome "idle" (ponto cinza na WebUI), `_Static_assert` que amarra a tabela ao enum e um limite no índice.
+- O log da 0.32.2 já mostrou a economia funcionando com a tela apagada: light sleep 100%, Wi-Fi desligado, DialCore em baixo consumo, cerca de 2% por meia hora.

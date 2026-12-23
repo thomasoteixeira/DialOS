@@ -787,7 +787,11 @@ static esp_err_t h_404(httpd_req_t *req, httpd_err_code_t err)
 
 static esp_err_t h_ha_get(httpd_req_t *req)
 {
-    static const char *const conn[] = {"unconfigured", "wait_wifi", "connecting", "online", "auth_failed", "offline"};
+    /* every ha_conn_t, in order (HA_IDLE was missing: an idle house read past the
+       end and crashed the web server, 0.32.2) */
+    static const char *const conn[] = {"unconfigured", "wait_wifi", "connecting", "online",
+                                       "auth_failed", "offline",      "idle"};
+    _Static_assert(sizeof(conn) / sizeof(conn[0]) == HA_IDLE + 1, "a name for every ha_conn_t");
     cJSON *arr = cJSON_CreateArray();
     for (int i = 0; i < HA_HOUSES; i++) {
         char url[128], msg[64];
@@ -801,7 +805,7 @@ static esp_err_t h_ha_get(httpd_req_t *req)
         cJSON_AddStringToObject(o, "url", url);
         cJSON_AddStringToObject(o, "entities", ents ? ents : "");
         cJSON_AddBoolToObject(o, "has_token", tok);
-        cJSON_AddStringToObject(o, "status", conn[c]);
+        cJSON_AddStringToObject(o, "status", (unsigned)c <= HA_IDLE ? conn[c] : "unknown");
         cJSON_AddStringToObject(o, "message", msg);
         EXT_RAM_BSS_ATTR static ha_entity_t e[HA_MAX_ENT]; /* httpd task only */
         int n = ha_entities(i, e, HA_MAX_ENT);
