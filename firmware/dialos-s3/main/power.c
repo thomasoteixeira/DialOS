@@ -8,6 +8,7 @@
 #include "dial_ui.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_pm.h"
 #include "driver/rtc_io.h"
 #include "driver/gpio.h"
 #include "esp_system.h"
@@ -185,6 +186,7 @@ static void go_to_sleep(void)
     ESP_LOGW(TAG, "battery empty: sleeping, checking for USB every 5 min");
     log_save();
     dial_lcd_backlight(0);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     esp_sleep_enable_timer_wakeup(WAKE_CHECK_US);
     esp_deep_sleep_start();
 }
@@ -209,12 +211,18 @@ void power_hibernate(void)
         rtc_gpio_pulldown_dis(pins[i]);
         rtc_gpio_pullup_en(pins[i]);
     }
-    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
-    esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW);
     dial_lcd_backlight(0);
     dial_lcd_sleep(true);
     ESP_LOGW(TAG, "hibernating: the knob or a touch wakes it");
+    /* No automatic light sleep from here on: each one arms a timer wakeup,
+     * and a timer left armed woke the hibernation a minute later, all night
+     * (0.34.0 log: a boot every ~21 min). */
+    esp_pm_config_t pm = {.max_freq_mhz = 160, .min_freq_mhz = 160, .light_sleep_enable = false};
+    esp_pm_configure(&pm);
     vTaskDelay(pdMS_TO_TICKS(50));
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+    esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW);
     esp_deep_sleep_start();
 }
 

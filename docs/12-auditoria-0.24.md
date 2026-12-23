@@ -303,3 +303,14 @@ Do log da noite (0.34.0):
 - O boot depois da hibernação agora registra o que acordou (7º campo do log: 1 timer, 2 knob, 3 toque, 4 outro).
 
 **Teste físico:** deixar a noite na bateria e mandar o `/api/power` de manhã.
+
+## 0.34.2: hibernação acordava sozinha pelo timer
+
+Do log da noite (0.34.0 → 0.34.1):
+- Na bateria, o Dial entrava em hibernação e acordava cerca de 1 min depois, num ciclo a cada ~21 min (15 min acordado e escuro, hibernação, boot de novo).
+- Na 0.34.1 o log já mostra a causa: os boots trazem o 7º campo = 1 (**timer**), e não knob nem toque. A suspeita do knob parado entre cliques estava errada.
+- **Causa:** o light sleep automático arma um despertador por timer a cada cochilo. Esse timer continuava armado ao entrar em hibernação e acordava o Dial na sequência.
+- **Correção:** antes de hibernar, o light sleep automático é desligado e todas as fontes de despertar são limpas; só ficam o knob e o toque. O desligamento por bateria vazia também limpa as fontes antes de armar o seu próprio timer de 5 min.
+- Mesmo assim, o consumo já estava bem menor: de 96% a 45% em ~3,5 h, sem crash.
+
+**Teste físico:** deixar a noite na bateria. No `/api/power` de manhã, devem aparecer longos intervalos sem registro (hibernando), e os boots com 7º campo 2 ou 3 só quando você mexer.
