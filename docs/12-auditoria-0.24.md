@@ -250,3 +250,14 @@ Checklist:
 - Valem para Ajustes (grupos e itens), ZProbe (menu) e Mesa (início e opções). A Casa vem na 0.33.1.
 
 **Teste físico:** abrir Ajustes, parar 1,2 s (recolhe), girar (abre e move), tocar num card recolhido (só abre) e tocar de novo (abre o item). Na Mesa, o card Opções. No ZProbe, o status do C6 aparece embaixo com o anel recolhido.
+
+## 0.33.1: Casa no anel que recolhe (docs/13)
+
+- `casa_ring` ganhou o recolher: os cards (fatias) e as barras viram uma linha 1,2 s depois de parar e abrem a qualquer toque ou passo do knob. Tocar num card ou barra com o anel recolhido só abre, sem acender, apagar ou entrar. O PIN fica sempre aberto (é o teclado).
+- Os cards passaram de r 116 para 132; o centro (núcleo) vai até r 124.
+- **Texto sobre os cards corrigido:** a coluna do centro cabe em 196 px de altura (se não couber, saem o kicker, depois a 2ª linha, depois a 1ª). Cada linha tem a largura que o círculo permite na sua altura, numa linha só, com "…".
+- A dica ("segure: …") foi para a faixa (y +118, 172 px) e só aparece com o anel recolhido.
+- Anel de "segurar" (r 128) entre o centro e os cards; foto da câmera no núcleo (248 px) com o rótulo dentro dela.
+- Conferido no renderizador (`tools/sim`, cena `casa`, com uma casa de exemplo): Início, Luzes, Clima, Câmeras, Energia, Segurança, Mídia e Utilidades, abertos e recolhidos.
+
+**Teste físico:** em Araruama, abrir cada categoria com o nome mais longo: nenhum texto encosta nos cards. Parar e ver a dica aparecer embaixo. Com o anel recolhido, tocar numa luz (só abre o anel) e tocar de novo (acende/apaga). Digitar o PIN do alarme (o anel não recolhe).

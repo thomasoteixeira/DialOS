@@ -135,6 +135,7 @@ static lv_obj_t *s_ring, *s_arc, *s_hold, *s_col, *s_kick, *s_title, *s_big, *s_
     *s_chip_lbl, *s_hint;
 static lv_timer_t *s_timer;
 static int s_press_hit;
+static bool s_press_open; /* the ring was open when the finger went down */
 static char s_press_key[72]; /* what was under the finger when it went down */
 static bool s_sel_moved;     /* the user moved sel: render keeps it, else it follows the key */
 static bool s_using;         /* ha_use held (released after a minute with the screen dark) */
@@ -824,6 +825,42 @@ static void show(lv_obj_t *l, const char *t)
     if (t[0]) lv_label_set_text(l, t);
 }
 
+/* The hint lives in the band under the core: only with the ring collapsed (docs/13 §1.5). */
+static bool s_hint_on;
+
+static void band_update(void)
+{
+    if (s_hint) lv_obj_set_hidden(s_hint, !s_hint_on || !ring_band());
+}
+
+/* The centre column inside the core (r <= RING_CORE): too tall, the least
+ * important lines go (kicker, then the second line, then the first); then each
+ * line gets the width the circle allows at its height. */
+#define COL_MAX_H 196
+
+static void fit_center(void)
+{
+    lv_obj_t *const drop[] = {s_kick, s_sub2, s_sub};
+    for (int k = 0; k < 3; k++) {
+        lv_obj_update_layout(s_col);
+        if (lv_obj_get_height(s_col) <= COL_MAX_H) break;
+        lv_obj_set_hidden(drop[k], true);
+    }
+    lv_obj_update_layout(s_col);
+    lv_area_t sc;
+    lv_obj_get_coords(lv_obj_get_screen(s_col), &sc);
+    int cy = (sc.y1 + sc.y2) / 2;
+    lv_obj_t *const lines[] = {s_kick, s_title, s_big, s_bigt, s_sub, s_sub2};
+    for (int k = 0; k < 6; k++) {
+        if (lv_obj_is_hidden(lines[k])) continue;
+        lv_area_t a;
+        lv_obj_get_coords(lines[k], &a);
+        int dy = LV_MAX(LV_ABS(a.y1 - cy), LV_ABS(a.y2 - cy));
+        int w = dy < RING_CORE ? 2 * (int)sqrtf((float)(RING_CORE * RING_CORE - dy * dy)) - 8 : 60;
+        lv_obj_set_width(lines[k], LV_MIN(w, 236));
+    }
+}
+
 static void center_apply(const center_t *c, uint32_t chip_color)
 {
     show(s_kick, c->kick);
@@ -832,7 +869,9 @@ static void center_apply(const center_t *c, uint32_t chip_color)
     show(s_bigt, c->bigt);
     show(s_sub, c->sub);
     show(s_sub2, c->sub2);
-    show(s_hint, c->hint);
+    s_hint_on = c->hint[0] != 0;
+    if (s_hint_on && strcmp(lv_label_get_text(s_hint), c->hint)) lv_label_set_text(s_hint, c->hint);
+    band_update();
     lv_obj_set_style_text_color(s_big, lv_color_hex(c->color), 0);
     lv_obj_set_style_text_color(s_bigt, lv_color_hex(c->color), 0);
     lv_obj_set_style_text_color(s_title, c->big[0] || c->bigt[0] ? DIAL_COLOR_TEXT : lv_color_hex(c->color), 0);
@@ -843,13 +882,7 @@ static void center_apply(const center_t *c, uint32_t chip_color)
         lv_obj_set_style_bg_color(s_chip, c->chip_on ? lv_color_hex(chip_color) : DIAL_COLOR_SURFACE, 0);
         lv_obj_set_style_text_color(s_chip_lbl, c->chip_on ? DIAL_COLOR_BG : DIAL_COLOR_TEXT, 0);
     }
-    int w = ring_inner() * 2 - 24;
-    if (w < 180) w = 180;
-    lv_obj_set_width(s_col, w);
-    lv_obj_set_width(s_title, w);
-    lv_obj_set_width(s_kick, w);
-    lv_obj_set_width(s_sub, w);
-    lv_obj_set_width(s_sub2, w);
+    fit_center();
 }
 
 static const ha_entity_t *sel_ent(void)
@@ -1462,12 +1495,13 @@ static void cam_render(void)
         return;
     }
     bool full = t->v == V_CAMFULL;
-    int d = full ? DIAL_LCD_W : ring_inner() * 2 - 8;
+    int d = full ? DIAL_LCD_W : RING_CORE * 2;
     lv_obj_set_size(s_cam_box, d, d);
     lv_obj_center(s_cam_box);
     lv_obj_set_hidden(s_cam_box, false);
     lv_obj_set_hidden(s_cam_lbl, false);
-    lv_obj_align(s_cam_lbl, LV_ALIGN_CENTER, 0, full ? 132 : d / 2 - 26);
+    lv_obj_set_width(s_cam_lbl, full ? 220 : 136);
+    lv_obj_align(s_cam_lbl, LV_ALIGN_CENTER, 0, full ? 132 : d / 2 - 30);
     if (!s_cam_on) {
         s_cam_on = true;
         cam_start(s_house);
@@ -1517,6 +1551,7 @@ static void render(void)
     level_t *t = top();
     ring_mode_t m = items_for(t);
     ring_set(m, s_items, s_n_items);
+    ring_set_pinned(t->v == V_PIN); /* the PIN's digits are the keypad: always open */
     if (!s_sel_moved && t->key[0]) {
         /* the list may have been rebuilt: stay on the same thing, not the same position */
         char k[72];
@@ -2004,7 +2039,7 @@ static void do_hold(void)
     }
 }
 
-static void tap_item(int i)
+static void tap_item(int i, bool act)
 {
     level_t *t = top();
     if (i < 0 || i >= s_n_items) return;
@@ -2016,7 +2051,7 @@ static void tap_item(int i)
         dial_haptic_play(DIAL_HAPTIC_TICK);
         render();
     }
-    if (slices) do_tap(); /* big wedges: a tap on one acts on it */
+    if (slices && act) do_tap(); /* big wedges: a tap on one acts on it (the ring open) */
 }
 
 /* ------------------------------------------------------------ input */
@@ -2067,6 +2102,8 @@ static void ring_ev(lv_event_t *e)
     int hit = ring_hit(&p);
     switch (code) {
     case LV_EVENT_PRESSED:
+        s_press_open = ring_open(); /* a collapsed ring: a tap on an item only opens it */
+        ring_touch();
         s_press_hit = hit;
         item_key(hit == RING_HIT_CENTER ? top()->sel : hit, s_press_key, sizeof(s_press_key));
         if (hit == RING_HIT_CENTER && has_hold()) hold_start();
@@ -2079,7 +2116,7 @@ static void ring_ev(lv_event_t *e)
         if (lv_indev_get_gesture_dir(in) != LV_DIR_NONE) break; /* a swipe (back), not a tap */
         if (!press_same(s_press_hit)) break;
         if (hit == RING_HIT_CENTER && s_press_hit == RING_HIT_CENTER) do_tap();
-        else if (hit >= 0 && hit == s_press_hit) tap_item(hit);
+        else if (hit >= 0 && hit == s_press_hit) tap_item(hit, s_press_open);
         break;
     case LV_EVENT_LONG_PRESSED:
         hold_stop();
@@ -2092,7 +2129,7 @@ static void ring_ev(lv_event_t *e)
             s_sel_moved = true;
             render();
         }
-        if (s_press_hit == RING_HIT_CENTER || (s_press_hit >= 0 && hit == s_press_hit)) {
+        if (s_press_hit == RING_HIT_CENTER || (s_press_hit >= 0 && hit == s_press_hit && s_press_open)) {
             if (has_hold()) do_hold();
         }
         lv_indev_wait_release(in); /* no click after the long press */
@@ -2125,6 +2162,7 @@ static void on_knob(int steps)
         return;
     }
     if (!s_n_items) return;
+    ring_touch(); /* a collapsed ring opens and the step still counts */
     int s = t->sel + steps;
     if (t->v == V_PIN) s = ((s % 10) + 10) % 10; /* digits go round */
     if (s < 0) s = 0;
@@ -2218,6 +2256,7 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c)
 {
     lv_obj_t *l = ui_label(parent, f, c, "");
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(l, lv_font_get_line_height(f)); /* one line: "…" past the width */
     return l;
 }
 
@@ -2282,7 +2321,7 @@ static void open_house(lv_obj_t *scr, int house)
 
     /* hold feedback: fills while the centre is held */
     s_hold = lv_arc_create(scr);
-    lv_obj_set_size(s_hold, 236, 236);
+    lv_obj_set_size(s_hold, 256, 256); /* between the core and the cards */
     lv_obj_center(s_hold);
     lv_arc_set_rotation(s_hold, 270);
     lv_arc_set_bg_angles(s_hold, 0, 360);
@@ -2297,7 +2336,7 @@ static void open_house(lv_obj_t *scr, int house)
     /* centre: one column, hidden lines take no room, so it stays centred */
     s_col = lv_obj_create(scr);
     lv_obj_remove_style_all(s_col);
-    lv_obj_set_size(s_col, 230, LV_SIZE_CONTENT);
+    lv_obj_set_size(s_col, 240, LV_SIZE_CONTENT);
     lv_obj_align(s_col, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_clickable(s_col, false);
     lv_obj_set_scrollable(s_col, false);
@@ -2320,8 +2359,11 @@ static void open_house(lv_obj_t *scr, int house)
     lv_obj_center(s_chip_lbl);
 
     s_hint = label(scr, &dial_font_16, DIAL_COLOR_MUTED);
-    lv_obj_set_width(s_hint, 240);
-    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 118);
+    lv_obj_set_width(s_hint, UI_BAND_W);
+    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, UI_BAND_Y);
+    lv_obj_set_hidden(s_hint, true);
+    s_hint_on = false;
+    ring_on_state(band_update);
 
     s_cam_lbl = label(scr, &dial_font_16, DIAL_COLOR_TEXT);
     lv_obj_set_style_text_align(s_cam_lbl, LV_TEXT_ALIGN_CENTER, 0);
@@ -2332,6 +2374,7 @@ static void open_house(lv_obj_t *scr, int house)
     lv_obj_set_style_radius(s_cam_lbl, 10, 0);
     lv_obj_set_style_pad_hor(s_cam_lbl, 8, 0);
     lv_obj_set_style_pad_ver(s_cam_lbl, 3, 0);
+    lv_obj_set_height(s_cam_lbl, lv_font_get_line_height(&dial_font_16) + 6); /* the padding on top of the line */
     lv_obj_set_hidden(s_cam_lbl, true);
 
     s_st[0] = (level_t){.v = V_HOME};

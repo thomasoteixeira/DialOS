@@ -37,10 +37,22 @@ static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     lv_display_flush_ready(d);
 }
 
+extern int64_t sim_now_us;
+static lv_point_t s_pt;
+static bool s_down;
+
+static void pointer_read(lv_indev_t *in, lv_indev_data_t *d)
+{
+    (void)in;
+    d->point = s_pt;
+    d->state = s_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
 static void run_ms(int ms)
 {
     for (int t = 0; t < ms; t += 5) {
         lv_tick_inc(5);
+        sim_now_us += 5000;
         lv_timer_handler();
     }
     lv_refr_now(NULL);
@@ -82,6 +94,15 @@ static lv_obj_t *new_screen(bool back)
     return s;
 }
 
+static void tap(int x, int y)
+{
+    s_pt.x = x, s_pt.y = y;
+    s_down = true;
+    run_ms(80);
+    s_down = false;
+    run_ms(80);
+}
+
 /* ------------------------------------------------------------ scenes */
 
 static ui_ring_menu_t s_menu;
@@ -106,6 +127,45 @@ static void scene_ring(void)
     save("ring_opening");
 }
 
+/* Casa: every category, open and collapsed. */
+static void scene_casa(void)
+{
+    const dial_app_t *a = &app_casa_araruama;
+    lv_obj_t *scr = new_screen(false);
+    a->open(scr);
+    lv_obj_t *b = lv_button_create(scr); /* the shell's back pill, on top */
+    lv_obj_set_size(b, 76, 40);
+    lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 14);
+    lv_obj_set_style_bg_color(b, DIAL_COLOR_SURFACE, 0);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_center(ui_label(b, &dial_font_20, DIAL_COLOR_MUTED, LV_SYMBOL_LEFT));
+    run_ms(300);
+    save("casa_home_open");
+    run_ms(2000);
+    save("casa_home_band");
+    char n[64];
+    for (int c = 0; c < 8; c++) {
+        a->on_knob(c ? 1 : -20);
+        run_ms(300);
+        snprintf(n, sizeof(n), "casa_home_%d", c);
+        save(n);
+        tap(180, 180); /* the centre: into the category */
+        run_ms(300);
+        snprintf(n, sizeof(n), "casa_cat%d_open", c);
+        save(n);
+        run_ms(2000);
+        snprintf(n, sizeof(n), "casa_cat%d_band", c);
+        save(n);
+        a->on_knob(1);
+        run_ms(300);
+        snprintf(n, sizeof(n), "casa_cat%d_next", c);
+        save(n);
+        while (a->back && a->back()) run_ms(50);
+        run_ms(300);
+    }
+}
+
 int main(int argc, char **argv)
 {
     lv_init();
@@ -113,8 +173,12 @@ int main(int argc, char **argv)
     static uint32_t buf[W * H];
     lv_display_set_buffers(d, buf, NULL, sizeof(buf), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(d, flush);
+    lv_indev_t *in = lv_indev_create();
+    lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(in, pointer_read);
     const char *scene = argc > 1 ? argv[1] : "ring";
     if (!strcmp(scene, "ring")) scene_ring();
+    else if (!strcmp(scene, "casa")) scene_casa();
     else {
         fprintf(stderr, "unknown scene %s\n", scene);
         return 1;

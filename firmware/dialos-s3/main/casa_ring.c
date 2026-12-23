@@ -20,10 +20,14 @@
 #define R_MARK 180 /* focus mark of the bars */
 #define BAR_MIN 5
 #define BAR_MAX 33
-#define SL_IN 116 /* slices: inner radius */
+#define SL_IN 132 /* slices (cards, docs/13 §1.4): inner radius */
+#define SL_IN_SEL 126
 #define SL_OUT 172
 #define SL_OUT_SEL 178
-#define SL_LABEL_R 146
+#define SL_LABEL_R 152
+#define K_W 4     /* collapsed: a line at the edge */
+#define K_W_SEL 7
+#define T_FULL 1000
 
 static lv_obj_t *s_obj;
 static ring_mode_t s_mode;
@@ -31,6 +35,15 @@ static ring_item_t s_it[RING_MAX];
 static float s_a0[RING_MAX], s_a1[RING_MAX]; /* each item's whole sector, gaps between items included */
 static int s_n, s_sel;
 static lv_obj_t *s_icon[RING_SLICE_MAX], *s_val[RING_SLICE_MAX];
+static int s_t = T_FULL; /* 0 collapsed .. 1000 open */
+static bool s_pinned;    /* never collapses (the PIN's digits) */
+static lv_timer_t *s_coll;
+static void (*s_on_state)(void);
+
+static int lerp(int a, int b, int t)
+{
+    return a + (b - a) * t / T_FULL;
+}
 
 static void polar(float r, float a, float *x, float *y)
 {
@@ -97,13 +110,15 @@ static void draw_cb(lv_event_t *e)
         bool sel = i == s_sel;
         lv_color_t c = lv_color_hex(it->color);
         if (s_mode == RING_SLICES) {
-            int r1 = sel ? SL_OUT_SEL : SL_OUT;
-            draw_arc(layer, cx, cy, r1, r1 - SL_IN, a0, a1, c, sel ? 240 : 56);
+            int r1 = lerp(R_OUT - 2, sel ? SL_OUT_SEL : SL_OUT, s_t);
+            int r0 = lerp(R_OUT - 2 - (sel ? K_W_SEL : K_W), sel ? SL_IN_SEL : SL_IN, s_t);
+            draw_arc(layer, cx, cy, r1, r1 - r0, a0, a1, c, sel ? 240 : (lv_opa_t)lerp(150, 56, s_t));
         } else if (s_mode == RING_BARS) {
-            draw_arc(layer, cx, cy, R_OUT, 4, a0, a1, lv_color_hex(0x1C2230), LV_OPA_COVER);
             int h = BAR_MIN + (it->level > 100 ? 100 : it->level) * (BAR_MAX - BAR_MIN) / 100;
+            h = lerp(sel ? K_W_SEL : K_W, h, s_t);
+            if (s_t == T_FULL) draw_arc(layer, cx, cy, R_OUT, 4, a0, a1, lv_color_hex(0x1C2230), LV_OPA_COVER);
             draw_arc(layer, cx, cy, R_OUT, h, a0, a1, c, sel ? LV_OPA_COVER : it->on ? 150 : 90);
-            if (sel) draw_arc(layer, cx, cy, R_MARK, 3, a0 + 0.3f, a1 - 0.3f, DIAL_COLOR_TEXT, LV_OPA_COVER);
+            if (sel && s_t == T_FULL) draw_arc(layer, cx, cy, R_MARK, 3, a0 + 0.3f, a1 - 0.3f, DIAL_COLOR_TEXT, LV_OPA_COVER);
         }
     }
 }
@@ -134,12 +149,12 @@ static void invalidate_item(int i)
 static void place_labels(void)
 {
     for (int i = 0; i < RING_SLICE_MAX; i++) {
-        bool show = s_mode == RING_SLICES && i < s_n;
+        bool show = s_mode == RING_SLICES && i < s_n && s_t == T_FULL;
         lv_obj_set_hidden(s_icon[i], !show);
         lv_obj_set_hidden(s_val[i], !show || !s_it[i].val[0]);
         if (!show) continue;
         float x, y;
-        polar(SL_LABEL_R + (i == s_sel ? 3 : 0), (s_a0[i] + s_a1[i]) / 2, &x, &y);
+        polar(SL_LABEL_R, (s_a0[i] + s_a1[i]) / 2, &x, &y);
         bool two = s_it[i].val[0] != 0;
         lv_label_set_text(s_icon[i], s_it[i].icon ? s_it[i].icon : "");
         lv_label_set_text(s_val[i], s_it[i].val);
@@ -151,6 +166,80 @@ static void place_labels(void)
     }
 }
 
+/* ------------------------------------------------------------ collapse */
+
+static void t_anim(void *var, int32_t v)
+{
+    if (!s_obj) return;
+    bool ends = v == T_FULL || v == 0 || (s_t == T_FULL) || (s_t == 0);
+    s_t = v;
+    lv_obj_invalidate(s_obj);
+    if (ends) place_labels();
+    if (s_on_state) s_on_state();
+}
+
+static void animate_to(int to)
+{
+    lv_anim_delete(&s_t, t_anim);
+    if (s_t == to) return;
+    if (to > s_t && s_on_state) {
+        s_t = s_t ? s_t : 1; /* leaving "collapsed" now: the band goes before the first frame */
+        s_on_state();
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, &s_t);
+    lv_anim_set_exec_cb(&a, t_anim);
+    lv_anim_set_values(&a, s_t, to);
+    lv_anim_set_duration(&a, to > s_t ? 120 : 250);
+    lv_anim_set_path_cb(&a, to > s_t ? lv_anim_path_ease_out : lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+static void coll_cb(lv_timer_t *t)
+{
+    lv_timer_pause(t);
+    if (s_obj && !s_pinned && s_mode != RING_NONE) animate_to(0);
+}
+
+void ring_touch(void)
+{
+    if (!s_obj) return;
+    animate_to(T_FULL);
+    lv_timer_reset(s_coll);
+    lv_timer_resume(s_coll);
+}
+
+bool ring_open(void)
+{
+    return s_t == T_FULL;
+}
+
+bool ring_band(void)
+{
+    return s_t == 0;
+}
+
+void ring_set_pinned(bool on)
+{
+    s_pinned = on;
+    if (on) ring_touch();
+}
+
+void ring_on_state(void (*cb)(void))
+{
+    s_on_state = cb;
+}
+
+static void delete_cb(lv_event_t *e)
+{
+    lv_anim_delete(&s_t, t_anim);
+    if (s_coll) lv_timer_delete(s_coll);
+    s_coll = NULL;
+    s_obj = NULL;
+    s_on_state = NULL;
+}
+
 lv_obj_t *ring_create(lv_obj_t *parent)
 {
     s_obj = lv_obj_create(parent);
@@ -160,6 +249,10 @@ lv_obj_t *ring_create(lv_obj_t *parent)
     lv_obj_set_scrollable(s_obj, false);
     lv_obj_set_clickable(s_obj, true);
     lv_obj_add_event_cb(s_obj, draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(s_obj, delete_cb, LV_EVENT_DELETE, NULL);
+    s_t = T_FULL;
+    s_pinned = false;
+    s_coll = lv_timer_create(coll_cb, 1200, NULL);
     for (int i = 0; i < RING_SLICE_MAX; i++) {
         s_icon[i] = lv_label_create(s_obj);
         lv_obj_set_style_text_font(s_icon[i], &dial_font_20, 0);
@@ -194,6 +287,7 @@ void ring_set(ring_mode_t mode, const ring_item_t *items, int n)
         layout();
         place_labels();
         lv_obj_invalidate(s_obj);
+        ring_touch(); /* another level: open, then collapse */
         return;
     }
     bool labels = false;
@@ -229,7 +323,7 @@ int ring_count(void)
 
 int ring_inner(void)
 {
-    return s_mode == RING_SLICES ? SL_IN - 4 : R_OUT - BAR_MAX - 6;
+    return s_mode == RING_SLICES ? SL_IN - 4 : R_OUT - BAR_MAX - 6; /* open: the hit test's centre */
 }
 
 int ring_hit(const lv_point_t *p)
