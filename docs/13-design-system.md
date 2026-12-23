@@ -46,7 +46,7 @@ Tela: 360 × 360 px, redonda (raio 180). Ângulos neste documento: 0° = 12 h, s
 | Knob | move o foco (batente com háptico no fim, sem dar a volta). Com o anel recolhido, abre **e** move (o passo não se perde) |
 | Toque no centro | ação principal do item em foco |
 | Segurar o centro 500 ms (anel de progresso) | aprofunda: submenu ou editor |
-| Toque num card | foco nele **e** ação (como hoje). Vale também com o anel recolhido: a área de toque continua 120…180, guiada pelo ângulo |
+| Toque num card | anel aberto: foco nele **e** ação. Anel recolhido: só abre o anel (e foca o card tocado), sem executar |
 | ‹ / swipe → ou ↓ | volta um nível |
 
 ### 1.4 Anel de cards (componente único `ui_ring`)
@@ -241,8 +241,8 @@ Medido no código: posição, largura e altura de cada elemento contra o raio li
 Checklist físico de cada uma: abrir cada tela tocada, girar e parar (abre e recolhe em 1,2 s), tocar um card
 recolhido (age direto), e conferir que nenhum texto toca os cards nem o ‹ com os nomes mais longos da casa.
 
-### Decisões em aberto
+### Decisões (revisadas)
 
-1. **Launcher em anel?** (recomendado: sim, mesmo sistema do resto.)
-2. **Tempo para recolher:** 1,2 s (proposto) ou outro.
-3. **Toque num card recolhido** age direto (proposto, mantém a memória muscular) ou só abre o anel?
+1. **Launcher em anel:** sim.
+2. **Recolher:** 1,2 s parado (ajustar depois do teste).
+3. **Toque num card recolhido:** só abre o anel (não executa). Com o anel aberto, o toque no card age como hoje.
