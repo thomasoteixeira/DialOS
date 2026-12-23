@@ -63,7 +63,7 @@ static void mq_tick(lv_timer_t *tm)
         lv_obj_t *l = s_mq[i].l;
         if (!l) continue;
         uint32_t h = mq_hash(lv_label_get_text(l));
-        bool scrolling = lv_label_get_long_mode(l) == LV_LABEL_LONG_MODE_SCROLL_CIRCULAR;
+        bool scrolling = lv_label_get_long_mode(l) == LV_LABEL_LONG_MODE_SCROLL;
         if (h != s_mq[i].hash) { /* new text: "..." again, wait */
             if (scrolling) lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
             s_mq[i].hash = mq_hash(lv_label_get_text(l));
@@ -71,7 +71,7 @@ static void mq_tick(lv_timer_t *tm)
             continue;
         }
         if (scrolling || now - s_mq[i].at < MQ_WAIT_US || lv_obj_is_hidden(l) || !mq_dotted(l)) continue;
-        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_SCROLL);
         s_mq[i].hash = mq_hash(lv_label_get_text(l)); /* the whole text again */
     }
 }
@@ -87,6 +87,8 @@ static void mq_deleted(lv_event_t *e)
 void ui_marquee(lv_obj_t *l)
 {
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    /* back and forth at 25 px/s (LVGL's default is 40), pausing at each end */
+    lv_obj_set_style_anim_duration(l, lv_anim_speed_clamped(25, 600, 20000), 0);
     for (int i = 0; i < MQ_MAX; i++) {
         if (s_mq[i].l) continue;
         s_mq[i].l = l;
@@ -96,6 +98,23 @@ void ui_marquee(lv_obj_t *l)
         if (!s_mq_timer) s_mq_timer = lv_timer_create(mq_tick, 250, NULL);
         return;
     }
+}
+
+/* Style setters that change nothing still restyle the label, and a label
+ * restyled starts its scroll over: these only touch it on a real change. */
+void ui_text_color(lv_obj_t *o, lv_color_t c)
+{
+    if (lv_color_to_u32(lv_obj_get_style_text_color(o, 0)) != lv_color_to_u32(c)) lv_obj_set_style_text_color(o, c, 0);
+}
+
+void ui_text_font(lv_obj_t *o, const lv_font_t *f)
+{
+    if (lv_obj_get_style_text_font(o, 0) != f) lv_obj_set_style_text_font(o, f, 0);
+}
+
+void ui_width(lv_obj_t *o, int32_t w)
+{
+    if (lv_obj_get_style_width(o, 0) != w) lv_obj_set_width(o, w);
 }
 
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text)

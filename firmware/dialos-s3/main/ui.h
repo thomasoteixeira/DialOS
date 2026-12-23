@@ -45,6 +45,10 @@ lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, co
  * the same for 1 s it scrolls instead (back to "..." when the text changes).
  * Set its text only when it changes, or the scroll starts over. */
 void ui_marquee(lv_obj_t *label);
+/* Set only on a real change (a restyle restarts a scroll). */
+void ui_text_color(lv_obj_t *o, lv_color_t c);
+void ui_text_font(lv_obj_t *o, const lv_font_t *f);
+void ui_width(lv_obj_t *o, int32_t w);
 lv_obj_t *ui_button(lv_obj_t *parent, const char *text, lv_color_t bg, lv_event_cb_t cb);
 void ui_toast(const char *text);
 

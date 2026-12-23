@@ -11,6 +11,9 @@
  *    stops by itself: a bigger flick, a longer coast.
  *  - Every item crossed goes to the app one at a time (steps = +-1, a haptic
  *    tick each), never as a jump.
+ *  - A lone pulse after a pause waits up to 100 ms: a nudge that does not
+ *    reach the next detent springs back and sends the opposite pulse, and
+ *    the two cancel (before, the list jumped one item and back).
  */
 #pragma once
 #include <stdbool.h>
@@ -36,6 +39,8 @@ typedef struct {
     float hand;       /* hand speed, pulses/s */
     int dir;
     int pending;      /* whole items waiting to be handed out */
+    int held;         /* a lone first pulse, waiting to see if the detent springs back */
+    int64_t held_at;
     int64_t last_pulse, last_tick;
 } kd_t;
 

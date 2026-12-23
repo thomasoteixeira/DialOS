@@ -988,7 +988,7 @@ static void fit_center(void)
         lv_obj_get_coords(lines[k], &a);
         int dy = LV_MAX(LV_ABS(a.y1 - cy), LV_ABS(a.y2 - cy));
         int w = dy < RING_CORE ? 2 * (int)sqrtf((float)(RING_CORE * RING_CORE - dy * dy)) - 8 : 60;
-        lv_obj_set_width(lines[k], LV_MIN(w, 236));
+        ui_width(lines[k], LV_MIN(w, 236));
     }
 }
 
@@ -1003,10 +1003,10 @@ static void center_apply(const center_t *c, uint32_t chip_color)
     s_hint_on = c->hint[0] != 0;
     if (s_hint_on && strcmp(lv_label_get_text(s_hint), c->hint)) lv_label_set_text(s_hint, c->hint);
     band_update();
-    lv_obj_set_style_text_color(s_big, lv_color_hex(c->color), 0);
-    lv_obj_set_style_text_color(s_bigt, lv_color_hex(c->color), 0);
-    lv_obj_set_style_text_color(s_title, c->big[0] || c->bigt[0] ? DIAL_COLOR_TEXT : lv_color_hex(c->color), 0);
-    lv_obj_set_style_text_color(s_hint, lv_color_hex(c->hint_color ? c->hint_color : 0x8A94A6), 0);
+    ui_text_color(s_big, lv_color_hex(c->color));
+    ui_text_color(s_bigt, lv_color_hex(c->color));
+    ui_text_color(s_title, c->big[0] || c->bigt[0] ? DIAL_COLOR_TEXT : lv_color_hex(c->color));
+    ui_text_color(s_hint, lv_color_hex(c->hint_color ? c->hint_color : 0x8A94A6));
     lv_obj_set_hidden(s_chip, !c->chip[0]);
     if (c->chip[0]) {
         lv_label_set_text(s_chip_lbl, c->chip);
@@ -1663,12 +1663,25 @@ static bool cam_view(view_t v)
 static void cam_place(void)
 {
     int bw = lv_obj_get_width(s_cam_box), bh = lv_obj_get_height(s_cam_box);
-    int mx = s_cam_frame.w > bw ? (s_cam_frame.w - bw) / 2 : 0;
-    int my = s_cam_frame.h > bh ? (s_cam_frame.h - bh) / 2 : 0;
+    /* zoom: the frame on screen drawn at 2x (no new, bigger download) */
+    int z = s_cam_zoom ? 2 : 1;
+    lv_image_set_scale(s_cam_img, s_cam_zoom ? 512 : 256);
+    int mx = s_cam_frame.w * z > bw ? (s_cam_frame.w * z - bw) / 2 : 0;
+    int my = s_cam_frame.h * z > bh ? (s_cam_frame.h * z - bh) / 2 : 0;
     if (!s_cam_zoom) s_cam_ox = s_cam_oy = 0;
     s_cam_ox = s_cam_ox < -mx ? -mx : s_cam_ox > mx ? mx : s_cam_ox;
     s_cam_oy = s_cam_oy < -my ? -my : s_cam_oy > my ? my : s_cam_oy;
     lv_obj_align(s_cam_img, LV_ALIGN_CENTER, s_cam_ox, s_cam_oy);
+}
+
+/* moved only when it really moves: a restyle restarts its scroll */
+static void cam_label_at(int w, int y)
+{
+    static int last_w = -1, last_y = -1;
+    if (w == last_w && y == last_y && lv_obj_get_width(s_cam_lbl) == w) return;
+    last_w = w, last_y = y;
+    lv_obj_set_width(s_cam_lbl, w);
+    lv_obj_align(s_cam_lbl, LV_ALIGN_CENTER, 0, y);
 }
 
 /* the window follows the ring: bigger once it collapses to a line */
@@ -1680,7 +1693,7 @@ static void cam_size(void)
     if (lv_obj_get_width(s_cam_box) == d) return;
     lv_obj_set_size(s_cam_box, d, d);
     lv_obj_center(s_cam_box);
-    lv_obj_align(s_cam_lbl, LV_ALIGN_CENTER, 0, d / 2 - 30);
+    cam_label_at(136, d / 2 - 30);
     if (s_cam_frame.px) cam_place();
 }
 
@@ -1751,19 +1764,25 @@ static const ha_camera_t *cam_sel(void)
     return t->sel >= 0 && t->sel < s_n_cams ? &s_cams[t->sel] : NULL;
 }
 
+/* One line under the picture: the name; "carregando" or the error only
+ * while there is no picture; a picture that stopped says how old it is. */
 static void cam_label(void)
 {
     const ha_camera_t *c = cam_sel();
     if (!c) return;
-    char err[48];
-    cam_error(err, sizeof(err));
     char m[96];
     bool shown = s_cam_frame.px && !strcmp(s_cam_frame.id, c->id) && s_cam_frame.house == s_house;
     int age = shown ? (int)((esp_timer_get_time() - s_cam_frame.at_us) / 1000000) : 0;
-    if (!shown && err[0]) snprintf(m, sizeof(m), "%.28s · %s", c->name, err);
-    else if (!shown) snprintf(m, sizeof(m), "%.28s · carregando…", c->name);
-    else if (err[0] || age >= 5) snprintf(m, sizeof(m), "%.24s · parada há %d s", c->name, age); /* not live */
-    else snprintf(m, sizeof(m), "%.20s · %.28s", c->group, c->name);
+    if (!shown) {
+        char err[48];
+        cam_error(err, sizeof(err));
+        snprintf(m, sizeof(m), "%.24s · %.40s", c->name, err[0] ? err : "carregando…");
+    } else if (age >= 10) {
+        if (age < 120) snprintf(m, sizeof(m), "%.28s · há %d s", c->name, age);
+        else snprintf(m, sizeof(m), "%.28s · há %d min", c->name, age / 60);
+    } else {
+        snprintf(m, sizeof(m), "%.40s", c->name);
+    }
     if (strcmp(lv_label_get_text(s_cam_lbl), m)) lv_label_set_text(s_cam_lbl, m);
 }
 
@@ -1782,8 +1801,7 @@ static void cam_render(void)
     lv_obj_center(s_cam_box);
     lv_obj_set_hidden(s_cam_box, false);
     lv_obj_set_hidden(s_cam_lbl, s_cam_zoom);
-    lv_obj_set_width(s_cam_lbl, full ? 220 : 136);
-    lv_obj_align(s_cam_lbl, LV_ALIGN_CENTER, 0, full ? 132 : d / 2 - 30);
+    cam_label_at(full ? 220 : 136, full ? 132 : d / 2 - 30);
     /* zoomed: the window takes the touch (drag = pan, tap = whole picture), the swipe back included */
     lv_obj_set_clickable(s_cam_box, s_cam_zoom);
     lv_obj_set_gesture_bubble(s_cam_box, !s_cam_zoom);
@@ -1796,7 +1814,7 @@ static void cam_render(void)
     /* never leave another camera's (or house's) picture up while this one loads */
     if (s_cam_frame.px && (!c || strcmp(s_cam_frame.id, c->id) || s_cam_frame.house != s_house)) cam_drop_frame();
     /* HA scales the snapshot down to about this width; 16:9 fills the circle's height */
-    cam_set(c ? c->id : "", s_cam_zoom ? 1024 : full ? 640 : (CAM_BIG * 16 / 9 + 15) / 16 * 16);
+    cam_set(c ? c->id : "", full ? 640 : (CAM_BIG * 16 / 9 + 15) / 16 * 16);
     cam_label();
 }
 

@@ -349,3 +349,12 @@ Do log da noite (0.34.0 → 0.34.1):
 - **Launcher:** o giro volta ao sentido de antes da 0.34.3 (a ordem nova dos apps fica).
 
 **Teste físico:** abrir Mesa (celular conecta), sair (no iPhone o Dial aparece desconectado em alguns segundos), voltar (reconecta). No menu principal, girar para a direita anda no sentido esperado.
+
+## 0.35.2: DialCore OTA, rolagem de texto, câmeras e dial
+
+- **Atualização do DialCore ("HTTP -1"):** o GitHub às vezes corta a conexão num dos redirecionamentos para o arquivo, antes de responder. Agora o download recomeça do zero, com conexão nova, até 4 vezes ("GitHub não respondeu" só depois disso). Durante a atualização o Bluetooth não manda comandos ao DialCore.
+- **Rolagem de texto:** cada atualização da tela reaplicava cor, fonte ou largura nos textos, e isso recomeçava a rolagem do início; agora só se aplica o que mudou. A rolagem vai e volta (25 px/s), com pausa nas pontas, em vez de girar em círculo.
+- **Câmeras:** uma linha só, sob a imagem: o nome; "carregando…" ou o erro apenas enquanto não há imagem; com a imagem parada, "há N s". O zoom amplia 2× a imagem da tela, na hora (antes pedia uma imagem de 1024 px ao HA, que falhava).
+- **Dial:** um pulso sozinho, depois de uma pausa, espera até 100 ms; se o clique volta pela mola (pulso contrário), os dois se anulam: acabam os "pulinhos" de vai e volta. Girar de verdade não muda. Os menus em anel só reestilizam os ícones que mudam a cada passo.
+
+**Teste físico:** atualizar o DialCore (deve passar de primeira ou com nova tentativa sozinha). Um nome longo rola até o fim e volta, mesmo na Casa com dados chegando. Câmeras: um texto só; tela cheia, tocar = zoom 2× na hora, arrastar, tocar volta. Encostar de leve no dial sem completar o clique: a seleção não pula.

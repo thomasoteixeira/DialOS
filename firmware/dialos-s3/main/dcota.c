@@ -102,8 +102,10 @@ static bool dialos_updating(void)
     return p == OTA_RECEIVING || p == OTA_VERIFYING || p == OTA_REBOOTING;
 }
 
-static uint8_t *download(const char *url, size_t *out_len)
+/* One try. *again: worth another try (the connection broke, not a refusal). */
+static uint8_t *download_once(const char *url, size_t *out_len, bool *again)
 {
+    *again = false;
     esp_http_client_config_t c = {.url = url, .crt_bundle_attach = esp_crt_bundle_attach,
                                   .timeout_ms = 15000, .buffer_size = 4096, .buffer_size_tx = 2048,
                                   .max_redirection_count = 5};
@@ -124,7 +126,14 @@ static uint8_t *download(const char *url, size_t *out_len)
             continue;
         }
         total = esp_http_client_fetch_headers(h);
+        if (total < 0 && total != -1) total = -1;
         int st = esp_http_client_get_status_code(h);
+        if (st <= 0) { /* no answer (the connection dropped or timed out mid-redirect) */
+            snprintf(s_msg, sizeof(s_msg), "GitHub não respondeu");
+            *again = true;
+            total = -2;
+            break;
+        }
         if (st >= 300 && st < 400) {
             esp_http_client_set_redirection(h);
             esp_http_client_close(h);
@@ -142,6 +151,7 @@ static uint8_t *download(const char *url, size_t *out_len)
             snprintf(s_msg, sizeof(s_msg), "download não iniciou (%s · RAM %u KB)", esp_err_to_name(oe),
                      (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
         else if (total == -1) snprintf(s_msg, sizeof(s_msg), "download sem resposta do GitHub");
+        if (total == -1) *again = true;
         else if (total > DC_MAX_IMAGE || total == 0) snprintf(s_msg, sizeof(s_msg), "tamanho inválido");
         goto out;
     }
@@ -159,6 +169,7 @@ static uint8_t *download(const char *url, size_t *out_len)
     }
     if (got != total) {
         snprintf(s_msg, sizeof(s_msg), "download interrompido");
+        *again = true;
         free(buf);
         buf = NULL;
         goto out;
@@ -168,6 +179,21 @@ out:
     esp_http_client_close(h);
     esp_http_client_cleanup(h);
     return buf;
+}
+
+/* GitHub's redirects (to its file CDN) sometimes drop the connection: each
+ * try starts over with a fresh client, from the release URL. */
+static uint8_t *download(const char *url, size_t *out_len)
+{
+    for (int t = 1; t <= 4; t++) {
+        bool again;
+        uint8_t *b = download_once(url, out_len, &again);
+        if (b || !again) return b;
+        ESP_LOGW(TAG, "download try %d: %s", t, s_msg);
+        s_pct = 0;
+        vTaskDelay(pdMS_TO_TICKS(1500 * t));
+    }
+    return NULL;
 }
 
 static const char *check_image(const uint8_t *img, size_t len)

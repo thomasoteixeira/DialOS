@@ -17,6 +17,7 @@ static const float K[KD_LEVELS] = {0.0f, 0.06f, 0.18f, 0.45f};
 #define V_STOP 1.5f   /* below this the flywheel stops */
 #define REST_US 600000 /* a half-made item is forgotten after this pause */
 #define HAND_GAP_US 250000 /* a longer gap: the next pulse starts slow */
+#define HOLD_US 100000     /* a lone first pulse waits this long for a spring-back */
 
 void kd_init(kd_t *k, int accel, int div)
 {
@@ -31,11 +32,34 @@ void kd_stop(kd_t *k)
     k->pending = 0;
     k->pos = 0;
     k->hand = 0;
+    k->held = 0;
 }
+
+static void input(kd_t *k, int pulses, int64_t now);
 
 void kd_input(kd_t *k, int pulses, int64_t now)
 {
     if (!pulses) return;
+    if (k->held) {
+        if (pulses == -k->held && now - k->held_at < HOLD_US) {
+            k->held = 0; /* the detent sprang back: nothing happened */
+            return;
+        }
+        int h = k->held;
+        k->held = 0;
+        input(k, h, k->held_at);
+    }
+    bool rest = !k->last_pulse || now - k->last_pulse >= HAND_GAP_US;
+    if (rest && (pulses == 1 || pulses == -1) && !k->v && !k->pending) {
+        k->held = pulses;
+        k->held_at = now;
+        return;
+    }
+    input(k, pulses, now);
+}
+
+static void input(kd_t *k, int pulses, int64_t now)
+{
     int dir = pulses > 0 ? 1 : -1;
     int64_t dt = k->last_pulse ? now - k->last_pulse : HAND_GAP_US;
     if (dir != k->dir) {
@@ -70,6 +94,11 @@ void kd_input(kd_t *k, int pulses, int64_t now)
 
 int kd_take(kd_t *k, int64_t now)
 {
+    if (k->held && now - k->held_at >= HOLD_US) { /* no spring-back: a real step */
+        int h = k->held;
+        k->held = 0;
+        input(k, h, k->held_at);
+    }
     float dt = k->last_tick ? (float)(now - k->last_tick) / 1e6f : 0;
     k->last_tick = now;
     if (dt > 0.1f) dt = 0.1f;
@@ -92,5 +121,5 @@ int kd_take(kd_t *k, int64_t now)
 
 bool kd_busy(const kd_t *k)
 {
-    return k->v != 0 || k->pending != 0;
+    return k->v != 0 || k->pending != 0 || k->held != 0;
 }

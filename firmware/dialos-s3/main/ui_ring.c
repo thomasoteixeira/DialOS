@@ -178,8 +178,10 @@ static void place_icons(ui_ring_menu_t *m)
         card_span(m, i, &a0, &a1);
         float t = (a0 + a1) / 2 * (float)M_PI / 180.0f;
         bool f = i == m->focus;
-        lv_obj_set_style_text_color(l, f ? DIAL_COLOR_BG : lv_color_hex(m->items[i].color), 0);
-        lv_obj_align(l, LV_ALIGN_CENTER, (int32_t)lroundf(ICON_R * sinf(t)), (int32_t)lroundf(-ICON_R * cosf(t)));
+        /* only what changed: a step restyles two icons, not all of them */
+        ui_text_color(l, f ? DIAL_COLOR_BG : lv_color_hex(m->items[i].color));
+        int32_t x = (int32_t)lroundf(ICON_R * sinf(t)), y = (int32_t)lroundf(-ICON_R * cosf(t));
+        if (lv_obj_get_style_x(l, 0) != x || lv_obj_get_style_y(l, 0) != y) lv_obj_align(l, LV_ALIGN_CENTER, x, y);
     }
     /* the band below the centre: only with the ring collapsed */
     lv_obj_set_hidden(m->status_row, m->t > 0 || !m->status_on);
@@ -243,10 +245,10 @@ static void paint(ui_ring_menu_t *m)
     /* a long name steps down to the body font before it gets "…" */
     lv_point_t sz;
     lv_text_get_size(&sz, it->name, &dial_font_28, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_obj_set_style_text_font(m->title, sz.x > 212 ? &dial_font_20 : &dial_font_28, 0);
+    ui_text_font(m->title, sz.x > 212 ? &dial_font_20 : &dial_font_28);
     if (strcmp(lv_label_get_text(m->title), it->name)) lv_label_set_text(m->title, it->name);
     if (lv_label_get_text(m->sub)[0]) lv_label_set_text(m->sub, "");
-    lv_obj_set_style_text_color(m->sub, DIAL_COLOR_MUTED, 0);
+    ui_text_color(m->sub, DIAL_COLOR_MUTED);
 }
 
 static void open_focused(ui_ring_menu_t *m)
@@ -395,7 +397,7 @@ void ui_ring_menu_sub(ui_ring_menu_t *m, const char *text, lv_color_t c)
 {
     if (!m->root) return;
     if (strcmp(lv_label_get_text(m->sub), text ? text : "")) lv_label_set_text(m->sub, text ? text : "");
-    lv_obj_set_style_text_color(m->sub, c, 0);
+    ui_text_color(m->sub, c);
 }
 
 static void status_set(ui_ring_menu_t *m, const lv_color_t *dot, const char *text)

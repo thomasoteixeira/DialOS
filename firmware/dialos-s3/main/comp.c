@@ -6,6 +6,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "dcota.h"
 #include "notif.h"
 #include "settings.h"
 
@@ -66,7 +67,8 @@ static void task(void *arg)
 {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30000));
-        if (!link_alive()) continue;
+        /* a DialCore update owns the link: no HID commands in the middle of it */
+        if (!link_alive() || dcota_busy()) continue;
         if (s_forget) {
             s_forget = false;
             int r = link_hid_forget();

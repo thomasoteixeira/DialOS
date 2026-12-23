@@ -36,6 +36,25 @@ int main(void)
     int64_t t = 1000000;
     int turned, coast;
 
+    /* a nudge that springs back (one pulse, the opposite 60 ms later): nothing */
+    kd_init(&k, 2, 1);
+    {
+        int sum = 0;
+        kd_input(&k, 1, t);
+        for (int64_t u = t; u < t + 400000; u += 16000) {
+            if (u == t + 64000) kd_input(&k, -1, u);
+            sum += kd_take(&k, u);
+        }
+        CHECK(sum == 0 && !kd_busy(&k));
+        t += 1000000;
+        /* a lone real step: out after 100 ms, exactly one */
+        sum = 0;
+        kd_input(&k, -1, t);
+        for (int64_t u = t; u < t + 400000; u += 16000) sum += kd_take(&k, u);
+        CHECK(sum == -1 && !kd_busy(&k));
+        t += 1000000;
+    }
+
     /* off: exactly the hand */
     kd_init(&k, 0, 1);
     spin(&k, 30, 1, 20000, &t, &turned, &coast);

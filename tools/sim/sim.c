@@ -22,6 +22,9 @@ void dial_haptic_play(uint8_t effect)
 }
 
 void ui_marquee(lv_obj_t *l) { lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS); }
+void ui_text_color(lv_obj_t *o, lv_color_t c) { lv_obj_set_style_text_color(o, c, 0); }
+void ui_text_font(lv_obj_t *o, const lv_font_t *f) { lv_obj_set_style_text_font(o, f, 0); }
+void ui_width(lv_obj_t *o, int32_t w) { lv_obj_set_width(o, w); }
 
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text)
 {
