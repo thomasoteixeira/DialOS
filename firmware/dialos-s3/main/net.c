@@ -81,7 +81,6 @@
 #include "mdns.h"
 #include "freertos/semphr.h"
 #include "net.h"
-#include "palm.h"
 #include "webauth.h"
 #include "settings.h"
 #include "nvs.h"
@@ -988,14 +987,6 @@ static esp_err_t h_crash(httpd_req_t *req)
     return send_json(req, o);
 }
 
-static esp_err_t h_palm(httpd_req_t *req)
-{
-    char b[640];
-    palm_report(b, sizeof(b));
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, b);
-}
-
 /* The battery log (power.h): [min, mV, %x10, dark %, saving %] every 5 min. */
 static esp_err_t h_power(httpd_req_t *req)
 {
@@ -1138,7 +1129,6 @@ static void http_start(void)
         {.uri = "/", .method = HTTP_GET, .handler = h_index},
         {.uri = "/api/info", .method = HTTP_GET, .handler = h_info},
         {.uri = "/api/power", .method = HTTP_GET, .handler = h_power},
-        {.uri = "/api/palm", .method = HTTP_GET, .handler = h_palm},
         {.uri = "/api/crash", .method = HTTP_GET, .handler = h_crash},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = h_ota_upload},
         {.uri = "/api/ota/url", .method = HTTP_POST, .handler = h_ota_url},

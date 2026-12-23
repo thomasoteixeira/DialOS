@@ -10,7 +10,6 @@
 #include "net.h"
 #include "screen.h"
 #include "idle.h"
-#include "palm.h"
 #include "knob_dyn.h"
 #include "ui.h"
 #include "timer.h"
@@ -126,7 +125,7 @@ static void gesture_cb(lv_event_t *e)
     if (lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_RIGHT) ui_shell_back();
 }
 
-/* Depth dots by the ‹: one per screen past the app's first. */
+/* Depth dots above the ‹: one per screen past the app's first. */
 static lv_obj_t *s_dots;
 static int s_dots_n = -1;
 
@@ -142,8 +141,8 @@ static void dots_update(void)
     for (int i = 0; i < n; i++) {
         lv_obj_t *d = lv_obj_create(s_dots);
         lv_obj_remove_style_all(d);
-        lv_obj_set_size(d, 6, 6);
-        lv_obj_set_style_radius(d, 3, 0);
+        lv_obj_set_size(d, 4, 4);
+        lv_obj_set_style_radius(d, 2, 0);
         lv_obj_set_style_bg_color(d, DIAL_COLOR_MUTED, 0);
         lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
     }
@@ -192,16 +191,17 @@ void ui_shell_open(const dial_app_t *app)
     lv_obj_add_event_cb(back, back_hold_cb, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_t *bl = ui_label(back, &dial_font_20, DIAL_COLOR_MUTED, LV_SYMBOL_LEFT);
     lv_obj_center(bl);
-    /* depth: dots right of the ‹ (an app that tells its depth) */
+    /* depth: small dots above the ‹ (an app that tells its depth) */
     s_dots_n = -1;
     s_dots = NULL;
     if (app->depth) {
         s_dots = lv_obj_create(s_app_scr);
         lv_obj_remove_style_all(s_dots);
-        lv_obj_set_size(s_dots, 40, 10);
-        lv_obj_align_to(s_dots, back, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
+        lv_obj_set_size(s_dots, 40, 4);
+        lv_obj_align_to(s_dots, back, LV_ALIGN_OUT_TOP_MID, 0, -3);
         lv_obj_set_flex_flow(s_dots, LV_FLEX_FLOW_ROW);
-        lv_obj_set_style_pad_column(s_dots, 4, 0);
+        lv_obj_set_flex_align(s_dots, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(s_dots, 3, 0);
         lv_obj_set_clickable(s_dots, false);
         dots_update();
         lv_timer_t *dt = lv_timer_create(dots_tick, 150, NULL);
@@ -447,7 +447,6 @@ void ui_shell_build(void)
     lv_timer_create(ota_overlay_tick, 150, NULL);
     screen_policy_start();
     idle_start();
-    palm_init();
     tmr_start_engine();
     dial_ui_set_knob_cb(knob_router);
     sheets_init();

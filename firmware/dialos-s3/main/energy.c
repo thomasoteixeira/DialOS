@@ -21,8 +21,9 @@
 
 static const char *TAG = "energy";
 static const char *const s_names[] = {"na bateria", "sempre", "nunca"};
-static const int s_hib_opts[] = {900, 1800, 3600, 7200, 0}; /* s with the screen off; 0 = never */
-static const char *const s_hib_names[] = {"15 min", "30 min", "1 h", "2 h", "nunca"};
+static const int s_hib_old[] = {900, 1800, 3600, 7200, 0}; /* before 0.34.3 (key hib) */
+static const int s_hib_opts[] = {300, 600, 900, 1800, 3600, 7200, 0}; /* s with the screen off; 0 = never */
+static const char *const s_hib_names[] = {"5 min", "10 min", "15 min", "30 min", "1 h", "2 h", "nunca"};
 #define N_HIB (sizeof(s_hib_opts) / sizeof(s_hib_opts[0]))
 #define RADIO_OFF_AFTER_US (60LL * 1000000) /* screen off this long: Wi-Fi off */
 
@@ -53,8 +54,7 @@ void energy_setting_next(void)
 
 static int hib_idx(void)
 {
-    uint8_t i = settings_get_u8("hib", 1); /* 30 min */
-    return i < N_HIB ? i : 1;
+    return settings_opt("hib2", "hib", s_hib_old, 5, 1, s_hib_opts, N_HIB, 3); /* 30 min */
 }
 
 const char *energy_hibernate_text(void)
@@ -64,7 +64,7 @@ const char *energy_hibernate_text(void)
 
 void energy_hibernate_next(void)
 {
-    settings_set_u8("hib", (uint8_t)((hib_idx() + 1) % N_HIB));
+    settings_set_u8("hib2", (uint8_t)((hib_idx() + 1) % N_HIB));
 }
 
 bool energy_allowed(void)
@@ -119,8 +119,11 @@ static bool busy(void)
 
 static void pm_apply(int max_mhz, bool light_sleep)
 {
-    /* 80 MHz is the floor: below it the APB (UART, LCD SPI) would slow down. */
-    esp_pm_config_t pm = {.max_freq_mhz = max_mhz, .min_freq_mhz = 80, .light_sleep_enable = light_sleep};
+    /* 80 MHz is the floor: below it the APB (UART, LCD SPI) would slow down.
+     * At 240 (screen lit) no scaling at all: dropping to 80 between frames
+     * made the ring animations stutter on battery. */
+    esp_pm_config_t pm = {.max_freq_mhz = max_mhz, .min_freq_mhz = max_mhz >= 240 ? 240 : 80,
+                          .light_sleep_enable = light_sleep};
     esp_err_t e = esp_pm_configure(&pm);
     if (e != ESP_OK) ESP_LOGE(TAG, "esp_pm_configure: %s", esp_err_to_name(e));
 }
@@ -164,8 +167,9 @@ static void task(void *arg)
         power_t p;
         power_get(&p);
 
-        /* CPU: 240 MHz on USB, 160 MHz on battery (the screen lit) */
-        int max = p.usb ? 240 : 160;
+        /* CPU: 240 MHz on USB or with the screen lit (smooth animations),
+           160 MHz scaling down to 80 on battery with the screen dark */
+        int max = p.usb || !idle_screen_dark() ? 240 : 160;
         if (max != s_max_mhz) {
             s_max_mhz = max;
             pm_apply(max, s_sleeping);

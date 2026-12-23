@@ -60,6 +60,7 @@ typedef struct {
     uint32_t features; /* supported_features */
     bool in_panel;     /* listed in the Casa app (config or label); false: only a package uses it */
     bool group;        /* a light (or other) group: has the entity_id attribute */
+    bool dimmable;     /* a light with a brightness mode (supported_color_modes past "onoff") */
     int8_t watch_idx;  /* position in the watched list (ha_watch_lights), -1 = not watched */
     uint8_t modes;     /* climate: HA_MODE_* bits */
     char area_id[32];  /* "" when it has no area */

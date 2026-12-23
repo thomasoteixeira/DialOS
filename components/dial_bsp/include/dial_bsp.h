@@ -73,24 +73,6 @@ void dial_input_set_rotate180(bool on);
 i2c_master_bus_handle_t dial_i2c_bus(void);
 /* Latest touch sample (polled at 100 Hz). */
 bool dial_touch_read(uint16_t *x, uint16_t *y);
-/* Palm cover: the CST816D reports one point only, so a palm is recognised by a
- * signature of its raw registers (0x00..0x0F), learnt on the Dial (Ajustes).
- * A sample matching it hides the touch at once (dial_touch_read says up) until
- * the hand is gone; held DIAL_PALM_HOLD_MS, the callback runs (touch task). */
-/* 16 chip registers, then two derived bytes: [16] movement since the last
- * sample (|dx|+|dy|, a palm wobbles), [17] distance from the centre; 0 when up */
-#define DIAL_TOUCH_RAW 18
-#define DIAL_TOUCH_REGS 16
-#define DIAL_PALM_HOLD_MS 500
-enum { DIAL_PALM_OFF, DIAL_PALM_GE, DIAL_PALM_LE, DIAL_PALM_EQ };
-typedef struct {
-    uint8_t reg, op, val; /* d[reg] >= / <= / == val */
-} dial_palm_sig_t;
-void dial_touch_set_palm(const dial_palm_sig_t *sig, void (*on_palm)(void));
-bool dial_touch_palm(void); /* a palm is on the screen now */
-/* Calibration: every sample (raw registers) goes into buf until it is full. */
-void dial_touch_capture(uint8_t (*buf)[DIAL_TOUCH_RAW], int max);
-int dial_touch_capture_stop(void); /* samples taken */
 /* Touch polling period, 10 ms (default) .. 200 ms; slower with the screen off. */
 void dial_touch_set_period(int ms);
 /* Light sleep with the screen off (energy.c): once the knob and the touch have

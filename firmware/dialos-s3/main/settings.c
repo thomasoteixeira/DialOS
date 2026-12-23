@@ -25,3 +25,16 @@ void settings_set_u8(const char *key, uint8_t v)
         nvs_close(h);
     }
 }
+
+int settings_opt(const char *key, const char *old_key, const int *old, int n_old, int old_def, const int *opts, int n,
+                 int def)
+{
+    uint8_t i = settings_get_u8(key, 0xFF);
+    if (i < n) return i;
+    uint8_t o = settings_get_u8(old_key, (uint8_t)old_def);
+    int v = old[o < n_old ? o : old_def];
+    for (int k = 0; k < n; k++) {
+        if (opts[k] == v) return k;
+    }
+    return def;
+}

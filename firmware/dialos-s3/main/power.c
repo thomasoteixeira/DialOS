@@ -161,19 +161,22 @@ int power_log(power_log_t *out, int max)
     return n;
 }
 
-/* Mean current from the charge spent over the last hour of the log (at least
+/* Mean current from the charge spent over the last 3 h of the log (at least
  * 30 min of it), on battery only. */
 static int mean_ma(void)
 {
     if (s_log_n < 2) return -1;
     const power_log_t *last = &s_log[(s_log_head - 1 + POWER_LOG_N) % POWER_LOG_N];
     const power_log_t *first = NULL;
-    for (int k = 2; k <= s_log_n && k <= 13; k++) {
+    /* up to 3 h back: one % step is a big share of an hour. Boots (a wake
+       from hibernation) are skipped, so the time asleep counts too; USB ends it. */
+    for (int k = 2; k <= s_log_n && k <= 37; k++) {
         const power_log_t *e = &s_log[(s_log_head - k + POWER_LOG_N) % POWER_LOG_N];
+        if (e->flags & POWER_F_BOOT) continue;
         if (e->pct10 < 0) break; /* USB in between */
         first = e;
     }
-    if (!first || last->pct10 < 0) return -1;
+    if (!first || last->pct10 < 0 || (last->flags & POWER_F_BOOT)) return -1;
     int mins = last->min - first->min;
     if (mins < 30) return -1;
     int d10 = first->pct10 - last->pct10;

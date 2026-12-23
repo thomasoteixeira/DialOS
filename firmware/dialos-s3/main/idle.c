@@ -15,11 +15,16 @@
 
 typedef enum { ST_ACTIVE, ST_DIM, ST_CLOCK, ST_OFF } state_t;
 
-static const int s_dim_opts[] = {15, 30, 60, 120, 300, 0};     /* seconds, 0 = never */
-static const int s_off_opts[] = {60, 120, 300, 600, 1800, 0};  /* seconds since the last input */
+/* before 0.34.3 (keys dim / off / aodt): read once to carry the choice over */
+static const int s_dim_old[] = {15, 30, 60, 120, 300, 0};
+static const int s_off_old[] = {60, 120, 300, 600, 1800, 0};
+static const int s_cbatt_old[] = {60, 180, 300, 600, 1800, 0};
+static const int s_dim_opts[] = {5, 10, 15, 30, 60, 120, 300, 0};      /* seconds, 0 = never */
+static const int s_off_opts[] = {15, 30, 60, 120, 300, 600, 1800, 0}; /* seconds since the last input */
 static const char *const s_clock_names[] = {"sempre", "só no USB", "não"};
 static const char *const s_unlock_names[] = {"leve", "médio", "firme"};
-static const int s_cbatt_opts[] = {60, 180, 300, 600, 1800, 0}; /* clock on battery, s; 0 = all the time */
+static const int s_cbatt_opts[] = {15, 30, 60, 180, 300, 600, 1800, 0}; /* clock on battery, s; 0 = all the time */
+#define N_OLD(a) (int)(sizeof(a) / sizeof(a[0]))
 #define N_CBATT (sizeof(s_cbatt_opts) / sizeof(s_cbatt_opts[0]))
 #define PEEK_US 15000000 /* from off, a touch shows the clock this long */
 #define N_DIM (sizeof(s_dim_opts) / sizeof(s_dim_opts[0]))
@@ -48,14 +53,12 @@ static char s_last_time[16];
 
 static int dim_idx(void)
 {
-    uint8_t i = settings_get_u8("dim", 1); /* 30 s */
-    return i < N_DIM ? i : 1;
+    return settings_opt("dim2", "dim", s_dim_old, N_OLD(s_dim_old), 1, s_dim_opts, N_DIM, 3); /* 30 s */
 }
 
 static int off_idx(void)
 {
-    uint8_t i = settings_get_u8("off", 1); /* 2 min */
-    return i < N_OFF ? i : 1;
+    return settings_opt("off2", "off", s_off_old, N_OLD(s_off_old), 1, s_off_opts, N_OFF, 3); /* 2 min */
 }
 
 static int clock_mode(void)
@@ -66,8 +69,7 @@ static int clock_mode(void)
 
 static int cbatt_idx(void)
 {
-    uint8_t i = settings_get_u8("aodt", 2); /* 5 min */
-    return i < N_CBATT ? i : 2;
+    return settings_opt("aodt2", "aodt", s_cbatt_old, N_OLD(s_cbatt_old), 2, s_cbatt_opts, N_CBATT, 4); /* 5 min */
 }
 
 static int unlock_level(void)
@@ -111,10 +113,10 @@ const char *idle_setting_text(int which)
 void idle_setting_next(int which)
 {
     switch (which) {
-    case IDLE_SET_DIM: settings_set_u8("dim", (uint8_t)((dim_idx() + 1) % N_DIM)); break;
-    case IDLE_SET_OFF: settings_set_u8("off", (uint8_t)((off_idx() + 1) % N_OFF)); break;
+    case IDLE_SET_DIM: settings_set_u8("dim2", (uint8_t)((dim_idx() + 1) % N_DIM)); break;
+    case IDLE_SET_OFF: settings_set_u8("off2", (uint8_t)((off_idx() + 1) % N_OFF)); break;
     case IDLE_SET_UNLOCK: settings_set_u8("unlk", (uint8_t)((unlock_level() + 1) % 3)); break;
-    case IDLE_SET_CLOCK_BATT: settings_set_u8("aodt", (uint8_t)((cbatt_idx() + 1) % N_CBATT)); break;
+    case IDLE_SET_CLOCK_BATT: settings_set_u8("aodt2", (uint8_t)((cbatt_idx() + 1) % N_CBATT)); break;
     default: settings_set_u8("aod", (uint8_t)((clock_mode() + 1) % 3)); break;
     }
 }

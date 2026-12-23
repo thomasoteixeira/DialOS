@@ -50,7 +50,7 @@ static int last_index(void)
         for (; *n; n++) x = (uint8_t)(x * 31 + (uint8_t)*n);
         if (x == h) return i;
     }
-    return 0;
+    return N_APPS - 1; /* none yet: Casa Araruama, the first on the left */
 }
 
 static void remember(int i)
@@ -68,10 +68,14 @@ static void sync_list(void)
     if (g == s_apps_gen) return;
     s_apps_gen = g;
     const dial_app_t *cur = s_menu.root && s_menu.focus < N_APPS ? s_apps[s_menu.focus] : NULL;
+    const dial_app_t *order[N_MAX];
     int n = 0;
-    for (int i = 0; i < PKG_AT; i++) s_apps[n++] = s_builtin[i];
-    for (int i = 0; i < apps_count() && n < N_MAX && n < UI_RING_MAX - 1; i++) s_apps[n++] = &apps_get(i)->app;
-    for (int i = PKG_AT; i < N_BUILTIN; i++) s_apps[n++] = s_builtin[i];
+    for (int i = 0; i < PKG_AT; i++) order[n++] = s_builtin[i];
+    for (int i = 0; i < apps_count() && n < N_MAX && n < UI_RING_MAX - 1; i++) order[n++] = &apps_get(i)->app;
+    for (int i = PKG_AT; i < N_BUILTIN; i++) order[n++] = s_builtin[i];
+    /* read left to right: the Casas top left, Ajustes top right. The ring
+       counts clockwise from the top right, so the list goes in reversed. */
+    for (int i = 0; i < n; i++) s_apps[i] = order[n - 1 - i];
     N_APPS = n;
     int focus = -1;
     for (int i = 0; i < n; i++) {
@@ -93,7 +97,8 @@ static void show_sub(void)
 void ui_launcher_on_knob(int steps)
 {
     sync_list();
-    if (ui_ring_menu_knob(&s_menu, steps)) show_sub();
+    /* turning right goes to the next app, to the right along the bottom */
+    if (ui_ring_menu_knob(&s_menu, -steps)) show_sub();
 }
 
 static void open_app(int i)
@@ -142,16 +147,17 @@ static void status_tick(lv_timer_t *t)
     if (tm.tm_year > 120) lv_label_set_text_fmt(s_top, "%02d:%02d", tm.tm_hour, tm.tm_min);
     else lv_label_set_text(s_top, "DialOS");
 
-    char wifi[32], pwr[32], line[72];
+    char wifi[32], pwr[40], line[80];
     if (n.connected) snprintf(wifi, sizeof(wifi), LV_SYMBOL_WIFI " %d", n.rssi);
     else snprintf(wifi, sizeof(wifi), LV_SYMBOL_WIFI " ...");
     power_t pw;
     power_get(&pw);
     if (pw.usb) snprintf(pwr, sizeof(pwr), LV_SYMBOL_CHARGE " USB");
+    else if (pw.minutes_left > 0 && pw.minutes_left < 60) snprintf(pwr, sizeof(pwr), "%s %d%% · ~%d min", power_icon(&pw), pw.pct, pw.minutes_left);
+    else if (pw.minutes_left >= 60) snprintf(pwr, sizeof(pwr), "%s %d%% · ~%d h", power_icon(&pw), pw.pct, (pw.minutes_left + 30) / 60);
     else snprintf(pwr, sizeof(pwr), "%s %d%%", power_icon(&pw), pw.pct);
     snprintf(line, sizeof(line), "%s · %s", wifi, pwr);
-    lv_color_t dot = !n.connected ? DIAL_COLOR_WARN : !pw.usb && pw.low ? DIAL_COLOR_BAD : DIAL_COLOR_OK;
-    ui_ring_menu_status(&s_menu, dot, line);
+    ui_ring_menu_status_text(&s_menu, line);
 }
 
 void ui_launcher_build(lv_obj_t *scr)

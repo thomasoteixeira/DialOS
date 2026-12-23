@@ -398,19 +398,31 @@ void ui_ring_menu_sub(ui_ring_menu_t *m, const char *text, lv_color_t c)
     lv_obj_set_style_text_color(m->sub, c, 0);
 }
 
-void ui_ring_menu_status(ui_ring_menu_t *m, lv_color_t dot, const char *text)
+static void status_set(ui_ring_menu_t *m, const lv_color_t *dot, const char *text)
 {
     if (!m->root) return;
     m->status_on = text && text[0];
     lv_obj_set_hidden(m->status_row, m->t > 0 || !m->status_on);
     if (!m->status_on) return;
-    lv_obj_set_style_bg_color(m->dot, dot, 0);
-    if (!strcmp(lv_label_get_text(m->status), text)) return;
-    /* one line: as wide as the text, at most the band minus the dot ("…" past it) */
+    lv_obj_set_hidden(m->dot, !dot);
+    if (dot) lv_obj_set_style_bg_color(m->dot, *dot, 0);
+    int room = dot ? UI_BAND_W - 18 : UI_BAND_W;
+    if (!strcmp(lv_label_get_text(m->status), text) && lv_obj_get_width(m->status) <= room) return;
+    /* one line: as wide as the text, at most the band (minus the dot); "…" past it */
     lv_point_t sz;
     lv_text_get_size(&sz, text, &dial_font_16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_obj_set_size(m->status, sz.x < UI_BAND_W - 18 ? sz.x + 1 : UI_BAND_W - 18, sz.y); /* fixed height: "…" */
+    lv_obj_set_size(m->status, sz.x < room ? sz.x + 1 : room, sz.y); /* fixed height: "…" */
     lv_label_set_text(m->status, text);
+}
+
+void ui_ring_menu_status(ui_ring_menu_t *m, lv_color_t dot, const char *text)
+{
+    status_set(m, &dot, text);
+}
+
+void ui_ring_menu_status_text(ui_ring_menu_t *m, const char *text)
+{
+    status_set(m, NULL, text);
 }
 
 /* ------------------------------------------------------------ reading block */

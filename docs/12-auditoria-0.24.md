@@ -314,3 +314,20 @@ Do log da noite (0.34.0 → 0.34.1):
 - Mesmo assim, o consumo já estava bem menor: de 96% a 45% em ~3,5 h, sem crash.
 
 **Teste físico:** deixar a noite na bateria. No `/api/power` de manhã, devem aparecer longos intervalos sem registro (hibernando), e os boots com 7º campo 2 ou 3 só quando você mexer.
+
+## 0.34.3: rodada de ajustes (itens 1–6, 10, 12, 14, 16, 17)
+
+- **Animações na bateria:** com a tela acesa o processador fica em 240 MHz, fixo, sem baixar entre quadros (antes: 160 MHz caindo até 80). Com a tela escura volta a economizar (160 → 80 MHz e light sleep).
+- **Tempos menores** em Ajustes: Escurecer a partir de 5 s; Apagar a partir de 15 s; relógio na bateria a partir de 15 s; Hibernar a partir de 5 min. As escolhas atuais são mantidas.
+- **Launcher:** Casas no alto à esquerda, Ajustes no alto à direita; girar para a direita vai para o próximo app, pela parte de baixo.
+- **Ajustes › Sistema:** sem o card DialCore (continua em Diagnóstico).
+- **Tempo da bateria:** a faixa do Launcher mostra "46% · ~7 h"; também em Ajustes › Energia › Bateria. A média agora usa até 3 h de log e não para nos boots da hibernação (antes quase nunca havia estimativa). Aparece depois de 30 min na bateria.
+- **Cobrir com a mão:** removido por completo (Ajustes, `/api/palm`, a detecção no driver do toque). O toque lê 7 registros em vez de 16. "Bloquear tela" da Central de controle continua.
+- **Cards recolhem** após 2,5 s parado (antes 1,2 s), em todos os menus e na Casa.
+- **Gesto das centrais:** começa a até 72 px da borda, quase na largura toda, e abre com 30 px de deslize, ainda com o dedo na tela.
+- **Luzes:** os LEDs de APs e switches UniFi e o LED de status da ponte Modbus (`*_led`) não contam mais como luzes.
+- **Brilho:** só luzes que dimerizam têm editor; as de liga/desliga mostram "acesa/apagada" e "toque: liga/desliga". Hoje todas as de Araruama são liga/desliga.
+- **Profundidade:** pontinhos de 4 px centralizados acima do ‹.
+- **Launcher:** sem a bolinha ao lado de Wi-Fi/bateria; fica só a de avisos novos ao lado do relógio.
+
+**Teste físico:** girar o anel na bateria (deve ficar fluido como no USB). Ajustes › Tela › Apagar = 15 s. Launcher: Casa Araruama no alto à esquerda, Ajustes à direita; depois de 30 min na bateria, aparece "~N h" na faixa. Casa › Luzes: o total cai 10; tocar numa luz liga/desliga, segurar não abre editor. Deslizar curto a partir da borda de baixo abre a Central de controle.

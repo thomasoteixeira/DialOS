@@ -23,7 +23,6 @@
 #include "esp_wifi.h"
 #include "energy.h"
 #include "idle.h"
-#include "palm.h"
 #include "link.h"
 #include "net.h"
 #include "screen.h"
@@ -309,8 +308,6 @@ static void v_clockb(char *o, size_t n) { snprintf(o, n, "%d%%", idle_clock_brig
 static void v_unlock(char *o, size_t n) { snprintf(o, n, "%s", idle_setting_text(IDLE_SET_UNLOCK)); }
 static void v_sens(char *o, size_t n) { snprintf(o, n, "%u · %s", ajustes_knob_level(), s_sens_name[ajustes_knob_level()]); }
 static void v_acc(char *o, size_t n) { snprintf(o, n, "%s", s_dyn_name[ajustes_knob_accel()]); }
-static void v_palm(char *o, size_t n) { snprintf(o, n, "%s", palm_setting_text()); }
-static void v_palm_learn(char *o, size_t n) { snprintf(o, n, "cubra a tela quando pedir"); }
 static void v_eco(char *o, size_t n) { snprintf(o, n, "%s", energy_setting_text()); }
 static void v_hib(char *o, size_t n) { snprintf(o, n, "%s", energy_hibernate_text()); }
 static void v_batt(char *o, size_t n)
@@ -330,7 +327,6 @@ static void v_wifi(char *o, size_t n)
     else if (s.ap_mode) snprintf(o, n, "configurando");
     else snprintf(o, n, "conectando…");
 }
-static void v_core(char *o, size_t n) { snprintf(o, n, "%.40s", dcota_status_line()); }
 static void v_diag(char *o, size_t n) { snprintf(o, n, "memória, tela, latências"); }
 static bool s_reboot_armed;
 static int64_t s_reboot_at;
@@ -388,8 +384,6 @@ static const setting_t S_TELA[] = {
     {{DIAL_I56_SPEED, "Velocidade", 0xFFB547}, v_lcd, lcd_cb},
     {{DIAL_I56_MOON, "Escurecer", 0xFFB547}, v_dim, dim_cb},
     {{DIAL_I56_POWER, "Apagar", 0xFFB547}, v_off, off_cb},
-    {{DIAL_I56_HAND, "Cobrir c/ mão", 0xFFB547}, v_palm, palm_setting_tap},
-    {{DIAL_I56_HAND, "Aprender mão", 0xFFB547}, v_palm_learn, palm_calibrate},
 };
 static const setting_t S_RELOGIO[] = {
     {{DIAL_I56_CLOCK, "Em descanso", 0x9AA4B5}, v_clock, clock_cb},
@@ -409,7 +403,6 @@ static const setting_t S_ENERGIA[] = {
 static const setting_t S_SISTEMA[] = {
     {{DIAL_I56_DOWNLOAD, "Versão", 0xA78BFA}, v_ver, update_cb},
     {{DIAL_ICON_WIFI, "Wi-Fi", 0xA78BFA}, v_wifi, wifi_cb},
-    {{DIAL_I56_CHIP, "DialCore", 0xA78BFA}, v_core, NULL},
     {{DIAL_I56_CHART, "Diagnóstico", 0xA78BFA}, v_diag, diag_cb},
     {{DIAL_ICON_SYNC, "Reiniciar", 0xFF5D6C}, v_reboot, reboot_cb},
 };
@@ -417,7 +410,7 @@ static const struct {
     const setting_t *s;
     int n;
 } s_sets[G_N] = {
-    {S_TELA, 7}, {S_RELOGIO, 4}, {S_KNOB, 2}, {S_ENERGIA, 3}, {S_SISTEMA, 5},
+    {S_TELA, 5}, {S_RELOGIO, 4}, {S_KNOB, 2}, {S_ENERGIA, 3}, {S_SISTEMA, 4},
 };
 
 typedef enum { V_GROUPS, V_ITEMS, V_DIAG } view_t;

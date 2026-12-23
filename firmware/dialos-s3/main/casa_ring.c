@@ -252,7 +252,7 @@ lv_obj_t *ring_create(lv_obj_t *parent)
     lv_obj_add_event_cb(s_obj, delete_cb, LV_EVENT_DELETE, NULL);
     s_t = T_FULL;
     s_pinned = false;
-    s_coll = lv_timer_create(coll_cb, 1200, NULL);
+    s_coll = lv_timer_create(coll_cb, 2500, NULL); /* UI_RING_COLLAPSE_MS (ui.h) */
     for (int i = 0; i < RING_SLICE_MAX; i++) {
         s_icon[i] = lv_label_create(s_obj);
         lv_obj_set_style_text_font(s_icon[i], &dial_font_20, 0);

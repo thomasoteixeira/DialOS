@@ -419,6 +419,14 @@ static void apply_attrs(ha_entity_t *e, const cJSON *a)
     if ((v = cJSON_GetObjectItem(a, "code_format"))) e->needs_code = cJSON_IsString(v);
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(a, "supported_features"))) e->features = (uint32_t)v->valuedouble;
     if (cJSON_IsArray(cJSON_GetObjectItem(a, "entity_id"))) e->group = true;
+    if (cJSON_IsArray(v = cJSON_GetObjectItem(a, "supported_color_modes"))) {
+        const cJSON *m;
+        e->dimmable = false;
+        cJSON_ArrayForEach(m, v)
+        {
+            if (cJSON_IsString(m) && strcmp(m->valuestring, "onoff")) e->dimmable = true;
+        }
+    }
     if (cJSON_IsArray(v = cJSON_GetObjectItem(a, "hvac_modes"))) {
         static const char *const names[] = {"off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"};
         const cJSON *m;
@@ -634,7 +642,8 @@ static void watch_request(house_t *h)
     char *tpl = psram_malloc(512);
     if (!tpl) return;
     snprintf(tpl, 512,
-             "{{ (states.light | %s | rejectattr('attributes.entity_id','defined') | sort(attribute='name')"
+             "{{ (states.light | %s | rejectattr('attributes.entity_id','defined')"
+             " | rejectattr('entity_id','search','_led$') | sort(attribute='name')"
              " | map(attribute='entity_id') | list)[:%d] | tojson }}",
              sel, HA_MAX_WATCH);
     h->watch_tpl_id = send_template(h, tpl);
@@ -777,7 +786,8 @@ static void request_rooms(house_t *h)
            "{%- for a in areas() -%}{%- if a not in ns.fa -%}{%- set ns.ar = ns.ar + [[a, '']] -%}{%- endif -%}{%- endfor -%}"
            "{%- for p in ns.ar -%}"
            "{%- set l = states.light | selectattr('entity_id','in',area_entities(p[0]))"
-           " | rejectattr('attributes.entity_id','defined') | list -%}"
+           " | rejectattr('attributes.entity_id','defined')"
+           " | rejectattr('entity_id','search','_led$') | list -%}" /* LEDs of APs, switches, boards */
            "{%- if l -%}{%- set o = l|selectattr('state','eq','on')|list -%}"
            "{%- set ns.r = ns.r + [[p[0], area_name(p[0]), p[1], l|count, o|count,"
            " l|map(attribute='entity_id')|join(','), o|map(attribute='entity_id')|join(',')]] -%}{%- endif -%}"

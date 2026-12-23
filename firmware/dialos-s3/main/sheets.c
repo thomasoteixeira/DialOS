@@ -26,8 +26,9 @@
 #include "settings.h"
 #include "ui.h"
 
-#define EDGE 46   /* px from the top / bottom where a centre swipe starts */
-#define SWIPE 56  /* px of travel that opens it */
+#define EDGE 72   /* px from the top / bottom where a centre swipe starts */
+#define SWIPE 30  /* px of travel that opens it, while the finger is still down */
+#define SIDE 40   /* px left out at each side of the edge */
 #define CC_N 5
 
 void ui_shell_switch(const dial_app_t *app);
@@ -351,6 +352,46 @@ void sheets_refresh(void)
 
 /* ------------------------------------------------------------ edge swipes */
 
+static lv_timer_t *s_track;
+static lv_indev_t *s_in;
+
+/* the kind a travel from s_p0 to p asks for, 0 none yet */
+static int swipe_kind(lv_point_t p)
+{
+    int dx = p.x - s_p0.x, dy = p.y - s_p0.y, adx = dx < 0 ? -dx : dx;
+    if (s_p0.y < EDGE && dy >= SWIPE && adx < dy) return SHEET_NOTICES;
+    if (s_p0.y > DIAL_LCD_H - EDGE && -dy >= SWIPE && adx < -dy) return SHEET_CONTROL;
+    return 0;
+}
+
+static void track_stop(void)
+{
+    if (s_track) lv_timer_delete(s_track);
+    s_track = NULL;
+    s_edge = false;
+}
+
+static void fire(lv_indev_t *in, int kind)
+{
+    track_stop();
+    lv_indev_reset(in, NULL); /* the object under the finger gets no click */
+    lv_indev_wait_release(in);
+    sheets_open(kind);
+}
+
+/* follows the finger: opens as soon as it has travelled SWIPE, no need to lift */
+static void track_cb(lv_timer_t *t)
+{
+    if (!s_edge || lv_indev_get_state(s_in) != LV_INDEV_STATE_PRESSED) {
+        track_stop();
+        return;
+    }
+    lv_point_t p;
+    lv_indev_get_point(s_in, &p);
+    int kind = swipe_kind(p);
+    if (kind) fire(s_in, kind);
+}
+
 static void open_async(void *arg)
 {
     sheets_open((int)(intptr_t)arg);
@@ -362,19 +403,20 @@ static void indev_cb(lv_event_t *e)
     lv_point_t p;
     lv_indev_get_point(in, &p);
     if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        track_stop();
         s_p0 = p;
+        s_in = in;
         s_edge = !s_sheet && !ui_shell_busy() && !idle_screen_dark() && (p.y < EDGE || p.y > DIAL_LCD_H - EDGE) &&
-                 p.x > 90 && p.x < DIAL_LCD_W - 90; /* the middle of the edge: the round corners are cards */
+                 p.x > SIDE && p.x < DIAL_LCD_W - SIDE;
+        if (s_edge) s_track = lv_timer_create(track_cb, 20, NULL);
         return;
     }
+    /* lifted before the next look (a quick flick) */
     if (!s_edge) return;
-    s_edge = false;
-    int dx = p.x - s_p0.x, dy = p.y - s_p0.y, adx = dx < 0 ? -dx : dx;
-    int kind = 0;
-    if (s_p0.y < EDGE && dy > SWIPE && adx < dy) kind = SHEET_NOTICES;
-    if (s_p0.y > DIAL_LCD_H - EDGE && -dy > SWIPE && adx < -dy) kind = SHEET_CONTROL;
+    int kind = swipe_kind(p);
+    track_stop();
     if (!kind) return;
-    lv_indev_reset(in, NULL); /* the object under the finger gets no click */
+    lv_indev_reset(in, NULL);
     lv_async_call(open_async, (void *)(intptr_t)kind);
 }
 

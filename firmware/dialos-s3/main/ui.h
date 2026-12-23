@@ -62,7 +62,7 @@ typedef struct {
    while the ring is collapsed. */
 #define UI_BAND_Y 118
 #define UI_BAND_W 172
-#define UI_RING_COLLAPSE_MS 1200
+#define UI_RING_COLLAPSE_MS 2500
 
 typedef struct {
     lv_obj_t *root, *icon[UI_RING_MAX], *hero, *title, *sub, *status_row, *dot, *status;
@@ -87,6 +87,7 @@ bool ui_ring_menu_on_gear(const ui_ring_menu_t *m);
 void ui_ring_menu_set_color(ui_ring_menu_t *m, int i, uint32_t color); /* a card's state changed */ /* the focus is on the "Opções" card */
 void ui_ring_menu_sub(ui_ring_menu_t *m, const char *text, lv_color_t c);
 void ui_ring_menu_status(ui_ring_menu_t *m, lv_color_t dot, const char *text); /* NULL/"" hides it; band only */
+void ui_ring_menu_status_text(ui_ring_menu_t *m, const char *text); /* the same without the dot */
 
 /* Reading block (docs/13 §1.5): a scrolling column of text, UI_READ_W wide,
    between the back button and the bottom, fading at both ends. Children are

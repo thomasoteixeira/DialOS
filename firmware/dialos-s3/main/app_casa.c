@@ -1172,10 +1172,10 @@ static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
             clean_name(e, c->title, sizeof(c->title));
             snprintf(c->kick, sizeof(c->kick), "grupo");
             int lv = light_level(e);
-            if (lv) snprintf(c->big, sizeof(c->big), "%d%%", lv);
+            if (lv && e->dimmable) snprintf(c->big, sizeof(c->big), "%d%%", lv);
             else snprintf(c->bigt, sizeof(c->bigt), "%s", state_word(e->state));
             c->color = lv ? col : 0x8A94A6;
-            snprintf(c->hint, sizeof(c->hint), "segure: intensidade");
+            snprintf(c->hint, sizeof(c->hint), "%s", e->dimmable ? "segure: intensidade" : "toque: liga/desliga");
         }
         break;
     }
@@ -1196,10 +1196,10 @@ static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
                  t->sel + 1, s_n_items);
         clean_name(e, c->title, sizeof(c->title));
         int lv = light_level(e);
-        if (lv) snprintf(c->big, sizeof(c->big), "%d%%", lv);
-        else snprintf(c->bigt, sizeof(c->bigt), "%s", is(e->state, "off") ? "apagada" : state_word(e->state));
+        if (lv && e->dimmable) snprintf(c->big, sizeof(c->big), "%d%%", lv);
+        else snprintf(c->bigt, sizeof(c->bigt), "%s", is(e->state, "off") ? "apagada" : is(e->state, "on") ? "acesa" : state_word(e->state));
         c->color = lv ? col : 0x8A94A6;
-        snprintf(c->hint, sizeof(c->hint), "segure: intensidade");
+        snprintf(c->hint, sizeof(c->hint), "%s", e->dimmable ? "segure: intensidade" : "toque: liga/desliga");
         break;
     }
     case V_CLIMA: {
@@ -1311,6 +1311,7 @@ static const edit_kind_t *edit_kind(const ha_entity_t *e, float *v)
 {
     bool on = is(e->state, "on");
     if (dom_is(e, "light")) {
+        if (!e->dimmable) return NULL; /* on/off only: no brightness to edit */
         *v = on ? (e->has_n1 ? e->n1 : 100) : 0;
         return &ED_LIGHT;
     }
@@ -1881,7 +1882,10 @@ static bool has_hold(void)
     const ref_t *r = t->sel < s_n_items ? &s_refs[t->sel] : NULL;
     switch (t->v) {
     case V_ROOMS:
+        /* a room: its lights; a single light: an editor only if it dims */
+        return r != NULL && (r->kind != R_ENT || s_ent[r->idx].dimmable);
     case V_LIGHTS:
+        return r != NULL && r->kind == R_ENT && s_ent[r->idx].dimmable; /* on/off only: the tap is all */
     case V_CLIMA:
         return r != NULL;
     case V_SEC: {
@@ -1999,10 +2003,10 @@ static void do_hold(void)
         if (!r) break;
         if (r->kind == R_ALL) push(V_LIGHTS, -1, NULL);
         else if (r->kind == R_ROOM) push(V_LIGHTS, r->idx, NULL);
-        else if (e) push(V_EDIT, 0, e->id);
+        else if (e && e->dimmable) push(V_EDIT, 0, e->id);
         break;
     case V_LIGHTS:
-        if (e) push(V_EDIT, 0, e->id);
+        if (e && e->dimmable) push(V_EDIT, 0, e->id);
         break;
     case V_CLIMA: {
         if (!e) break;
