@@ -146,14 +146,12 @@ static void tick_haptic(void)
 
 static bool need_ready(void)
 {
-    comp_touch(); /* every tap and turn counts as use: Bluetooth stays on */
     if (ready()) return true;
     ui_toast(!comp_enabled() ? "Bluetooth desligado" : !comp_active() ? "Ligando o Bluetooth…" : "celular não conectado");
     return false;
 }
 
 /* ------------------------------------------------------------ input */
-
 static void mode_knob(int steps)
 {
     if (!need_ready()) return;
@@ -186,7 +184,6 @@ static void mode_knob(int steps)
 static void mesa_knob(int steps)
 {
     if (!steps) return;
-    comp_touch();
     if (s_v == V_MODE && s_m == M_NOTIF) {
         int k = s_nsel + steps;
         if (k < 0) k = 0;
@@ -498,7 +495,7 @@ static void on_hid(uint8_t d, uint8_t id, const void *data, size_t len, void *ar
 
 static void mesa_open(lv_obj_t *scr)
 {
-    comp_touch(); /* Bluetooth back on if it went off on battery */
+    comp_use(true); /* Bluetooth on while Mesa is open; the phone reconnects */
     s_scr = scr;
     s_view = NULL;
     uint8_t m = settings_get_u8("mesam", M_SCROLL);
@@ -527,6 +524,7 @@ static bool mesa_back(void)
 static void mesa_close(void)
 {
     release_cmd();
+    comp_use(false); /* leaving Mesa: the phone disconnects, Bluetooth off */
     bus_off(&s_sub);
     s_view = NULL;
 }

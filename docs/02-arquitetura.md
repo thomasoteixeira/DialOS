@@ -182,7 +182,7 @@ Bateria de 500 mAh: tudo que não está em uso fica desligado (`energy.c`, `powe
 |---|---|
 | Sempre | DialCore em baixo consumo sempre que o rádio dele está parado (80 MHz, sono leve, heartbeats a cada 5 s dos dois lados); rádio, tom ou OTA o acordam e ele volta sozinho 10 s depois |
 | Sempre | Home Assistant: cada casa só conecta com o app dela aberto e desconecta 15 s depois de fechar |
-| Bateria | Bluetooth da Mesa desliga 10 min depois do último uso da Mesa (abrir a Mesa religa); CPU a 160 MHz com a tela acesa |
+| Bateria | Bluetooth da Mesa só fica ligado com o app Mesa aberto (sair desliga, abrir religa; no USB também); CPU a 160 MHz com a tela acesa |
 | Tela escura | CPU pode cair a 80 MHz, Wi-Fi em modem sleep máximo, toque a 20 Hz |
 | Tela apagada | Sono leve do S3: knob (nível baixo), INT do toque e a UART do DialCore (rajadas de 0x00 antes de cada quadro) acordam; o toque para de ser lido até acordar |
 | Apagada 1 min (bateria) | Wi-Fi desligado; volta ao acender (direto na última rede, sem scan) |

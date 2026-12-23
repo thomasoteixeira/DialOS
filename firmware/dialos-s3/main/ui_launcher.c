@@ -98,7 +98,7 @@ void ui_launcher_on_knob(int steps)
 {
     sync_list();
     /* turning right goes to the next app, to the right along the bottom */
-    if (ui_ring_menu_knob(&s_menu, -steps)) show_sub();
+    if (ui_ring_menu_knob(&s_menu, steps)) show_sub();
 }
 
 static void open_app(int i)

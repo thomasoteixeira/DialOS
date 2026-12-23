@@ -342,3 +342,10 @@ Do log da noite (0.34.0 → 0.34.1):
 - **Ar-condicionado:** o centro continua com a temperatura do Daikin; embaixo, pequeno, aparece o sensor do cômodo ("sensor 30,1° · 67%").
 
 **Teste físico:** Casa › Câmeras: esperar o anel recolher (imagem maior), tocar (tela cheia), tocar (zoom), arrastar, tocar (volta), ‹. Energia › Fases: V e Hz. Casa › Irrigação: conferir níveis e agenda; segurar Zona 1 liga a zona, tocar desliga; Parar tudo. Timer: ajustar 10 s, iniciar, abrir outro app e esperar a tela âmbar; testar "+1 min". Clima: "sensor …" embaixo. Um nome longo num menu rola depois de 1 s.
+
+## 0.35.1: Bluetooth só no Mesa; giro do Launcher
+
+- **Bluetooth da Mesa:** liga ao abrir o app Mesa e desliga ao sair dele, na bateria e no USB; o celular desconecta ao sair e reconecta ao voltar. Fora do Mesa os avisos do iPhone não chegam ao Dial. Com "Bluetooth da Mesa" desligado na Central de controle, não liga nem no Mesa.
+- **Launcher:** o giro volta ao sentido de antes da 0.34.3 (a ordem nova dos apps fica).
+
+**Teste físico:** abrir Mesa (celular conecta), sair (no iPhone o Dial aparece desconectado em alguns segundos), voltar (reconecta). No menu principal, girar para a direita anda no sentido esperado.

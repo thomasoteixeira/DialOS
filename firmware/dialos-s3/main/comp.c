@@ -8,17 +8,14 @@
 #include "link.h"
 #include "notif.h"
 #include "settings.h"
-#include "power.h"
-#include "esp_timer.h"
 
 static const char *TAG = "comp";
 static TaskHandle_t s_task;
 static volatile bool s_on, s_forget, s_active;
-static volatile int64_t s_used_us;
-/* On battery the Bluetooth goes off 10 min after the Mesa app was last used
- * and no phone is connected (the setting stays on); opening Mesa turns it
- * back on. A connected phone keeps it on: notifications and media need it. */
-#define IDLE_OFF_US (10LL * 60 * 1000000)
+static volatile bool s_in_mesa;
+/* The Bluetooth is on only while the Mesa app is open (and the setting is
+ * on): leaving Mesa disconnects the phone and turns it off, opening it turns
+ * it on and the phone reconnects. */
 
 bool comp_enabled(void)
 {
@@ -30,24 +27,20 @@ bool comp_active(void)
     return s_active;
 }
 
-void comp_touch(void)
+void comp_use(bool in_mesa)
 {
-    s_used_us = esp_timer_get_time();
-    if (s_on && !s_active && s_task) xTaskNotifyGive(s_task);
+    s_in_mesa = in_mesa;
+    if (s_task) xTaskNotifyGive(s_task);
 }
 
 static bool want_active(void)
 {
-    if (!s_on) return false;
-    power_t p;
-    power_get(&p);
-    return p.usb || esp_timer_get_time() - s_used_us < IDLE_OFF_US;
+    return s_on && s_in_mesa;
 }
 
 void comp_set(bool on)
 {
     s_on = on;
-    s_used_us = esp_timer_get_time();
     settings_set_u8("hid", on);
     if (s_task) xTaskNotifyGive(s_task);
 }
@@ -80,7 +73,6 @@ static void task(void *arg)
             ESP_LOGI(TAG, "forget: %d", r);
         }
         dl_hid_state_t st = link_hid_state();
-        if (st.state == DL_HID_CONNECTED || st.state == DL_HID_READY) s_used_us = esp_timer_get_time();
         bool on_core = st.state != DL_HID_OFF;
         bool want = want_active();
         if (on_core != want || want) { /* also refresh the state when on */
@@ -96,8 +88,8 @@ static void task(void *arg)
 void comp_start(void)
 {
     s_on = settings_get_u8("hid", 0);
-    s_active = s_on;
-    s_used_us = esp_timer_get_time();
+    s_active = false; /* off until Mesa opens (the task turns DialCore's off) */
+    s_in_mesa = false;
     xTaskCreate(task, "comp", 3072, NULL, 3, &s_task);
     bus_on(BUS_LINK, BUS_LINK_UP, on_link, NULL);
 }
