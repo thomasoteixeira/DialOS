@@ -10,6 +10,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "alerts.h"
 #include "apps.h"
 #include "bus.h"
 #include "dial_bsp.h"
@@ -33,7 +34,7 @@ static ui_ring_item_t s_items[N_MAX];
 static int N_APPS;
 static uint32_t s_apps_gen = UINT32_MAX;
 
-static lv_obj_t *s_scr, *s_top;
+static lv_obj_t *s_scr, *s_top, *s_new; /* s_new: unseen notices (swipe down) */
 static ui_ring_menu_t s_menu;
 
 static void open_app(int i);
@@ -121,6 +122,8 @@ static void status_tick(lv_timer_t *t)
 {
     if (apps_generation() != s_apps_gen) sync_list();
     show_sub();
+    lv_obj_set_hidden(s_new, alerts_unseen() == 0);
+    lv_obj_align_to(s_new, s_top, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
     net_state_t n;
     net_get_state(&n);
     if (n.ap_mode && !n.connected) {
@@ -160,10 +163,19 @@ void ui_launcher_build(lv_obj_t *scr)
     lv_obj_set_clickable(s_top, true);
     lv_obj_set_ext_click_area(s_top, 16);
     lv_obj_add_event_cb(s_top, top_click_cb, LV_EVENT_CLICKED, NULL);
+    s_new = lv_obj_create(scr);
+    lv_obj_remove_style_all(s_new);
+    lv_obj_set_size(s_new, 8, 8);
+    lv_obj_set_style_radius(s_new, 4, 0);
+    lv_obj_set_style_bg_color(s_new, DIAL_COLOR_BAD, 0);
+    lv_obj_set_style_bg_opa(s_new, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(s_new, false);
+    lv_obj_set_hidden(s_new, true);
     sync_list();
     lv_timer_create(status_tick, 1000, NULL);
     /* Wi-Fi, Home Assistant and battery changes show at once, not on the next tick */
     bus_on_ui(BUS_NET, 0, status_now, NULL);
     bus_on_ui(BUS_HA, 0, status_now, NULL);
     bus_on_ui(BUS_POWER, 0, status_now, NULL);
+    bus_on_ui(BUS_LINK, 0, status_now, NULL);
 }

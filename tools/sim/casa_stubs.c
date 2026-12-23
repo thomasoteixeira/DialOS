@@ -129,3 +129,31 @@ int ha_cameras(int h, ha_camera_t *o, int max)
     memcpy(o, c, n * sizeof(*o));
     return n;
 }
+
+/* the centres (sheets.c) */
+#include "notif.h"
+
+uint8_t settings_get_u8(const char *k, uint8_t d) { return k[0] == 'b' ? 70 : d; }
+void settings_set_u8(const char *k, uint8_t v) { (void)k; (void)v; }
+void dial_ui_set_brightness(uint8_t p) { (void)p; }
+bool comp_enabled(void) { return true; }
+void comp_set(bool on) { (void)on; }
+void idle_cover(void) {}
+bool ui_shell_busy(void) { return false; }
+#include "ui.h"
+const dial_app_t app_lanterna, app_timer;
+void ui_shell_switch(const dial_app_t *a) { (void)a; }
+int notif_list(dl_notif_t *o, int max)
+{
+    static const dl_notif_t n[] = {
+        {1, 0, DL_NCAT_SOCIAL, 0, "net.whatsapp.WhatsApp", "Ana", "Chego em 10 minutos, pode abrir o portão?"},
+        {2, 0, DL_NCAT_EMAIL, 0, "com.apple.mobilemail", "Fatura de dezembro", "Sua fatura fecha amanhã."},
+        {3, 0, DL_NCAT_MISSED_CALL, 0, "com.apple.mobilephone", "Ligação perdida", "Mãe"},
+    };
+    int k = max < 3 ? max : 3;
+    memcpy(o, n, k * sizeof(*o));
+    return k;
+}
+bool notif_act(uint32_t u, bool p) { (void)u; (void)p; return true; }
+const char *notif_app_name(const char *b) { return strstr(b, "whats") ? "WhatsApp" : strstr(b, "mail") ? "Mail" : "Telefone"; }
+uint32_t notif_color(uint8_t c) { return c == DL_NCAT_SOCIAL ? 0x22C55E : c == DL_NCAT_EMAIL ? 0x3B82F6 : 0xEF4444; }

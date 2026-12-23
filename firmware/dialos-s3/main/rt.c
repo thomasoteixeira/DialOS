@@ -646,8 +646,14 @@ static void rt_close(void)
     s_p = NULL;
 }
 
+static int rt_depth(void)
+{
+    return s_depth;
+}
+
 void rt_bind_app(dpk_t *p)
 {
+    p->app.depth = rt_depth;
     p->app.open = rt_open;
     p->app.on_knob = rt_knob;
     p->app.back = rt_back;

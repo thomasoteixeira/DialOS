@@ -16,8 +16,11 @@
 #include "timer.h"
 #include "notif.h"
 #include "zp.h"
+#include "alerts.h"
+#include "sheets.h"
 
 static lv_obj_t *s_launcher;
+void ui_shell_open(const dial_app_t *app);
 static const dial_app_t *s_app;
 static lv_obj_t *s_app_scr;
 static lv_timer_t *s_app_timer;
@@ -97,6 +100,7 @@ static void app_tick(lv_timer_t *t)
 
 static void knob_router(int steps)
 {
+    if (sheets_on_knob(steps)) return;
     if (s_app) {
         if (s_app->on_knob) s_app->on_knob(steps);
     } else {
@@ -109,10 +113,58 @@ static void back_cb(lv_event_t *e)
     ui_shell_back();
 }
 
+/* Hold ‹: straight to the Launcher, however deep. */
+static void back_hold_cb(lv_event_t *e)
+{
+    dial_haptic_play(DIAL_HAPTIC_CLICK);
+    ui_shell_close();
+}
+
+/* Back is ‹ or a swipe right; up and down from the edges are the centres (sheets.c). */
 static void gesture_cb(lv_event_t *e)
 {
-    lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
-    if (d == LV_DIR_RIGHT || d == LV_DIR_BOTTOM) ui_shell_back();
+    if (lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_RIGHT) ui_shell_back();
+}
+
+/* Depth dots by the ‹: one per screen past the app's first. */
+static lv_obj_t *s_dots;
+static int s_dots_n = -1;
+
+static void dots_update(void)
+{
+    if (!s_dots || !s_app || !s_app->depth) return;
+    int n = s_app->depth() - 1;
+    if (n < 0) n = 0;
+    if (n > 4) n = 4;
+    if (n == s_dots_n) return;
+    s_dots_n = n;
+    lv_obj_clean(s_dots);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *d = lv_obj_create(s_dots);
+        lv_obj_remove_style_all(d);
+        lv_obj_set_size(d, 6, 6);
+        lv_obj_set_style_radius(d, 3, 0);
+        lv_obj_set_style_bg_color(d, DIAL_COLOR_MUTED, 0);
+        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+    }
+}
+
+static void dots_tick(lv_timer_t *t)
+{
+    dots_update();
+}
+
+static void dots_del_cb(lv_event_t *e)
+{
+    lv_timer_delete(lv_event_get_user_data(e));
+    s_dots = NULL;
+}
+
+void ui_shell_switch(const dial_app_t *app)
+{
+    if (s_app == app) return;
+    if (s_app) ui_shell_close();
+    ui_shell_open(app);
 }
 
 void ui_shell_open(const dial_app_t *app)
@@ -136,9 +188,25 @@ void ui_shell_open(const dial_app_t *app)
     lv_obj_set_style_radius(back, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(back, 0, 0);
     lv_obj_set_ext_click_area(back, 12);
-    lv_obj_add_event_cb(back, back_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(back, back_cb, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(back, back_hold_cb, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_t *bl = ui_label(back, &dial_font_20, DIAL_COLOR_MUTED, LV_SYMBOL_LEFT);
     lv_obj_center(bl);
+    /* depth: dots right of the ‹ (an app that tells its depth) */
+    s_dots_n = -1;
+    s_dots = NULL;
+    if (app->depth) {
+        s_dots = lv_obj_create(s_app_scr);
+        lv_obj_remove_style_all(s_dots);
+        lv_obj_set_size(s_dots, 40, 10);
+        lv_obj_align_to(s_dots, back, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
+        lv_obj_set_flex_flow(s_dots, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(s_dots, 4, 0);
+        lv_obj_set_clickable(s_dots, false);
+        dots_update();
+        lv_timer_t *dt = lv_timer_create(dots_tick, 150, NULL);
+        lv_obj_add_event_cb(s_dots, dots_del_cb, LV_EVENT_DELETE, dt);
+    }
 
     if (app->tick) {
         app->tick();
@@ -161,6 +229,7 @@ void ui_shell_close(void)
     }
     if (s_app->close) s_app->close();
     s_app = NULL;
+    sheets_close();
     dial_ui_knob_stop();
     dial_ui_set_knob_mode(KD_FREE);
     lv_screen_load_anim(s_launcher, LV_SCREEN_LOAD_ANIM_FADE_IN, 160, 0, true); /* deletes the app screen */
@@ -337,14 +406,20 @@ static void on_power(uint8_t d, uint8_t id, const void *data, size_t len, void *
     if (len < sizeof(*t)) return;
     ui_toast(t->text);
     if (t->haptic) dial_haptic_play(t->haptic);
+    alerts_post(DIAL_ICON_BATTERY, 0xEF4444, "Bateria", t->text);
+    sheets_refresh();
 }
 
 /* A new notification from the iPad/iPhone (ANCS): a toast; a call also wakes the screen. */
 static void on_notif(uint8_t d, uint8_t id, const void *data, size_t len, void *arg)
 {
     const bus_notif_t *e = data;
-    if (len < sizeof(*e) || e->event != DL_NOTIF_ADDED) return;
+    if (len < sizeof(*e)) return;
+    sheets_refresh();
+    if (e->event != DL_NOTIF_ADDED) return;
     if (e->flags & (DL_NOTIF_F_PREEXISTING | DL_NOTIF_F_SILENT)) return;
+    alerts_bump();
+    if (alerts_dnd()) return; /* Não perturbe: only in the Central de avisos */
     static dl_notif_t n[NOTIF_MAX];
     int k = notif_list(n, NOTIF_MAX);
     for (int i = 0; i < k; i++) {
@@ -375,4 +450,5 @@ void ui_shell_build(void)
     palm_init();
     tmr_start_engine();
     dial_ui_set_knob_cb(knob_router);
+    sheets_init();
 }

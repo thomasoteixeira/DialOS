@@ -2399,9 +2399,14 @@ static void open_sp(lv_obj_t *scr)
     open_house(scr, 1);
 }
 
+static int depth(void)
+{
+    return s_depth;
+}
+
 const dial_app_t app_casa_araruama = {.name = "Casa Araruama", .subtitle = "Home Assistant", .icon = DIAL_ICON_HOME,
                                       .color = 0xF59E0B, .open = open_ara, .on_knob = on_knob,
-                                      .close = on_close, .back = on_back};
+                                      .close = on_close, .back = on_back, .depth = depth};
 const dial_app_t app_casa_sp = {.name = "Casa São Paulo", .subtitle = "Home Assistant", .icon = DIAL_ICON_HOME,
                                 .color = 0x14B8A6, .open = open_sp, .on_knob = on_knob, .close = on_close,
-                                .back = on_back};
+                                .back = on_back, .depth = depth};

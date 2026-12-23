@@ -279,3 +279,16 @@ Checklist:
 - Título do centro: um nome longo cai para a fonte 20 antes de ganhar "…".
 
 **Teste físico:** Launcher: girar e parar (recolhe e aparecem Wi-Fi e bateria), tocar num card recolhido (só abre), abrir a Mesa e voltar (o foco fica nela), reiniciar (o foco continua nela). Um app de pacote: tocar num toggle e ver a cor do card mudar.
+
+## 0.34.0: Central de controle, Central de avisos e gestos
+
+- **Central de controle:** deslize para cima a partir da borda de baixo, em qualquer tela. Cards: Lanterna, Timer, Não perturbe, Bluetooth da Mesa e Bloquear tela. O knob ajusta o brilho (fica salvo).
+- **Central de avisos:** deslize para baixo a partir da borda de cima. Mostra os avisos do Dial (timer, bateria) e do iPhone. Primeiro toque lê, segundo apaga; o último card limpa tudo.
+- **Não perturbe:** sem toast nem vibração para os avisos do iPhone; eles ficam na Central de avisos.
+- **Segurar ‹** volta direto ao Launcher.
+- **Deslizar para baixo não volta mais** (agora abre os avisos). Voltar: ‹ ou deslizar para a direita.
+- Pontinhos ao lado do ‹ mostram a profundidade na Casa e nos apps de pacote.
+- Ponto vermelho ao lado do relógio do Launcher: há avisos novos.
+- Fica para a 0.34.1: complicações no relógio, fixar item da Casa na Central de controle, campainha com câmera e háptico de troca de grupo.
+
+**Teste físico:** deslizar ↑ da borda de baixo (abre a de controle), girar o knob (brilho muda), ligar Não perturbe e receber um WhatsApp (sem vibrar, aparece nos avisos). Deslizar ↓ da borda de cima (abre a de avisos), ler e apagar um. Dentro da Casa, entrar dois níveis (dois pontinhos) e segurar ‹ (vai ao Launcher). Deslizar ↓ no meio da tela não deve mais voltar.

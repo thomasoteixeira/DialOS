@@ -250,3 +250,20 @@ recolhido (age direto), e conferir que nenhum texto toca os cards nem o ‹ com 
 1. **Launcher em anel:** sim.
 2. **Recolher:** 1,2 s parado (ajustar depois do teste).
 3. **Toque num card recolhido:** só abre o anel (não executa). Com o anel aberto, o toque no card age como hoje.
+
+## Parte 3 — Gestos e centrais (0.34)
+
+| Gesto | Onde | Faz |
+|---|---|---|
+| Toque em ‹ / deslizar → | dentro de um app | volta um nível |
+| Segurar ‹ | dentro de um app | volta direto ao Launcher |
+| Deslizar ↑ a partir da borda de baixo | qualquer tela | Central de controle |
+| Deslizar ↓ a partir da borda de cima | qualquer tela | Central de avisos |
+
+- **Deslizar ↓ não volta mais.** As bordas são das centrais. Só o meio da borda conta (x entre 90 e 270); nos cantos estão os cards.
+- **Profundidade:** pontinhos à direita do ‹, um por tela além da primeira do app (Casa e apps de pacote).
+- **Central de controle** (`sheets.c`): um anel de cards com Lanterna, Timer, Não perturbe, Bluetooth da Mesa e Bloquear tela. O knob ajusta o brilho, mostrado num arco no centro. A cor do card mostra o estado (Não perturbe ligado em roxo, Bluetooth em azul, desligado em cinza).
+- **Central de avisos:** um card por aviso, do Dial (timer, bateria) e do iPhone, o mais novo primeiro. O centro lê o aviso em foco: origem, título e texto. Primeiro toque num card lê; segundo toque apaga. O último card é "Limpar tudo".
+- **Não perturbe:** os avisos do iPhone deixam de aparecer como toast e de vibrar, mas continuam na Central de avisos. O fim do timer continua tocando.
+- **Avisos novos:** um ponto vermelho ao lado do relógio do Launcher até abrir a Central de avisos.
+- As duas centrais são `ui_ring_menu`: abrem, recolhem e recebem toques como os outros menus. Fecham com ‹, com o gesto oposto ou com deslizar →.

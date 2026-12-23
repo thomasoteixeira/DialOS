@@ -1,4 +1,5 @@
 #include "timer.h"
+#include "alerts.h"
 
 #include "esp_timer.h"
 #include "idle.h"
@@ -39,6 +40,7 @@ static void tick(lv_timer_t *t)
         s_buzz_us = 0;
         idle_wake();
         ui_toast("Timer: acabou");
+        alerts_post(DIAL_ICON_TIMER, 0xFBBF24, "Timer", "acabou");
         shield_set(true);
     }
     if (s_st != TMR_RINGING) {

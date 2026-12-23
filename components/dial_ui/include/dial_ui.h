@@ -45,6 +45,18 @@ LV_FONT_DECLARE(dial_icons_22); /* the same icons inside the ring cards; falls b
 #define DIAL_ICON_KEYBOARD "\xEF\x84\x9C" /* F11C */
 #define DIAL_ICON_BULB "\xEF\x83\xAB"     /* F0EB */
 #define DIAL_ICON_TIMER "\xEF\x8B\xB2"    /* F2F2 stopwatch */
+/* ring cards only (dial_icons_22) */
+#define DIAL_ICON_MOON "\xEF\x86\x86"      /* F186 */
+#define DIAL_ICON_SUN "\xEF\x86\x85"       /* F185 */
+#define DIAL_ICON_BLUETOOTH "\xEF\x8A\x93" /* F293 */
+#define DIAL_ICON_LOCK "\xEF\x80\xA3"      /* F023 */
+#define DIAL_ICON_PHONE "\xEF\x82\x95"     /* F095 */
+#define DIAL_ICON_CALENDAR "\xEF\x84\xB3"  /* F133 */
+#define DIAL_ICON_MAIL "\xEF\x83\xA0"      /* F0E0 */
+#define DIAL_ICON_CHAT "\xEF\x81\xB5"      /* F075 */
+#define DIAL_ICON_TRASH "\xEF\x8B\xAD"     /* F2ED */
+#define DIAL_ICON_BELL "\xEF\x83\xB3"      /* F0F3 */
+#define DIAL_ICON_BATTERY "\xEF\x89\x80"   /* F240 */
 
 /* dial_icons_56 glyphs (also DIAL_ICON_SETTINGS/WIFI/LINK/SYNC/OK/BULB/TIMER) */
 #define DIAL_I56_SCROLL "\xEF\x8C\xB8"  /* F338 */

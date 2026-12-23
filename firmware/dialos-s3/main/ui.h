@@ -17,6 +17,7 @@ typedef struct {
     void (*tick)(void);         /* optional, every 500 ms while open */
     void (*close)(void);        /* optional, before the screen is deleted */
     bool (*back)(void);         /* optional: true = handled inside the app (e.g. close an editor) */
+    int (*depth)(void);         /* optional: screens deep (1 = the app's first); dots by the ‹ */
 } dial_app_t;
 
 extern const dial_app_t app_casa_araruama, app_casa_sp, app_zprobe, app_mesa, app_timer, app_lanterna;

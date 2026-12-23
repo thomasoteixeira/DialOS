@@ -9,6 +9,8 @@
 
 #include "dial_bsp.h"
 #include "ui.h"
+#include "sheets.h"
+#include "alerts.h"
 
 #define W 360
 #define H 360
@@ -151,6 +153,27 @@ static void scene_launcher(void)
     save("launcher_probe");
 }
 
+/* The centres over the launcher. */
+static void scene_sheets(void)
+{
+    new_screen(false);
+    alerts_post(DIAL_ICON_TIMER, 0xFBBF24, "Timer", "acabou");
+    sheets_open(SHEET_CONTROL);
+    run_ms(200);
+    save("cc_open");
+    run_ms(2000);
+    save("cc_band");
+    sheets_on_knob(-3);
+    run_ms(100);
+    save("cc_bright");
+    sheets_open(SHEET_NOTICES);
+    run_ms(200);
+    save("nc_open");
+    sheets_on_knob(1);
+    run_ms(2000);
+    save("nc_band");
+}
+
 /* A reading block (Diagnóstico), at the top and scrolled. */
 static void scene_reading(void)
 {
@@ -234,6 +257,7 @@ int main(int argc, char **argv)
     else if (!strcmp(scene, "casa")) scene_casa();
     else if (!strcmp(scene, "reading")) scene_reading();
     else if (!strcmp(scene, "launcher")) scene_launcher();
+    else if (!strcmp(scene, "sheets")) scene_sheets();
     else {
         fprintf(stderr, "unknown scene %s\n", scene);
         return 1;
