@@ -82,7 +82,8 @@ void ui_ring_menu(ui_ring_menu_t *m, lv_obj_t *parent, const ui_ring_item_t *ite
                   void (*on_open)(int i), void (*on_gear)(void));
 bool ui_ring_menu_knob(ui_ring_menu_t *m, int steps); /* true if the focus moved */
 void ui_ring_menu_focus(ui_ring_menu_t *m, int i);
-bool ui_ring_menu_on_gear(const ui_ring_menu_t *m); /* the focus is on the "Opções" card */
+bool ui_ring_menu_on_gear(const ui_ring_menu_t *m);
+void ui_ring_menu_set_color(ui_ring_menu_t *m, int i, uint32_t color); /* a card's state changed */ /* the focus is on the "Opções" card */
 void ui_ring_menu_sub(ui_ring_menu_t *m, const char *text, lv_color_t c);
 void ui_ring_menu_status(ui_ring_menu_t *m, lv_color_t dot, const char *text); /* NULL/"" hides it; band only */
 

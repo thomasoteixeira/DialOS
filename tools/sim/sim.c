@@ -127,6 +127,30 @@ static void scene_ring(void)
     save("ring_opening");
 }
 
+/* The launcher's look: the apps as cards, the clock in the top gap. */
+static void scene_launcher(void)
+{
+    static const ui_ring_item_t apps[] = {
+        {DIAL_ICON_HOME, "Casa Araruama", 0xF59E0B}, {DIAL_ICON_HOME, "Casa São Paulo", 0x14B8A6},
+        {DIAL_ICON_PROBE, "ZProbe", 0x22C55E},       {DIAL_ICON_KEYBOARD, "Mesa", 0x8B5CF6},
+        {DIAL_ICON_TIMER, "Timer", 0xFBBF24},        {DIAL_ICON_BULB, "Lanterna", 0xFDE68A},
+        {DIAL_ICON_SETTINGS, "Ajustes", 0x3B82F6},
+    };
+    lv_obj_t *scr = new_screen(false);
+    ui_ring_menu(&s_menu, scr, apps, 7, 0, NULL, NULL);
+    lv_obj_t *top = ui_label(scr, &dial_font_28, DIAL_COLOR_TEXT, "21:47");
+    lv_obj_align(top, LV_ALIGN_TOP_MID, 0, 18);
+    ui_ring_menu_sub(&s_menu, "Home Assistant", DIAL_COLOR_MUTED);
+    ui_ring_menu_status(&s_menu, DIAL_COLOR_OK, LV_SYMBOL_WIFI " -58 · " LV_SYMBOL_BATTERY_3 " 64%");
+    run_ms(200);
+    save("launcher_open");
+    run_ms(2000);
+    save("launcher_band");
+    ui_ring_menu_knob(&s_menu, 2);
+    run_ms(300);
+    save("launcher_probe");
+}
+
 /* A reading block (Diagnóstico), at the top and scrolled. */
 static void scene_reading(void)
 {
@@ -209,6 +233,7 @@ int main(int argc, char **argv)
     if (!strcmp(scene, "ring")) scene_ring();
     else if (!strcmp(scene, "casa")) scene_casa();
     else if (!strcmp(scene, "reading")) scene_reading();
+    else if (!strcmp(scene, "launcher")) scene_launcher();
     else {
         fprintf(stderr, "unknown scene %s\n", scene);
         return 1;

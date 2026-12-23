@@ -240,6 +240,10 @@ static void paint(ui_ring_menu_t *m)
     place_icons(m);
     const ui_ring_item_t *it = &m->items[m->focus];
     ui_hero_set(m->hero, it->color, it->icon);
+    /* a long name steps down to the body font before it gets "…" */
+    lv_point_t sz;
+    lv_text_get_size(&sz, it->name, &dial_font_28, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_obj_set_style_text_font(m->title, sz.x > 212 ? &dial_font_20 : &dial_font_28, 0);
     lv_label_set_text(m->title, it->name);
     lv_label_set_text(m->sub, "");
     lv_obj_set_style_text_color(m->sub, DIAL_COLOR_MUTED, 0);
@@ -371,6 +375,15 @@ bool ui_ring_menu_knob(ui_ring_menu_t *m, int steps)
     ui_ring_menu_focus(m, f);
     dial_haptic_play(DIAL_HAPTIC_TICK);
     return true;
+}
+
+void ui_ring_menu_set_color(ui_ring_menu_t *m, int i, uint32_t color)
+{
+    if (!m->root || i < 0 || i >= m->n || m->items[i].color == color) return;
+    m->items[i].color = color;
+    lv_obj_invalidate(m->root);
+    if (m->t >= T_FULL) place_icons(m);
+    if (i == m->focus) ui_hero_set(m->hero, color, NULL);
 }
 
 bool ui_ring_menu_on_gear(const ui_ring_menu_t *m)

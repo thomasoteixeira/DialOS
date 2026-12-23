@@ -269,3 +269,13 @@ Checklist:
 - Mesa: na Mídia, o status de conexão (240 px em y +114) passava por cima do anel. Foi para a faixa (172 px em y +118), numa linha só, com "…".
 
 **Teste físico:** Ajustes → Sistema → Diagnóstico: rolar com o knob, o texto some suave sob o ‹. ZProbe → Medir ponto → um resultado: o knob rola. Mesa → Mídia com o celular desconectado: o status cabe dentro do anel.
+
+## 0.33.3: Launcher e apps de pacote no anel
+
+- **Launcher:** os apps viraram cards ao redor da tela, com o hero do app em foco, o nome e a descrição no centro. O relógio fica no vão do topo (onde os apps têm o ‹). Wi-Fi e bateria ficam na faixa, com o anel recolhido. Sem Wi-Fi, o topo mostra a rede de configuração e a senha (tocar abre o QR code). O knob gira no sentido do anel; antes era invertido por causa dos pontinhos.
+- **Último app:** o Launcher lembra o último app aberto (por nome, no NVS) e volta com o foco nele, até depois de reiniciar.
+- **Apps de pacote (`rt.c`):** a lista virou anel. Cada linha é um card (ícone do pacote, cor do app aceso, cinza apagado); o centro mostra o nome e o valor. Toque age (toggle, botão, "goto"); "dial" abre o editor. Linhas de texto viram cards informativos. Título da tela e conexão com o HA ficam na faixa.
+- Fonte de 56 px com os ícones do Launcher (casa, sonda, termômetro, aviso, teclado) e dos pacotes; o que faltar cai na fonte de texto, em vez de ficar vazio.
+- Título do centro: um nome longo cai para a fonte 20 antes de ganhar "…".
+
+**Teste físico:** Launcher: girar e parar (recolhe e aparecem Wi-Fi e bateria), tocar num card recolhido (só abre), abrir a Mesa e voltar (o foco fica nela), reiniciar (o foco continua nela). Um app de pacote: tocar num toggle e ver a cor do card mudar.

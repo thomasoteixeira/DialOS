@@ -34,15 +34,17 @@
 
 typedef struct {
     const cJSON *it;
-    lv_obj_t *row, *icon, *val;
 } rt_row_t;
 
 static const dpk_t *s_p;
 static const char *s_stack[STACK_MAX];
 static int s_depth;
-static lv_obj_t *s_scr, *s_list, *s_status, *s_dot;
+static lv_obj_t *s_scr, *s_view;
 static rt_row_t s_rows[RT_MAX_ITEMS];
-static int s_n_rows, s_focus;
+static int s_n_rows;
+static ui_ring_menu_t s_menu; /* every row is a card (docs/13) */
+static ui_ring_item_t s_items[RT_MAX_ITEMS];
+static char s_title[48];
 static uint32_t s_gen;
 static lv_timer_t *s_timer;
 static int64_t s_ev_seen;
@@ -453,23 +455,6 @@ static void editor_open(const cJSON *it)
 
 /* ------------------------------------------------------------ rows */
 
-static void focus_row(int i, bool scroll)
-{
-    if (!s_n_rows) return;
-    if (i < 0) i = 0;
-    if (i >= s_n_rows) i = s_n_rows - 1;
-    if (s_focus >= 0 && s_focus < s_n_rows && s_rows[s_focus].row)
-        lv_obj_set_style_outline_width(s_rows[s_focus].row, 0, 0);
-    s_focus = i;
-    lv_obj_t *r = s_rows[i].row;
-    if (!r) return;
-    lv_obj_set_style_outline_width(r, 2, 0);
-    if (scroll) {
-        int32_t target = lv_obj_get_y(r) + lv_obj_get_height(r) / 2 - lv_obj_get_height(s_list) / 2;
-        lv_obj_scroll_by_bounded(s_list, 0, lv_obj_get_scroll_y(s_list) - target, LV_ANIM_ON);
-    }
-}
-
 static void act(int i)
 {
     const cJSON *it = s_rows[i].it;
@@ -491,23 +476,20 @@ static void act(int i)
     }
 }
 
-static void row_click_cb(lv_event_t *ev)
+/* The focused card's value under its name; the card's colour follows on/off. */
+static void update_rows(void)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(ev);
-    focus_row(i, false);
-    act(i);
-}
-
-static void update_row(int i)
-{
-    rt_row_t *r = &s_rows[i];
-    if (!r->val) return;
-    char v[48];
-    bool on;
-    item_value(r->it, v, sizeof(v), &on);
-    lv_label_set_text(r->val, v);
-    lv_obj_set_style_text_color(r->val, on ? DIAL_COLOR_TEXT : DIAL_COLOR_MUTED, 0);
-    if (r->icon) lv_obj_set_style_text_color(r->icon, on ? lv_color_hex(s_p->app.color) : DIAL_COLOR_MUTED, 0);
+    if (!s_menu.root) return;
+    for (int i = 0; i < s_n_rows; i++) {
+        char v[48];
+        bool on;
+        if (is(str(s_rows[i].it, "type"), "text")) continue;
+        item_value(s_rows[i].it, v, sizeof(v), &on);
+        ui_ring_menu_set_color(&s_menu, i, on ? s_p->app.color : 0x3A4352);
+        if (i == s_menu.focus) ui_ring_menu_sub(&s_menu, v, on ? DIAL_COLOR_TEXT : DIAL_COLOR_MUTED);
+    }
+    if (s_n_rows && is(str(s_rows[s_menu.focus].it, "type"), "text"))
+        ui_ring_menu_sub(&s_menu, str(s_rows[s_menu.focus].it, "text"), DIAL_COLOR_MUTED);
 }
 
 static const char *default_icon(const cJSON *it)
@@ -532,42 +514,19 @@ static const char *default_icon(const cJSON *it)
 
 static void make_row(int i, const cJSON *it)
 {
-    rt_row_t *r = &s_rows[i];
-    memset(r, 0, sizeof(*r));
-    r->it = it;
-    lv_color_t accent = lv_color_hex(s_p->app.color);
-    if (is(str(it, "type"), "text")) {
-        lv_obj_t *l = ui_label(s_list, &dial_font_16, DIAL_COLOR_MUTED, str(it, "text"));
-        lv_obj_set_width(l, 240);
-        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    s_rows[i].it = it;
+    if (is(str(it, "type"), "text")) { /* a note: a card that only shows its text */
+        s_items[i] = (ui_ring_item_t){DIAL_ICON_INFO, str(it, "text") ? str(it, "text") : "", 0x8A94A6};
         return;
     }
-    lv_obj_t *b = lv_button_create(s_list);
-    lv_obj_set_size(b, 252, 60);
-    lv_obj_set_style_bg_color(b, DIAL_COLOR_SURFACE, 0);
-    lv_obj_set_style_radius(b, 29, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_set_style_outline_color(b, accent, 0);
-    lv_obj_set_style_outline_width(b, 0, 0);
-    lv_obj_set_style_pad_hor(b, 16, 0);
-    lv_obj_set_style_pad_ver(b, 8, 0);
-    lv_obj_add_event_cb(b, row_click_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
-    r->row = b;
-
     const char *ic = icon_small(str(it, "icon"));
-    r->icon = ui_label(b, &dial_font_20, DIAL_COLOR_MUTED, ic ? ic : default_icon(it));
-    lv_obj_set_width(r->icon, 26);
-    lv_obj_align(r->icon, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *name = ui_label(b, &dial_font_16, DIAL_COLOR_TEXT, str(it, "label") ? str(it, "label") : "");
-    lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_width(name, 196);
-    lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 34, 0);
-    r->val = ui_label(b, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_set_style_text_align(r->val, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_width(r->val, 196);
-    lv_label_set_long_mode(r->val, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(r->val, LV_ALIGN_BOTTOM_LEFT, 34, 0);
+    s_items[i] = (ui_ring_item_t){ic ? ic : default_icon(it), str(it, "label") ? str(it, "label") : "",
+                                  s_p->app.color};
+}
+
+static void row_open(int i)
+{
+    if (i >= 0 && i < s_n_rows) act(i);
 }
 
 static void refresh(bool force)
@@ -577,11 +536,12 @@ static void refresh(bool force)
     s_gen = g;
     char msg[64];
     ha_conn_t c = ha_status(s_p->house, msg, sizeof(msg));
-    lv_obj_set_style_bg_color(s_dot, c == HA_ONLINE ? DIAL_COLOR_OK
-                                     : c == HA_CONNECTING || c == HA_WAIT_WIFI ? DIAL_COLOR_WARN
-                                     : c == HA_UNCONFIGURED ? DIAL_COLOR_MUTED : DIAL_COLOR_BAD, 0);
-    lv_label_set_text_fmt(s_status, "%s", c == HA_ONLINE ? ha_house_name(s_p->house) : msg);
-    for (int i = 0; i < s_n_rows; i++) update_row(i);
+    char line[100];
+    snprintf(line, sizeof(line), "%.40s · %.40s", s_title, c == HA_ONLINE ? ha_house_name(s_p->house) : msg);
+    ui_ring_menu_status(&s_menu, c == HA_ONLINE ? DIAL_COLOR_OK
+                                 : c == HA_CONNECTING || c == HA_WAIT_WIFI ? DIAL_COLOR_WARN
+                                 : c == HA_UNCONFIGURED ? DIAL_COLOR_MUTED : DIAL_COLOR_BAD, line);
+    update_rows();
     int64_t ev = ha_event_us(s_p->house);
     if (!force && ev != s_ev_seen) dial_ui_mark_event(ev); /* a new entity change, now on screen */
     s_ev_seen = ev;
@@ -595,58 +555,34 @@ static void refresh(bool force)
 static void show_screen(const char *id)
 {
     const cJSON *sc = cJSON_GetObjectItem(cJSON_GetObjectItem(s_p->root, "screens"), id);
-    if (s_list) lv_obj_delete(s_list);
+    if (s_view) lv_obj_delete(s_view);
     s_n_rows = 0;
-    s_focus = -1;
-
-    s_list = lv_obj_create(s_scr);
-    lv_obj_remove_style_all(s_list);
-    lv_obj_set_size(s_list, 270, 290);
-    lv_obj_align(s_list, LV_ALIGN_CENTER, 0, 30);
-    lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(s_list, 8, 0);
-    lv_obj_set_style_pad_ver(s_list, 10, 0);
-    lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
-    lv_obj_move_to_index(s_list, 0); /* under the back button */
-
+    s_view = lv_obj_create(s_scr);
+    lv_obj_remove_style_all(s_view);
+    lv_obj_set_size(s_view, 360, 360);
+    lv_obj_center(s_view);
+    lv_obj_set_scrollable(s_view, false);
+    lv_obj_move_to_index(s_view, 0); /* under the back button */
     const char *title = str(sc, "title");
-    lv_obj_t *tl = ui_label(s_list, &dial_font_28, DIAL_COLOR_TEXT, title ? title : s_p->name);
-    lv_obj_set_width(tl, 240);
-    lv_label_set_long_mode(tl, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_t *st = lv_obj_create(s_list);
-    lv_obj_remove_style_all(st);
-    lv_obj_set_size(st, 250, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(st, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(st, 8, 0);
-    lv_obj_set_clickable(st, false);
-    s_dot = lv_obj_create(st);
-    lv_obj_remove_style_all(s_dot);
-    lv_obj_set_size(s_dot, 10, 10);
-    lv_obj_set_style_radius(s_dot, 5, 0);
-    lv_obj_set_style_bg_opa(s_dot, LV_OPA_COVER, 0);
-    s_status = ui_label(st, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_set_style_max_width(s_status, 220, 0);
-    lv_label_set_long_mode(s_status, LV_LABEL_LONG_MODE_WRAP);
-
+    snprintf(s_title, sizeof(s_title), "%s", title ? title : s_p->name);
     const cJSON *it;
     cJSON_ArrayForEach(it, cJSON_GetObjectItem(sc, "items"))
     {
-        if (s_n_rows >= RT_MAX_ITEMS) break;
+        if (s_n_rows >= RT_MAX_ITEMS || s_n_rows >= UI_RING_MAX - 1) break;
         make_row(s_n_rows++, it);
     }
-    lv_obj_t *pad = lv_obj_create(s_list);
-    lv_obj_remove_style_all(pad);
-    lv_obj_set_size(pad, 10, 110);
-
+    if (!s_n_rows) { /* an empty screen still shows where it is */
+        s_items[0] = (ui_ring_item_t){DIAL_ICON_INFO, s_title, 0x8A94A6};
+        s_rows[0].it = NULL;
+    }
+    int focus = 0;
     for (int i = 0; i < s_n_rows; i++) {
-        if (s_rows[i].row) {
-            focus_row(i, false);
+        if (!is(str(s_rows[i].it, "type"), "text")) {
+            focus = i;
             break;
         }
     }
+    ui_ring_menu(&s_menu, s_view, s_items, s_n_rows ? s_n_rows : 1, focus, row_open, NULL);
     refresh(true);
 }
 
@@ -663,7 +599,8 @@ static void rt_open(lv_obj_t *scr)
     const dial_app_t *a = ui_shell_app();
     s_p = (const dpk_t *)((const char *)a - offsetof(dpk_t, app));
     s_scr = scr;
-    s_list = NULL;
+    s_view = NULL;
+    memset(&s_menu, 0, sizeof(s_menu));
     s_ed_box = NULL;
     s_ed_it = NULL;
     s_ed_dirty_us = 0;
@@ -680,19 +617,7 @@ static void rt_knob(int steps)
         editor_set(s_ed_v + steps * s_ed_step);
         return;
     }
-    if (!s_n_rows) return;
-    int f = s_focus;
-    int dir = steps > 0 ? 1 : -1;
-    for (int k = steps > 0 ? steps : -steps; k > 0; k--) {
-        int j = f + dir;
-        while (j >= 0 && j < s_n_rows && !s_rows[j].row) j += dir; /* skip text rows */
-        if (j < 0 || j >= s_n_rows) break;
-        f = j;
-    }
-    if (f != s_focus) {
-        dial_haptic_play(DIAL_HAPTIC_TICK);
-        focus_row(f, true);
-    }
+    if (ui_ring_menu_knob(&s_menu, steps)) update_rows();
 }
 
 static bool rt_back(void)
@@ -715,7 +640,8 @@ static void rt_close(void)
     if (s_p) ha_use(s_p->house, false);
     if (s_timer) lv_timer_delete(s_timer);
     s_timer = NULL;
-    s_list = NULL;
+    s_view = NULL;
+    memset(&s_menu, 0, sizeof(s_menu));
     s_n_rows = 0;
     s_p = NULL;
 }
