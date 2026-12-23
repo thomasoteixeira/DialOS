@@ -28,7 +28,8 @@ enum { ENERGY_HOLD_APPS = 1 << 0 };
 void energy_hold(unsigned what, bool on);
 bool energy_allowed(void);     /* the setting allows saving right now (battery/USB) */
 bool energy_saving(void);      /* saving now (screen dark) */
-bool energy_sleeping(void);    /* light sleep allowed now (screen off) */
+bool energy_sleeping(void);
+bool energy_radio_off(void); /* Wi-Fi turned off by the saving (screen off a while) */    /* light sleep allowed now (screen off) */
 const char *energy_hibernate_text(void);
 void energy_hibernate_next(void);
 const char *energy_setting_text(void);

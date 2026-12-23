@@ -48,6 +48,8 @@
 #include "apps.h"
 #include "metrics.h"
 #include "power.h"
+#include "comp.h"
+#include "energy.h"
 #include "ha.h"
 #include "casa_cam.h"
 #include "esp_system.h"
@@ -966,11 +968,27 @@ static esp_err_t h_power(httpd_req_t *req)
     cJSON *o = cJSON_CreateObject();
     cJSON *a = cJSON_AddArrayToObject(o, "log");
     for (int i = 0; i < n; i++) {
-        int v[5] = {(int)l[i].min, l[i].mv, l[i].pct10, l[i].dark, l[i].sleep};
-        cJSON_AddItemToArray(a, cJSON_CreateIntArray(v, 5));
+        /* flags: POWER_F_* (power.h); a boot has flags 128 and its reset reason in [3] */
+        int v[6] = {(int)l[i].min, l[i].mv, l[i].pct10, l[i].dark, l[i].sleep, l[i].flags};
+        cJSON_AddItemToArray(a, cJSON_CreateIntArray(v, 6));
     }
     free(l);
     cJSON_AddNumberToObject(o, "now", power_now_min()); /* the log's time base, for the chart */
+    /* right now: what the saving is doing */
+    power_t p;
+    power_get(&p);
+    cJSON *st = cJSON_AddObjectToObject(o, "state");
+    cJSON_AddBoolToObject(st, "usb", p.usb);
+    cJSON_AddNumberToObject(st, "mv", p.mv);
+    cJSON_AddNumberToObject(st, "pct", p.pct);
+    cJSON_AddNumberToObject(st, "ma", p.ma);
+    cJSON_AddBoolToObject(st, "saving", energy_saving());
+    cJSON_AddBoolToObject(st, "sleeping", energy_sleeping());
+    cJSON_AddBoolToObject(st, "radio_off", energy_radio_off());
+    cJSON_AddBoolToObject(st, "core_low", link_low_power());
+    cJSON_AddBoolToObject(st, "ble", comp_active());
+    cJSON_AddStringToObject(st, "reset", reset_text(esp_reset_reason()));
+    cJSON_AddNumberToObject(st, "uptime_s", (double)(esp_timer_get_time() / 1000000));
     return send_json(req, o);
 }
 

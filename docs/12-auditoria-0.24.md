@@ -220,3 +220,10 @@ Checklist:
 2. Uma câmera UniFi: continua por foto (até ligar o RTSP Low no Protect).
 3. Mesa > ajustes > Avisos: "desligados". Uma mensagem no iPhone não aparece no Dial.
 4. Ligar os avisos: uma mensagem nova aparece.
+
+## 0.32.1: log de bateria que sobrevive
+
+- O log (`/api/power`) ficava em `RTC_DATA_ATTR`, que é zerado em todo reinício que não seja a volta do deep sleep (crash, brownout, OTA). Por isso veio vazio depois de a bateria acabar. Agora fica em `RTC_NOINIT_ATTR`, com número mágico, e as últimas 12 h vão para o NVS a cada 30 min e antes do deep sleep de bateria vazia. Depois de uma perda de energia, o log volta do flash.
+- Cada boot vira uma linha com flags 128 e o motivo do reset (`esp_reset_reason`), para mostrar brownouts e crashes.
+- Cada linha ganhou as flags do que estava ligado: economia, light sleep, Wi-Fi desligado, DialCore em baixo consumo, Bluetooth, HA conectado, tela apagada.
+- `/api/power` também mostra `state`: o estado de agora.

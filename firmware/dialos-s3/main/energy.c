@@ -87,6 +87,13 @@ bool energy_sleeping(void)
     return s_sleeping;
 }
 
+static volatile bool s_radio_off;
+
+bool energy_radio_off(void)
+{
+    return s_radio_off;
+}
+
 static portMUX_TYPE s_hold_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile unsigned s_holds;
 
@@ -201,6 +208,7 @@ static void task(void *arg)
         bool want_radio_off = !p.usb && allowed && off && off_for > RADIO_OFF_AFTER_US && !b;
         if (want_radio_off != radio_off) {
             radio_off = want_radio_off;
+            s_radio_off = radio_off;
             net_radio(!radio_off);
         }
 

@@ -33,9 +33,19 @@ typedef struct {
     uint32_t min;   /* power_now_min() when logged */
     uint16_t mv;    /* compensated */
     int16_t pct10;  /* % x 10, -1 on USB */
-    uint8_t dark;   /* % of the 5 min with the screen dark */
-    uint8_t sleep;  /* % of the 5 min saving */
+    uint8_t dark;   /* % of the 5 min with the screen dark; a boot: esp_reset_reason() */
+    uint8_t sleep;  /* % of the 5 min in light sleep */
+    uint8_t flags;  /* POWER_F_*: what was on when logged */
+    uint8_t pad;
 } power_log_t;
+#define POWER_F_SAVING 0x01   /* CPU slow, Wi-Fi power save */
+#define POWER_F_SLEEPING 0x02 /* light sleep allowed */
+#define POWER_F_RADIO_OFF 0x04
+#define POWER_F_CORE_LOW 0x08 /* DialCore said it is in low power */
+#define POWER_F_BLE 0x10      /* Bluetooth (Mesa) on */
+#define POWER_F_HA 0x20       /* a house online */
+#define POWER_F_SCREEN_OFF 0x40
+#define POWER_F_BOOT 0x80     /* a boot: dark = reset reason, mv = what was read then */
 uint32_t power_now_min(void); /* monotonic minutes, the log's time base */
 int power_log(power_log_t *out, int max);
 

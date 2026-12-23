@@ -20,6 +20,10 @@
 #include "idle.h"
 #include "settings.h"
 #include "esp_attr.h"
+#include "nvs.h"
+#include "link.h"
+#include "comp.h"
+#include "ha.h"
 #include <time.h>
 
 static const char *TAG = "power";
@@ -37,10 +41,53 @@ static power_t s_p = {.usb = true, .pct = -1, .minutes_left = -1, .ma = -1};
 static int s_hist[31]; /* % at the start of each of the last 30 minutes (-1 = none) */
 static int s_vfull = 4150; /* loaded mV of a full cell, learnt when unplugged after a full charge */
 
-/* 24 h of samples, one every 5 min, kept through a hibernation (deep sleep). */
-RTC_DATA_ATTR static power_log_t s_log[POWER_LOG_N];
-RTC_DATA_ATTR static int s_log_n, s_log_head;
+/* 24 h of samples, one every 5 min. In RTC memory that survives every reset
+ * (crash, brownout, OTA) and the deep sleep; copied to NVS every 30 min, so a
+ * battery that ran out (power lost) still leaves the log of how it went. */
+#define LOG_MAGIC 0x504C4F47u /* "PLOG" */
+RTC_NOINIT_ATTR static power_log_t s_log[POWER_LOG_N];
+RTC_NOINIT_ATTR static int s_log_n, s_log_head;
+RTC_NOINIT_ATTR static uint32_t s_log_magic;
 
+#define LOG_SAVED 144 /* the last 12 h go to flash (the NVS partition is small) */
+
+static void log_save(void)
+{
+    static power_log_t lin[LOG_SAVED];
+    int n = s_log_n < LOG_SAVED ? s_log_n : LOG_SAVED;
+    for (int i = 0; i < n; i++) lin[i] = s_log[(s_log_head - n + i + POWER_LOG_N) % POWER_LOG_N];
+    nvs_handle_t h;
+    if (nvs_open("plog", NVS_READWRITE, &h) != ESP_OK) return;
+    if (n) nvs_set_blob(h, "log", lin, n * sizeof(power_log_t));
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+static void log_restore(void)
+{
+    if (s_log_magic == LOG_MAGIC && s_log_n >= 0 && s_log_n <= POWER_LOG_N && s_log_head >= 0 &&
+        s_log_head < POWER_LOG_N)
+        return; /* survived in RTC memory */
+    s_log_n = s_log_head = 0;
+    s_log_magic = LOG_MAGIC;
+    nvs_handle_t h;
+    if (nvs_open("plog", NVS_READONLY, &h) != ESP_OK) return;
+    size_t a = LOG_SAVED * sizeof(power_log_t);
+    if (nvs_get_blob(h, "log", s_log, &a) == ESP_OK && a % sizeof(power_log_t) == 0) {
+        s_log_n = (int)(a / sizeof(power_log_t));
+        s_log_head = s_log_n % POWER_LOG_N;
+        /* the log's clock restarted with the power: the old entries end "now"
+           (how long it stayed off is unknown) */
+        if (s_log_n) {
+            uint32_t last = s_log[s_log_n - 1].min, now = power_now_min();
+            for (int i = 0; i < s_log_n; i++) {
+                uint32_t back = last - s_log[i].min;
+                s_log[i].min = now > back ? now - back : 0;
+            }
+        }
+    }
+    nvs_close(h);
+}
 static int load_ma(void)
 {
     if (idle_screen_dark()) return energy_saving() ? 8 : 20;
@@ -76,7 +123,24 @@ uint32_t power_now_min(void)
     return (uint32_t)(esp_rtc_get_time_us() / 60000000ULL);
 }
 
-static void log_add(int mv, int pct10, int dark_pct, int sleep_pct)
+static uint8_t flags_now(void)
+{
+    uint8_t f = 0;
+    if (energy_saving()) f |= POWER_F_SAVING;
+    if (energy_sleeping()) f |= POWER_F_SLEEPING;
+    if (energy_radio_off()) f |= POWER_F_RADIO_OFF;
+    if (link_low_power()) f |= POWER_F_CORE_LOW;
+    if (comp_active()) f |= POWER_F_BLE;
+    for (int i = 0; i < HA_HOUSES; i++) {
+        ha_stats_t st;
+        ha_stats(i, &st);
+        if (st.conn == HA_ONLINE) f |= POWER_F_HA;
+    }
+    if (idle_screen_off()) f |= POWER_F_SCREEN_OFF;
+    return f;
+}
+
+static void log_add(int mv, int pct10, int dark_pct, int sleep_pct, uint8_t flags)
 {
     power_log_t *e = &s_log[s_log_head];
     e->min = power_now_min();
@@ -84,6 +148,8 @@ static void log_add(int mv, int pct10, int dark_pct, int sleep_pct)
     e->pct10 = (int16_t)pct10;
     e->dark = (uint8_t)dark_pct;
     e->sleep = (uint8_t)sleep_pct;
+    e->flags = flags;
+    e->pad = 0;
     s_log_head = (s_log_head + 1) % POWER_LOG_N;
     if (s_log_n < POWER_LOG_N) s_log_n++;
 }
@@ -118,6 +184,7 @@ static int mean_ma(void)
 static void go_to_sleep(void)
 {
     ESP_LOGW(TAG, "battery empty: sleeping, checking for USB every 5 min");
+    log_save();
     dial_lcd_backlight(0);
     esp_sleep_enable_timer_wakeup(WAKE_CHECK_US);
     esp_deep_sleep_start();
@@ -165,6 +232,10 @@ static void task(void *arg)
     bool known = false; /* source not decided yet (s_p.usb starts as a guess) */
     int64_t minute_t = 0, usb_since = 0, unplug_t = 0, log_t = 0, empty_t = 0, last_t = 0;
     int64_t dark_us = 0, sleep_us = 0, secs_us = 0;
+    int saves = 0;
+    /* a boot: its reason and the rail as read now (a brownout shows up here) */
+    log_add(dial_power_rail_mv(), -1, (int)esp_reset_reason(), 0, POWER_F_BOOT);
+    log_save();
     uint8_t vf = settings_get_u8("vfull", 75);
     if (vf <= 100) s_vfull = 4000 + vf * 2;
     for (int i = 0; i < 31; i++) s_hist[i] = -1;
@@ -263,8 +334,9 @@ static void task(void *arg)
         if (now - log_t >= 300000000LL) {
             log_t = now;
             log_add(s_p.mv, s_p.usb ? -1 : curve10(s_p.mv), secs_us ? (int)(dark_us * 100 / secs_us) : 0,
-                    secs_us ? (int)(sleep_us * 100 / secs_us) : 0);
+                    secs_us ? (int)(sleep_us * 100 / secs_us) : 0, flags_now());
             secs_us = dark_us = sleep_us = 0;
+            if (++saves % 6 == 0) log_save(); /* every 30 min to flash */
         }
         vTaskDelay(pdMS_TO_TICKS(step * 1000));
     }
@@ -272,6 +344,7 @@ static void task(void *arg)
 
 void power_start(void)
 {
+    log_restore();
     xTaskCreate(task, "power", 3072, NULL, 2, NULL);
 }
 
