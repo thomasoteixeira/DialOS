@@ -227,3 +227,8 @@ Checklist:
 - Cada boot vira uma linha com flags 128 e o motivo do reset (`esp_reset_reason`), para mostrar brownouts e crashes.
 - Cada linha ganhou as flags do que estava ligado: economia, light sleep, Wi-Fi desligado, DialCore em baixo consumo, Bluetooth, HA conectado, tela apagada.
 - `/api/power` também mostra `state`: o estado de agora.
+
+## 0.32.2: registro de travamento
+
+- Core dump ligado na partição `coredump` (64 kB, ELF, até 24 tarefas, a que travou primeiro). `GET /api/crash` mostra o último: tarefa, PC, causa, endereço e backtrace, para mapear com o `dialos-s3.elf` da release (addr2line), além do SHA do ELF que travou e o do que roda agora.
+- Motivo: o Dial reinicia sozinho parado. Junto com as linhas de boot do `/api/power`, isso separa brownout (bateria) de crash (software).

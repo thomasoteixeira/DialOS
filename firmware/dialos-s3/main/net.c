@@ -37,7 +37,8 @@
  *  after the health check in ota_confirm_if_healthy() (UI drew a frame, web
  *  server up, network reachable), otherwise it rolls back.
  */
-#include "esp_attr.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
+#include "esp_attr.h"
+#include "esp_core_dump.h" /* EXT_RAM_BSS_ATTR: big tables in PSRAM, internal RAM is for TLS */
 #include "bus.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -951,6 +952,36 @@ static esp_err_t h_metrics(httpd_req_t *req)
     return send_json(req, o);
 }
 
+/* The last crash (coredump partition): task, PC, cause and backtrace, to map
+ * with the release's dialos-s3.elf (addr2line). */
+static esp_err_t h_crash(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    esp_core_dump_summary_t *sm = malloc(sizeof(*sm));
+    if (sm && esp_core_dump_image_check() == ESP_OK && esp_core_dump_get_summary(sm) == ESP_OK) {
+        char hex[12];
+        cJSON_AddStringToObject(o, "task", sm->exc_task);
+        snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)sm->exc_pc);
+        cJSON_AddStringToObject(o, "pc", hex);
+        cJSON_AddNumberToObject(o, "cause", sm->ex_info.exc_cause);
+        snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)sm->ex_info.exc_vaddr);
+        cJSON_AddStringToObject(o, "vaddr", hex);
+        cJSON *bt = cJSON_AddArrayToObject(o, "bt");
+        for (uint32_t i = 0; i < sm->exc_bt_info.depth && i < 16; i++) {
+            snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)sm->exc_bt_info.bt[i]);
+            cJSON_AddItemToArray(bt, cJSON_CreateString(hex));
+        }
+        cJSON_AddBoolToObject(o, "bt_corrupted", sm->exc_bt_info.corrupted);
+        cJSON_AddStringToObject(o, "elf_sha", (const char *)sm->app_elf_sha256);
+    } else {
+        cJSON_AddBoolToObject(o, "none", true);
+    }
+    free(sm);
+    cJSON_AddStringToObject(o, "running_elf_sha", esp_app_get_elf_sha256_str());
+    cJSON_AddStringToObject(o, "reset", reset_text(esp_reset_reason()));
+    return send_json(req, o);
+}
+
 static esp_err_t h_palm(httpd_req_t *req)
 {
     char b[640];
@@ -1088,7 +1119,7 @@ static esp_err_t h_apps_sync(httpd_req_t *req)
 static void http_start(void)
 {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
-    c.max_uri_handlers = 32;
+    c.max_uri_handlers = 36;
     c.stack_size = 8192;
     c.recv_wait_timeout = 10;
     c.lru_purge_enable = true;
@@ -1101,6 +1132,7 @@ static void http_start(void)
         {.uri = "/api/info", .method = HTTP_GET, .handler = h_info},
         {.uri = "/api/power", .method = HTTP_GET, .handler = h_power},
         {.uri = "/api/palm", .method = HTTP_GET, .handler = h_palm},
+        {.uri = "/api/crash", .method = HTTP_GET, .handler = h_crash},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = h_ota_upload},
         {.uri = "/api/ota/url", .method = HTTP_POST, .handler = h_ota_url},
         {.uri = "/api/ota/status", .method = HTTP_GET, .handler = h_ota_status},
