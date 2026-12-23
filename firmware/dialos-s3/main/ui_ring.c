@@ -12,8 +12,6 @@
 
 #include "ui.h"
 
-#define SEG_BASE 8
-#define SEG_FOCUS 30
 
 /* ------------------------------------------------------------ segments */
 
@@ -109,34 +107,137 @@ lv_obj_t *ui_round_button(lv_obj_t *parent, int size, const lv_font_t *font, con
 
 /* ------------------------------------------------------------ the menu */
 
-static void width_anim(void *obj, int32_t v)
+/* Card geometry (docs/13 §1.4): radii of a card open and collapsed, plain and focused. */
+#define C_IN 132
+#define C_OUT 172
+#define CF_IN 126
+#define CF_OUT 178
+#define K_IN 170 /* collapsed: a line at the edge */
+#define K_OUT 174
+#define KF_IN 167
+#define ICON_R 152
+#define T_FULL 1000
+#define OPEN_MS 120
+#define CLOSE_MS 250
+#define PAD_DEG 1.2f
+
+static int lerp(int a, int b, int t)
 {
-    lv_obj_set_style_arc_width(obj, v, LV_PART_MAIN);
+    return a + (b - a) * t / T_FULL;
 }
 
-static void grow(lv_obj_t *seg, int to)
+/* LVGL arc angle of a point at `deg` from 12 o'clock, clockwise. */
+static int lv_deg(float deg)
 {
-    lv_anim_delete(seg, width_anim);
+    int v = (int)lroundf(deg) + 270;
+    return ((v % 360) + 360) % 360;
+}
+
+static void card_span(const ui_ring_menu_t *m, int i, float *a0, float *a1)
+{
+    float u = 300.0f / m->n;
+    *a0 = 30.0f + i * u + PAD_DEG;
+    *a1 = 30.0f + (i + 1) * u - PAD_DEG;
+}
+
+static void draw_cb(lv_event_t *e)
+{
+    ui_ring_menu_t *m = lv_event_get_user_data(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t co;
+    lv_obj_get_coords(m->root, &co);
+    for (int i = 0; i < m->n; i++) {
+        bool f = i == m->focus;
+        int r0 = lerp(f ? KF_IN : K_IN, f ? CF_IN : C_IN, m->t);
+        int r1 = lerp(K_OUT, f ? CF_OUT : C_OUT, m->t);
+        float a0, a1;
+        card_span(m, i, &a0, &a1);
+        lv_draw_arc_dsc_t d;
+        lv_draw_arc_dsc_init(&d);
+        d.center.x = co.x1 + 180;
+        d.center.y = co.y1 + 180;
+        d.radius = (uint16_t)r1;
+        d.width = r1 - r0;
+        d.start_angle = lv_deg(a0);
+        d.end_angle = lv_deg(a1);
+        d.color = lv_color_hex(m->items[i].color);
+        /* open: the focused card full, the others a tint; collapsed: lines */
+        d.opa = f ? LV_OPA_COVER : (lv_opa_t)lerp(LV_OPA_50, 60, m->t);
+        lv_draw_arc(layer, &d);
+    }
+}
+
+static void place_icons(ui_ring_menu_t *m)
+{
+    bool show = m->t >= T_FULL;
+    for (int i = 0; i < m->n; i++) {
+        lv_obj_t *l = m->icon[i];
+        lv_obj_set_hidden(l, !show);
+        if (!show) continue;
+        float a0, a1;
+        card_span(m, i, &a0, &a1);
+        float t = (a0 + a1) / 2 * (float)M_PI / 180.0f;
+        bool f = i == m->focus;
+        lv_obj_set_style_text_color(l, f ? DIAL_COLOR_BG : lv_color_hex(m->items[i].color), 0);
+        lv_obj_align(l, LV_ALIGN_CENTER, (int32_t)lroundf(ICON_R * sinf(t)), (int32_t)lroundf(-ICON_R * cosf(t)));
+    }
+    /* the band below the centre: only with the ring collapsed */
+    lv_obj_set_hidden(m->status_row, m->t > 0 || !m->status_on);
+}
+
+static void t_anim(void *var, int32_t v)
+{
+    ui_ring_menu_t *m = var;
+    if (!m->root) return;
+    m->t = v;
+    lv_obj_invalidate(m->root);
+    lv_obj_set_hidden(m->status_row, v > 0 || !m->status_on);
+    if (v == T_FULL || v == 0) place_icons(m);
+}
+
+static void animate_to(ui_ring_menu_t *m, int to)
+{
+    lv_anim_delete(m, t_anim);
+    if (m->t == to) {
+        place_icons(m);
+        return;
+    }
+    if (to < m->t) { /* collapsing: icons go at once (no opacity animation) */
+        for (int i = 0; i < m->n; i++) lv_obj_set_hidden(m->icon[i], true);
+    } else {
+        lv_obj_set_hidden(m->status_row, true);
+    }
     lv_anim_t a;
     lv_anim_init(&a);
-    lv_anim_set_var(&a, seg);
-    lv_anim_set_exec_cb(&a, width_anim);
-    lv_anim_set_values(&a, lv_obj_get_style_arc_width(seg, LV_PART_MAIN), to);
-    lv_anim_set_duration(&a, 140);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_var(&a, m);
+    lv_anim_set_exec_cb(&a, t_anim);
+    lv_anim_set_values(&a, m->t, to);
+    lv_anim_set_duration(&a, to > m->t ? OPEN_MS : CLOSE_MS);
+    lv_anim_set_path_cb(&a, to > m->t ? lv_anim_path_ease_out : lv_anim_path_ease_in_out);
     lv_anim_start(&a);
 }
 
-static void paint(ui_ring_menu_t *m, bool animate)
+static void collapse_cb(lv_timer_t *tm)
 {
-    for (int i = 0; i < m->n; i++) {
-        bool f = i == m->focus;
-        lv_color_t c = lv_color_hex(m->items[i].color);
-        lv_obj_set_style_arc_color(m->seg[i], c, LV_PART_MAIN);
-        lv_obj_set_style_arc_opa(m->seg[i], f ? LV_OPA_COVER : LV_OPA_50, LV_PART_MAIN);
-        if (animate) grow(m->seg[i], f ? SEG_FOCUS : SEG_BASE);
-        else lv_obj_set_style_arc_width(m->seg[i], f ? SEG_FOCUS : SEG_BASE, LV_PART_MAIN);
-    }
+    ui_ring_menu_t *m = lv_timer_get_user_data(tm);
+    lv_timer_pause(tm);
+    if (!m->root) return;
+    animate_to(m, 0);
+}
+
+/* Any input on the menu: open now, collapse after UI_RING_COLLAPSE_MS. */
+static void touch_menu(ui_ring_menu_t *m)
+{
+    if (!m->root || !m->collapse) return;
+    animate_to(m, T_FULL);
+    lv_timer_reset(m->collapse);
+    lv_timer_resume(m->collapse);
+}
+
+static void paint(ui_ring_menu_t *m)
+{
+    lv_obj_invalidate(m->root);
+    place_icons(m);
     const ui_ring_item_t *it = &m->items[m->focus];
     ui_hero_set(m->hero, it->color, it->icon);
     lv_label_set_text(m->title, it->name);
@@ -144,32 +245,65 @@ static void paint(ui_ring_menu_t *m, bool animate)
     lv_obj_set_style_text_color(m->sub, DIAL_COLOR_MUTED, 0);
 }
 
+static void open_focused(ui_ring_menu_t *m)
+{
+    dial_haptic_play(DIAL_HAPTIC_CLICK);
+    if (m->gear_at >= 0 && m->focus == m->gear_at) {
+        if (m->on_gear) m->on_gear();
+    } else if (m->on_open) {
+        m->on_open(m->focus);
+    }
+}
+
 static void tap_cb(lv_event_t *e)
 {
     ui_ring_menu_t *m = lv_event_get_user_data(e);
     int i = ui_ring_hit(m->root, m->n);
+    bool collapsed = m->t < T_FULL;
+    touch_menu(m);
+    if (i >= 0 && collapsed) {
+        /* a card of a collapsed ring: open the ring on it, do not act (docs/13 §1.3) */
+        if (i != m->focus) ui_ring_menu_focus(m, i);
+        dial_haptic_play(DIAL_HAPTIC_TICK);
+        return;
+    }
     if (i >= 0 && i != m->focus) ui_ring_menu_focus(m, i);
-    dial_haptic_play(DIAL_HAPTIC_CLICK);
-    if (m->on_open) m->on_open(m->focus);
+    open_focused(m);
 }
 
-static void gear_cb(lv_event_t *e)
+/* The apps may clear their ui_ring_menu_t before the view is deleted: the
+   timer goes with the root object whatever the struct holds by then. */
+static void delete_cb(lv_event_t *e)
 {
     ui_ring_menu_t *m = lv_event_get_user_data(e);
-    dial_haptic_play(DIAL_HAPTIC_CLICK);
-    if (m->on_gear) m->on_gear();
+    lv_anim_delete(m, t_anim);
+    if (m->root == lv_event_get_target(e)) {
+        m->collapse = NULL;
+        m->root = NULL;
+    }
+}
+
+static void delete_timer_cb(lv_event_t *e)
+{
+    lv_timer_delete(lv_event_get_user_data(e));
 }
 
 void ui_ring_menu(ui_ring_menu_t *m, lv_obj_t *parent, const ui_ring_item_t *items, int n, int focus,
                   void (*on_open)(int i), void (*on_gear)(void))
 {
     memset(m, 0, sizeof(*m));
-    if (n > UI_RING_MAX) n = UI_RING_MAX;
-    m->items = items;
+    if (n > UI_RING_MAX - 1) n = UI_RING_MAX - 1;
+    memcpy(m->items, items, n * sizeof(*items));
+    m->gear_at = -1;
+    if (on_gear) { /* the options are the last card */
+        m->items[n] = (ui_ring_item_t){DIAL_ICON_SETTINGS, "Opções", 0x8A94A6};
+        m->gear_at = n++;
+    }
     m->n = n;
     m->focus = focus < 0 ? 0 : focus >= n ? n - 1 : focus;
     m->on_open = on_open;
     m->on_gear = on_gear;
+    m->t = T_FULL; /* opens open: shows where the choices are, then gets out of the way */
     lv_obj_t *r = lv_obj_create(parent);
     lv_obj_remove_style_all(r);
     lv_obj_set_size(r, 360, 360);
@@ -177,24 +311,30 @@ void ui_ring_menu(ui_ring_menu_t *m, lv_obj_t *parent, const ui_ring_item_t *ite
     lv_obj_set_scrollable(r, false);
     lv_obj_set_clickable(r, true);
     lv_obj_add_event_cb(r, tap_cb, LV_EVENT_SHORT_CLICKED, m);
+    lv_obj_add_event_cb(r, draw_cb, LV_EVENT_DRAW_MAIN, m);
+    lv_obj_add_event_cb(r, delete_cb, LV_EVENT_DELETE, m);
     m->root = r;
-    for (int i = 0; i < n; i++) m->seg[i] = ui_ring_seg(r, i, n, SEG_BASE, lv_color_hex(items[i].color), LV_OPA_50);
-    m->hero = ui_hero(r, 116, items[m->focus].color, &dial_icons_56, items[m->focus].icon);
+    for (int i = 0; i < n; i++) {
+        m->icon[i] = ui_label(r, &dial_icons_22, DIAL_COLOR_BG, m->items[i].icon);
+        lv_obj_set_clickable(m->icon[i], false);
+    }
+    /* the centre (docs/13 §1.5): hero, title and one line inside r 124 */
+    m->hero = ui_hero(r, 116, m->items[m->focus].color, &dial_icons_56, m->items[m->focus].icon);
     lv_obj_set_clickable(m->hero, false);
-    lv_obj_align(m->hero, LV_ALIGN_CENTER, 0, -36);
+    lv_obj_align(m->hero, LV_ALIGN_CENTER, 0, -40);
     m->title = ui_label(r, &dial_font_28, DIAL_COLOR_TEXT, "");
-    lv_obj_set_width(m->title, 240);
+    lv_obj_set_size(m->title, 216, 34);
     lv_label_set_long_mode(m->title, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(m->title, LV_ALIGN_CENTER, 0, 44);
+    lv_obj_align(m->title, LV_ALIGN_CENTER, 0, 40);
     m->sub = ui_label(r, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_set_width(m->sub, 230);
+    lv_obj_set_size(m->sub, 184, 20); /* one line, "…" past it */
     lv_label_set_long_mode(m->sub, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(m->sub, LV_ALIGN_CENTER, 0, 74);
-    /* status: a dot and a few words, under the line (or in place of the gear) */
+    lv_obj_align(m->sub, LV_ALIGN_CENTER, 0, 72);
+    /* status: a dot and a few words in the band, shown with the ring collapsed */
     lv_obj_t *st = lv_obj_create(r);
     lv_obj_remove_style_all(st);
-    lv_obj_set_size(st, 230, 22);
-    lv_obj_align(st, LV_ALIGN_CENTER, 0, on_gear ? 74 : 100);
+    lv_obj_set_size(st, UI_BAND_W, 22);
+    lv_obj_align(st, LV_ALIGN_CENTER, 0, UI_BAND_Y);
     lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(st, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(st, 8, 0);
@@ -205,36 +345,25 @@ void ui_ring_menu(ui_ring_menu_t *m, lv_obj_t *parent, const ui_ring_item_t *ite
     lv_obj_set_style_radius(m->dot, 5, 0);
     lv_obj_set_style_bg_opa(m->dot, LV_OPA_COVER, 0);
     m->status = ui_label(st, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_label_set_long_mode(m->status, LV_LABEL_LONG_MODE_CLIP); /* one line: keep it short */
+    lv_label_set_long_mode(m->status, LV_LABEL_LONG_MODE_DOTS);
     m->status_row = st;
     lv_obj_set_hidden(st, true);
-    if (on_gear) {
-        m->gear = lv_obj_create(r);
-        lv_obj_remove_style_all(m->gear);
-        lv_obj_set_size(m->gear, 76, 40);
-        lv_obj_set_style_radius(m->gear, 20, 0);
-        lv_obj_set_style_bg_opa(m->gear, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(m->gear, DIAL_COLOR_SURFACE, 0);
-        lv_obj_set_style_bg_color(m->gear, lv_color_hex(0x252C38), LV_STATE_PRESSED);
-        lv_obj_set_ext_click_area(m->gear, 10);
-        lv_obj_set_clickable(m->gear, true);
-        lv_obj_align(m->gear, LV_ALIGN_BOTTOM_MID, 0, -46);
-        lv_obj_add_event_cb(m->gear, gear_cb, LV_EVENT_SHORT_CLICKED, m);
-        lv_obj_t *g = ui_label(m->gear, &dial_font_20, DIAL_COLOR_MUTED, LV_SYMBOL_SETTINGS);
-        lv_obj_center(g);
-    }
-    paint(m, false);
+    m->collapse = lv_timer_create(collapse_cb, UI_RING_COLLAPSE_MS, m);
+    lv_obj_add_event_cb(r, delete_timer_cb, LV_EVENT_DELETE, m->collapse);
+    paint(m);
 }
 
 void ui_ring_menu_focus(ui_ring_menu_t *m, int i)
 {
     if (!m->root || i < 0 || i >= m->n || i == m->focus) return;
     m->focus = i;
-    paint(m, true);
+    paint(m);
 }
 
 bool ui_ring_menu_knob(ui_ring_menu_t *m, int steps)
 {
+    if (!m->root) return false;
+    touch_menu(m); /* a step on a collapsed ring opens it and still moves */
     int f = m->focus + steps;
     if (f < 0) f = 0;
     if (f >= m->n) f = m->n - 1;
@@ -242,6 +371,11 @@ bool ui_ring_menu_knob(ui_ring_menu_t *m, int steps)
     ui_ring_menu_focus(m, f);
     dial_haptic_play(DIAL_HAPTIC_TICK);
     return true;
+}
+
+bool ui_ring_menu_on_gear(const ui_ring_menu_t *m)
+{
+    return m->root && m->gear_at >= 0 && m->focus == m->gear_at;
 }
 
 void ui_ring_menu_sub(ui_ring_menu_t *m, const char *text, lv_color_t c)
@@ -254,11 +388,14 @@ void ui_ring_menu_sub(ui_ring_menu_t *m, const char *text, lv_color_t c)
 void ui_ring_menu_status(ui_ring_menu_t *m, lv_color_t dot, const char *text)
 {
     if (!m->root) return;
-    if (!text || !text[0]) {
-        lv_obj_set_hidden(m->status_row, true);
-        return;
-    }
-    lv_obj_set_hidden(m->status_row, false);
+    m->status_on = text && text[0];
+    lv_obj_set_hidden(m->status_row, m->t > 0 || !m->status_on);
+    if (!m->status_on) return;
     lv_obj_set_style_bg_color(m->dot, dot, 0);
-    if (strcmp(lv_label_get_text(m->status), text)) lv_label_set_text(m->status, text);
+    if (!strcmp(lv_label_get_text(m->status), text)) return;
+    /* one line: as wide as the text, at most the band minus the dot ("…" past it) */
+    lv_point_t sz;
+    lv_text_get_size(&sz, text, &dial_font_16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_obj_set_size(m->status, sz.x < UI_BAND_W - 18 ? sz.x + 1 : UI_BAND_W - 18, sz.y); /* fixed height: "…" */
+    lv_label_set_text(m->status, text);
 }

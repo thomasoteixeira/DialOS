@@ -125,6 +125,10 @@ Larguras máximas (linha de 24 px de altura):
 | Movimento | foco 140 ms ease-out · abrir 120 ms · recolher 250 ms após 1,2 s parado · deslizar do launcher 140 ms |
 | Háptico | TICK por passo, CLICK ao abrir, SOFT em erro/leitura, BUZZ em alerta |
 
+### 1.6.1 Renderizador
+
+`tools/sim/render.sh <cena>` compila o LVGL e o código de UI reais no host e grava PNGs em `tools/sim/out`. Toda tela nova ou alterada passa por ele antes de ir para o Dial.
+
 ### 1.7 Sobreposições (overlays)
 
 Confirmação no Dial (WebUI), Palma, OTA, Wi-Fi e toast ficam por cima de tudo e seguem o núcleo (R 124):

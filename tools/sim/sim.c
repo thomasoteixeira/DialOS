@@ -1,0 +1,123 @@
+/*
+ * DialOS host renderer: builds a screen with the real UI code, lets the LVGL
+ * timers run for a while and writes the frame as a PPM (the round glass
+ * masked). tools/sim/render.sh turns them into PNGs.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dial_bsp.h"
+#include "ui.h"
+
+#define W 360
+#define H 360
+static uint32_t s_fb[W * H];
+
+void dial_haptic_play(uint8_t effect)
+{
+    (void)effect;
+}
+
+lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, color, 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(l, text ? text : "");
+    return l;
+}
+
+static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)
+{
+    uint32_t *p = (uint32_t *)px;
+    for (int y = a->y1; y <= a->y2; y++)
+        for (int x = a->x1; x <= a->x2; x++) s_fb[y * W + x] = *p++;
+    lv_display_flush_ready(d);
+}
+
+static void run_ms(int ms)
+{
+    for (int t = 0; t < ms; t += 5) {
+        lv_tick_inc(5);
+        lv_timer_handler();
+    }
+    lv_refr_now(NULL);
+}
+
+static void save(const char *name)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/%s.ppm", getenv("SIM_OUT") ? getenv("SIM_OUT") : ".", name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", W, H);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int dx = x - 180, dy = y - 180;
+            uint32_t c = dx * dx + dy * dy <= 180 * 180 ? s_fb[y * W + x] : 0x303030;
+            uint8_t rgb[3] = {(uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c};
+            fwrite(rgb, 1, 3, f);
+        }
+    fclose(f);
+    printf("%s\n", path);
+}
+
+static lv_obj_t *new_screen(bool back)
+{
+    lv_obj_t *s = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s, DIAL_COLOR_BG, 0);
+    lv_obj_set_scrollable(s, false);
+    lv_screen_load(s);
+    if (back) { /* the shell's back pill */
+        lv_obj_t *b = lv_button_create(s);
+        lv_obj_set_size(b, 76, 40);
+        lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 14);
+        lv_obj_set_style_bg_color(b, DIAL_COLOR_SURFACE, 0);
+        lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_shadow_width(b, 0, 0);
+        lv_obj_center(ui_label(b, &dial_font_20, DIAL_COLOR_MUTED, LV_SYMBOL_LEFT));
+    }
+    return s;
+}
+
+/* ------------------------------------------------------------ scenes */
+
+static ui_ring_menu_t s_menu;
+
+static void scene_ring(void)
+{
+    static const ui_ring_item_t mesa[] = {
+        {DIAL_I56_SCROLL, "Rolar", 0x4AA3FF},  {DIAL_I56_MUSIC, "Mídia", 0xFF7EC2},
+        {DIAL_I56_SLIDES, "Slides", 0xFFB547}, {DIAL_I56_APPS, "Apps", 0xB49BFF},
+        {DIAL_I56_UNDO, "Desfazer", 0x3DDC97}, {DIAL_I56_BELL, "Avisos", 0xFF5D6C},
+    };
+    new_screen(true);
+    ui_ring_menu(&s_menu, lv_screen_active(), mesa, 6, 1, NULL, (void (*)(void))1);
+    ui_ring_menu_sub(&s_menu, "volume e faixa", DIAL_COLOR_MUTED);
+    ui_ring_menu_status(&s_menu, DIAL_COLOR_OK, "conectado ao iPhone de Thomas");
+    run_ms(200);
+    save("ring_open");
+    run_ms(2000);
+    save("ring_collapsed");
+    ui_ring_menu_knob(&s_menu, 1);
+    run_ms(60);
+    save("ring_opening");
+}
+
+int main(int argc, char **argv)
+{
+    lv_init();
+    lv_display_t *d = lv_display_create(W, H);
+    static uint32_t buf[W * H];
+    lv_display_set_buffers(d, buf, NULL, sizeof(buf), LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(d, flush);
+    const char *scene = argc > 1 ? argv[1] : "ring";
+    if (!strcmp(scene, "ring")) scene_ring();
+    else {
+        fprintf(stderr, "unknown scene %s\n", scene);
+        return 1;
+    }
+    return 0;
+}

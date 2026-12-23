@@ -26,6 +26,7 @@ LV_FONT_DECLARE(dial_font_56); /* digits only */
 LV_FONT_DECLARE(dial_font_clock); /* 112 px: digits, ":" and "-" (always-on clock) */
 LV_FONT_DECLARE(dial_icons_64);
 LV_FONT_DECLARE(dial_icons_56); /* hero icons of the ring menus (DIAL_I56_*) */
+LV_FONT_DECLARE(dial_icons_22); /* the same icons inside the ring cards; falls back to dial_font_20 */
 
 #define DIAL_ICON_HOME "\xEF\x80\x95"      /* F015 */
 #define DIAL_ICON_PROBE "\xEF\x9F\x80"     /* F7C0 satellite dish */

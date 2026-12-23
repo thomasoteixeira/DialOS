@@ -43,9 +43,8 @@ lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, co
 lv_obj_t *ui_button(lv_obj_t *parent, const char *text, lv_color_t bg, lv_event_cb_t cb);
 void ui_toast(const char *text);
 
-/* Ring menus (ui_ring.c): choices as square segments around the border, the
-   focused one grown, its icon/name/line in the centre. The pattern for app
-   menus and sub-menus. LVGL angles: 0° = 3 o'clock, clockwise; the ring runs
+/* Ring menus (ui_ring.c, docs/13): choices as cards around the border, the
+   focused one in the centre. The pattern for every menu. LVGL angles: 0° = 3 o'clock, clockwise; the ring runs
    from 300° over 300°, leaving the top for the back button. */
 #define UI_RING_START 300
 #define UI_RING_SPAN 300
@@ -58,22 +57,34 @@ typedef struct {
     uint32_t color;
 } ui_ring_item_t;
 
+/* The centre band (docs/13 §1.5): hints and status, below the core, shown only
+   while the ring is collapsed. */
+#define UI_BAND_Y 118
+#define UI_BAND_W 172
+#define UI_RING_COLLAPSE_MS 1200
+
 typedef struct {
-    lv_obj_t *root, *seg[UI_RING_MAX], *hero, *title, *sub, *status_row, *dot, *status, *gear;
-    const ui_ring_item_t *items;
-    int n, focus;
+    lv_obj_t *root, *icon[UI_RING_MAX], *hero, *title, *sub, *status_row, *dot, *status;
+    ui_ring_item_t items[UI_RING_MAX];
+    int n, focus, gear_at; /* gear_at: index of the "Opções" card, -1 none */
+    int t;                 /* 0 collapsed .. 1000 open */
+    bool status_on;
+    lv_timer_t *collapse;
     void (*on_open)(int i);
     void (*on_gear)(void);
 } ui_ring_menu_t;
 
-/* Build into `parent`. on_gear != NULL adds the settings pill at the bottom;
-   then the status row takes the place of the sub line. */
+/* Build into `parent`: cards around the edge (icon inside), the focused one in
+   the centre. The ring opens on input and collapses to a line 1.2 s later; a
+   tap on a collapsed card only opens it. on_gear != NULL adds an "Opções" card
+   at the end. */
 void ui_ring_menu(ui_ring_menu_t *m, lv_obj_t *parent, const ui_ring_item_t *items, int n, int focus,
                   void (*on_open)(int i), void (*on_gear)(void));
 bool ui_ring_menu_knob(ui_ring_menu_t *m, int steps); /* true if the focus moved */
 void ui_ring_menu_focus(ui_ring_menu_t *m, int i);
+bool ui_ring_menu_on_gear(const ui_ring_menu_t *m); /* the focus is on the "Opções" card */
 void ui_ring_menu_sub(ui_ring_menu_t *m, const char *text, lv_color_t c);
-void ui_ring_menu_status(ui_ring_menu_t *m, lv_color_t dot, const char *text); /* NULL/"" hides it */
+void ui_ring_menu_status(ui_ring_menu_t *m, lv_color_t dot, const char *text); /* NULL/"" hides it; band only */
 
 /* Lower level, for views whose ring shows data (Interferência, Ao vivo...). */
 void ui_ring_angles(int i, int n, int *a0, int *a1);

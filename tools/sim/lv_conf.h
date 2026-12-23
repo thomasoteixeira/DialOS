@@ -1,0 +1,18 @@
+/* LVGL config of the host renderer (tools/sim): close to the Dial's sdkconfig. */
+#ifndef LV_CONF_H
+#define LV_CONF_H
+#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_XRGB8888
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
+#define LV_USE_STDLIB_STRING LV_STDLIB_CLIB
+#define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
+#define LV_USE_OS LV_OS_NONE
+#define LV_DEF_REFR_PERIOD 16
+#define LV_DRAW_SW_COMPLEX 1
+#define LV_USE_LOG 0
+#define LV_FONT_MONTSERRAT_14 1
+#define LV_USE_THEME_DEFAULT 1
+#define LV_THEME_DEFAULT_DARK 1
+#define LV_USE_QRCODE 1
+#define LV_BUILD_EXAMPLES 0
+#define LV_BUILD_DEMOS 0
+#endif

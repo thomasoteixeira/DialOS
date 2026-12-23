@@ -238,3 +238,15 @@ Checklist:
 - Primeiro core dump vindo do aparelho: `httpd` → `h_ha_get` (`net.c:804`) → `cJSON_AddStringToObject` com ponteiro inválido. A tabela de nomes de `ha_conn_t` não tinha o `HA_IDLE` (o estado novo de "HA sob demanda"). Uma casa ociosa lia fora da tabela e travava o Dial. A WebUI consulta `/api/ha` a cada 3 s, então uma aba aberta reiniciava o Dial sempre que a casa estava ociosa, o caso normal na bateria.
 - Corrigido: nome "idle" (ponto cinza na WebUI), `_Static_assert` que amarra a tabela ao enum e um limite no índice.
 - O log da 0.32.2 já mostrou a economia funcionando com a tela apagada: light sleep 100%, Wi-Fi desligado, DialCore em baixo consumo, cerca de 2% por meia hora.
+
+## 0.33.0: anel único com recolher (docs/13)
+
+- `ui_ring_menu` reescrito: um objeto só desenha os cards (cunhas de r 132 a 172, em foco 126 a 178, cor cheia) com o ícone dentro. A fonte nova `dial_icons_22` traz os mesmos ícones do hero e cai na `dial_font_20` para os `LV_SYMBOL`.
+- **Recolher:** 1,2 s sem mexer, os cards viram uma linha de 4 px (em foco 7 px). Knob ou toque abrem de novo; o passo do knob não se perde. Tocar num card recolhido só abre o anel, sem executar.
+- Centro dentro do núcleo (r 124): título com 216 px, linha com 184 px, uma linha só, com "…". O status (bolinha e texto) foi para a faixa (y +118, 172 px) e só aparece com o anel recolhido.
+- A pílula de engrenagem da Mesa virou o card "Opções", o último do anel.
+- Toast no topo do núcleo (y −60, até 180 px), não mais sobre os cards de baixo.
+- Renderizador no host (`tools/sim`): LVGL e código de UI reais gerando PNG, para conferir layout sem o Dial.
+- Valem para Ajustes (grupos e itens), ZProbe (menu) e Mesa (início e opções). A Casa vem na 0.33.1.
+
+**Teste físico:** abrir Ajustes, parar 1,2 s (recolhe), girar (abre e move), tocar num card recolhido (só abre) e tocar de novo (abre o item). Na Mesa, o card Opções. No ZProbe, o status do C6 aparece embaixo com o anel recolhido.

@@ -69,9 +69,10 @@ void ui_toast(const char *text)
         lv_obj_set_style_radius(s_toast, 16, 0);
         lv_obj_set_style_pad_hor(s_toast, 14, 0);
         lv_obj_set_style_pad_ver(s_toast, 8, 0);
-        lv_obj_set_style_max_width(s_toast, 260, 0);
+        /* top of the core (docs/13 §1.7): never over the cards at the bottom */
+        lv_obj_set_style_max_width(s_toast, 180, 0);
         lv_obj_set_style_text_align(s_toast, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_align(s_toast, LV_ALIGN_BOTTOM_MID, 0, -40);
+        lv_obj_align(s_toast, LV_ALIGN_CENTER, 0, -60);
     }
     lv_label_set_text(s_toast, text);
     lv_obj_set_hidden(s_toast, false);
