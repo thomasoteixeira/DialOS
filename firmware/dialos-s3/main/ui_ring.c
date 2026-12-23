@@ -244,8 +244,8 @@ static void paint(ui_ring_menu_t *m)
     lv_point_t sz;
     lv_text_get_size(&sz, it->name, &dial_font_28, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     lv_obj_set_style_text_font(m->title, sz.x > 212 ? &dial_font_20 : &dial_font_28, 0);
-    lv_label_set_text(m->title, it->name);
-    lv_label_set_text(m->sub, "");
+    if (strcmp(lv_label_get_text(m->title), it->name)) lv_label_set_text(m->title, it->name);
+    if (lv_label_get_text(m->sub)[0]) lv_label_set_text(m->sub, "");
     lv_obj_set_style_text_color(m->sub, DIAL_COLOR_MUTED, 0);
 }
 
@@ -328,11 +328,11 @@ void ui_ring_menu(ui_ring_menu_t *m, lv_obj_t *parent, const ui_ring_item_t *ite
     lv_obj_align(m->hero, LV_ALIGN_CENTER, 0, -40);
     m->title = ui_label(r, &dial_font_28, DIAL_COLOR_TEXT, "");
     lv_obj_set_size(m->title, 216, 34);
-    lv_label_set_long_mode(m->title, LV_LABEL_LONG_MODE_DOTS);
+    ui_marquee(m->title); /* "..." past the width, then it scrolls */
     lv_obj_align(m->title, LV_ALIGN_CENTER, 0, 40);
     m->sub = ui_label(r, &dial_font_16, DIAL_COLOR_MUTED, "");
-    lv_obj_set_size(m->sub, 184, 20); /* one line, "…" past it */
-    lv_label_set_long_mode(m->sub, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_size(m->sub, 184, 20); /* one line, "…" past it, then it scrolls */
+    ui_marquee(m->sub);
     lv_obj_align(m->sub, LV_ALIGN_CENTER, 0, 72);
     /* status: a dot and a few words in the band, shown with the ring collapsed */
     lv_obj_t *st = lv_obj_create(r);

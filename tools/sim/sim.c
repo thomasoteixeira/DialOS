@@ -21,6 +21,8 @@ void dial_haptic_play(uint8_t effect)
     (void)effect;
 }
 
+void ui_marquee(lv_obj_t *l) { lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS); }
+
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text)
 {
     lv_obj_t *l = lv_label_create(parent);
@@ -122,7 +124,7 @@ static void scene_ring(void)
     ui_ring_menu_status(&s_menu, DIAL_COLOR_OK, "conectado ao iPhone de Thomas");
     run_ms(200);
     save("ring_open");
-    run_ms(2000);
+    run_ms(3000);
     save("ring_collapsed");
     ui_ring_menu_knob(&s_menu, 1);
     run_ms(60);
@@ -146,7 +148,7 @@ static void scene_launcher(void)
     ui_ring_menu_status(&s_menu, DIAL_COLOR_OK, LV_SYMBOL_WIFI " -58 · " LV_SYMBOL_BATTERY_3 " 64%");
     run_ms(200);
     save("launcher_open");
-    run_ms(2000);
+    run_ms(3000);
     save("launcher_band");
     ui_ring_menu_knob(&s_menu, 2);
     run_ms(300);
@@ -161,7 +163,7 @@ static void scene_sheets(void)
     sheets_open(SHEET_CONTROL);
     run_ms(200);
     save("cc_open");
-    run_ms(2000);
+    run_ms(3000);
     save("cc_band");
     sheets_on_knob(-3);
     run_ms(100);
@@ -170,7 +172,7 @@ static void scene_sheets(void)
     run_ms(200);
     save("nc_open");
     sheets_on_knob(1);
-    run_ms(2000);
+    run_ms(3000);
     save("nc_band");
 }
 
@@ -218,10 +220,10 @@ static void scene_casa(void)
     lv_obj_center(ui_label(b, &dial_font_20, DIAL_COLOR_MUTED, LV_SYMBOL_LEFT));
     run_ms(300);
     save("casa_home_open");
-    run_ms(2000);
+    run_ms(3000);
     save("casa_home_band");
     char n[64];
-    for (int c = 0; c < 8; c++) {
+    for (int c = 0; c < 9; c++) {
         a->on_knob(c ? 1 : -20);
         run_ms(300);
         snprintf(n, sizeof(n), "casa_home_%d", c);
@@ -230,13 +232,19 @@ static void scene_casa(void)
         run_ms(300);
         snprintf(n, sizeof(n), "casa_cat%d_open", c);
         save(n);
-        run_ms(2000);
+        run_ms(3000);
         snprintf(n, sizeof(n), "casa_cat%d_band", c);
         save(n);
         a->on_knob(1);
         run_ms(300);
         snprintf(n, sizeof(n), "casa_cat%d_next", c);
         save(n);
+        for (int k = 2; k < 7 && c == 7; k++) { /* irrigation: its items */
+            a->on_knob(k < 6 ? 1 : 3);
+            run_ms(300);
+            snprintf(n, sizeof(n), "casa_cat%d_item%d", c, k);
+            save(n);
+        }
         while (a->back && a->back()) run_ms(50);
         run_ms(300);
     }

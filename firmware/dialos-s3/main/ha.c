@@ -120,6 +120,17 @@ typedef struct {
 
     /* lights per area (the "rooms" template, kept live by HA) */
     int rooms_id;
+    /* the room's own thermometer next to each air conditioner (live template) */
+    int th_id;
+    struct {
+        char area[32];
+        int16_t t10; /* °C x 10, INT16_MIN = none */
+        int8_t hum;  /* %, -1 = none */
+    } th[HA_MAX_TH];
+    int n_th;
+    int irr_id;
+    ha_irr_t *irr; /* PSRAM, HA_MAX_IRR */
+    int n_irr;
     int cams_id; /* one-shot template */
     ha_camera_t cams[HA_MAX_CAMS];
     int n_cams;
@@ -858,6 +869,94 @@ static void on_cams_result(house_t *h, const cJSON *res)
     cJSON_Delete(parsed);
 }
 
+/* Per area with a climate entity: the humidity sensor not on an air
+ * conditioner and the temperature on that same device (a room thermometer),
+ * live: [[area_id, t x 10 | null, humidity], ...]. */
+static void request_th(house_t *h)
+{
+    unsubscribe(h, &h->th_id);
+    h->th_id = send_template(
+        h, "{%- set cd = states.climate | map(attribute='entity_id') | map('device_id') | list -%}"
+           "{%- set ns = namespace(o=[], seen=[]) -%}"
+           "{%- for c in states.climate -%}{%- set a = area_id(c.entity_id) -%}"
+           "{%- if a and a not in ns.seen -%}{%- set ns.seen = ns.seen + [a] -%}"
+           "{%- set hs = namespace(e='') -%}"
+           "{%- for e in area_entities(a) | select('match', 'sensor[.]') | select('is_state_attr', 'device_class', 'humidity')"
+           " if not hs.e and device_id(e) not in cd and states(e) | is_number -%}{%- set hs.e = e -%}{%- endfor -%}"
+           "{%- if hs.e -%}{%- set t = device_entities(device_id(hs.e)) | select('match', 'sensor[.]')"
+           " | select('is_state_attr', 'device_class', 'temperature') | map('states') | select('is_number')"
+           " | map('float') | list -%}"
+           "{%- set ns.o = ns.o + [[a, ((t | first) * 10) | round(0) | int if t else none,"
+           " states(hs.e) | float | round(0) | int]] -%}{%- endif -%}{%- endif -%}{%- endfor -%}{{ ns.o | tojson }}");
+}
+
+/* The irrigation board, live: only what the Dial shows (zones, relays,
+ * commands, the levels and the pumps), not its many diagnostic sensors. */
+static void request_irr(house_t *h)
+{
+    unsubscribe(h, &h->irr_id);
+    h->irr_id = send_template(
+        h, "{%- set L = states | selectattr('entity_id', 'search', '_(irrigacao|irrigation)_(zona_[0-9]|rele_[0-9][a-z0-9_]*"
+           "|rega_ciclo_completo|rega_parar_tudo|agenda_pular_proxima_rega|agenda_ativa|rega_zona_ativa"
+           "|rega_tempo_restante_da_zona|cisterna_nivel_painel|caixa_reserva_nivel_painel"
+           "|painel_bomba_de_recalque_ligada|bomba_ligada|agenda_horario_1|zona_[0-9]_duracao)$') | list -%}"
+           "[{%- for s in L[:32] -%}{%- set d = device_attr(s.entity_id, 'name') or '' -%}"
+           "[{{ s.entity_id | tojson }},{{ (s.name | replace(d ~ ' ', '', 1)) | truncate(46, true, '', 0) | tojson }},"
+           "{{ s.state | truncate(22, true, '', 0) | tojson }},{{ (s.attributes.get('unit_of_measurement') or '') | tojson }}]"
+           "{{ ',' if not loop.last }}{%- endfor -%}]");
+}
+
+static void on_irr_result(house_t *h, const cJSON *res)
+{
+    cJSON *parsed = NULL;
+    if (cJSON_IsString(res)) res = parsed = cJSON_Parse(res->valuestring);
+    if (!h->irr) h->irr = heap_caps_calloc(HA_MAX_IRR, sizeof(ha_irr_t), MALLOC_CAP_SPIRAM);
+    if (cJSON_IsArray(res) && h->irr) {
+        lock(h);
+        h->n_irr = 0;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, res)
+        {
+            if (h->n_irr >= HA_MAX_IRR || !cJSON_IsArray(it)) continue;
+            const char *id = str_at(it, 0);
+            if (!safe_id(id) || strlen(id) >= sizeof(h->irr[0].id)) continue;
+            ha_irr_t *x = &h->irr[h->n_irr++];
+            snprintf(x->id, sizeof(x->id), "%s", id);
+            snprintf(x->name, sizeof(x->name), "%s", str_at(it, 1));
+            snprintf(x->state, sizeof(x->state), "%s", str_at(it, 2));
+            snprintf(x->unit, sizeof(x->unit), "%s", str_at(it, 3));
+        }
+        h->gen++;
+        unlock(h);
+    }
+    cJSON_Delete(parsed);
+}
+
+static void on_th_result(house_t *h, const cJSON *res)
+{
+    cJSON *parsed = NULL;
+    if (cJSON_IsString(res)) res = parsed = cJSON_Parse(res->valuestring);
+    if (cJSON_IsArray(res)) {
+        lock(h);
+        h->n_th = 0;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, res)
+        {
+            if (h->n_th >= HA_MAX_TH || !cJSON_IsArray(it)) continue;
+            const char *a = str_at(it, 0);
+            if (!a[0] || strlen(a) >= sizeof(h->th[0].area)) continue;
+            const cJSON *t = cJSON_GetArrayItem(it, 1), *u = cJSON_GetArrayItem(it, 2);
+            snprintf(h->th[h->n_th].area, sizeof(h->th[0].area), "%s", a);
+            h->th[h->n_th].t10 = cJSON_IsNumber(t) && fabs(t->valuedouble) < 1000 ? (int16_t)t->valueint : INT16_MIN;
+            h->th[h->n_th].hum = cJSON_IsNumber(u) && u->valueint >= 0 && u->valueint <= 100 ? (int8_t)u->valueint : -1;
+            h->n_th++;
+        }
+        h->gen++;
+        unlock(h);
+    }
+    cJSON_Delete(parsed);
+}
+
 static void on_rooms_result(house_t *h, const cJSON *res)
 {
     cJSON *parsed = NULL;
@@ -1054,6 +1153,16 @@ static void energy_subscribe(house_t *h, const char *soc, const cJSON *ph)
         "{\"pv\":{{ l(pv) }},\"grid\":{{ l(grid) }},\"bat\":{{ l(bat) }},"
         "\"soc\":{{ (states(soc) | float | round(0) | int) if soc and states(soc) | is_number else 'null' }},"
         "\"ph\":[{%- for e in ph -%}{{ p(e) }}{{ ',' if not loop.last }}{%- endfor -%}],"
+        /* the meter's voltage and frequency next to each phase's power (Shelly Pro 3EM, GoodWe...) */
+        /* the one sensor of that class on the phase's own device (a Shelly Pro 3EM
+           has a device per phase), else the same name with _voltage / _frequency */
+        "{%- macro q(e, c, u, m) -%}{%- set d = device_id(e) -%}"
+        "{%- set l = (device_entities(d) | select('match', 'sensor[.]') | select('is_state_attr', 'device_class', c)"
+        " | list) if d else [] -%}"
+        "{%- set x = l[0] if l | count == 1 else e | regex_replace('_(active_)?power$', u) -%}"
+        "{{ ((states(x) | float) * m) | round(0) | int if x != e and states(x) | is_number else 'null' }}{%- endmacro -%}"
+        "\"phv\":[{%- for e in ph -%}{{ q(e, 'voltage', '_voltage', 1) }}{{ ',' if not loop.last }}{%- endfor -%}],"
+        "\"phf\":[{%- for e in ph -%}{{ q(e, 'frequency', '_frequency', 10) }}{{ ',' if not loop.last }}{%- endfor -%}],"
         "\"loads\":[{%- for e in loads -%}[{{ (state_attr(e, 'friendly_name') or e)"
         " | regex_replace('^\\\\[[^\\\\]]*\\\\] *', '') | truncate(24, true, '', 0) | tojson }},{{ p(e) }}]"
         "{{ ',' if not loop.last }}{%- endfor -%}]}",
@@ -1218,6 +1327,11 @@ static void on_energy_result(house_t *h, const cJSON *res)
             if (!get_w(it, NULL, &e->ph[e->n_ph])) e->ph[e->n_ph] = INT32_MIN; /* keeps its letter */
             e->n_ph++;
         }
+        for (int k = 0; k < 3; k++) {
+            int32_t x;
+            e->ph_v[k] = get_w(cJSON_GetArrayItem(cJSON_GetObjectItem(res, "phv"), k), NULL, &x) && x > 0 && x < 1000 ? (int16_t)x : 0;
+            e->ph_hz10[k] = get_w(cJSON_GetArrayItem(cJSON_GetObjectItem(res, "phf"), k), NULL, &x) && x > 0 && x < 1000 ? (int16_t)x : 0;
+        }
         e->n_loads = 0;
         cJSON_ArrayForEach(it, cJSON_GetObjectItem(res, "loads"))
         {
@@ -1313,6 +1427,8 @@ static void on_message(house_t *h, const char *data, size_t len)
         h->meta_failed = false;
         request_meta(h);
         request_rooms(h);
+        request_th(h);
+        request_irr(h);
         request_cams(h);
         if (h->watch_on) watch_request(h);
         energy_request(h);
@@ -1324,6 +1440,8 @@ static void on_message(house_t *h, const char *data, size_t len)
         if (id && (id == h->sub_id || id == h->watch_sub_id)) on_entities_event(h, ev, id == h->sub_id);
         else if (id && id == h->tpl_id) on_template_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->rooms_id) on_rooms_result(h, cJSON_GetObjectItem(ev, "result"));
+        else if (id && id == h->th_id) on_th_result(h, cJSON_GetObjectItem(ev, "result"));
+        else if (id && id == h->irr_id) on_irr_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->cams_id) on_cams_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->watch_tpl_id) on_watch_result(h, cJSON_GetObjectItem(ev, "result"));
         else if (id && id == h->en_disc_id) on_energy_disc(h, cJSON_GetObjectItem(ev, "result"));
@@ -1360,6 +1478,10 @@ static void on_message(house_t *h, const char *data, size_t len)
                 energy_subscribe(h, "", NULL); /* without the battery % and phases */
             } else if (id == h->en_tpl_id) {
                 h->en_tpl_id = 0;
+            } else if (id == h->irr_id) {
+                h->irr_id = 0; /* no irrigation board */
+            } else if (id == h->th_id) {
+                h->th_id = 0; /* no room thermometers: the air conditioners alone */
             } else if (id == h->rooms_id || id == h->watch_tpl_id) {
                 if (id == h->rooms_id) h->rooms_id = 0; /* no rooms: the lights come from the panel only */
                 else h->watch_tpl_id = 0, h->watch_ready = true;
@@ -1383,7 +1505,7 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     case WEBSOCKET_EVENT_CONNECTED:
         xSemaphoreTakeRecursive(h->proto, portMAX_DELAY);
         h->next_id = 1;
-        h->sub_id = h->tpl_id = h->rooms_id = h->watch_tpl_id = h->watch_sub_id = 0;
+        h->sub_id = h->tpl_id = h->rooms_id = h->watch_tpl_id = h->watch_sub_id = h->th_id = h->irr_id = 0;
         h->en_prefs_id = h->en_disc_id = h->en_tpl_id = 0;
         h->cams_id = 0;
         for (int i = 0; i < EN_STATS; i++) h->en_stat[i].req = 0;
@@ -1951,6 +2073,34 @@ int ha_entity_get(int house, const char *id, ha_entity_t *out)
 int64_t ha_event_us(int house)
 {
     return house >= 0 && house < HA_HOUSES ? s_h[house].ev_us : 0;
+}
+
+bool ha_area_th(int house, const char *area_id, int *t10, int *hum)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx || !area_id || !area_id[0]) return false;
+    house_t *h = &s_h[house];
+    bool found = false;
+    lock(h);
+    for (int i = 0; i < h->n_th; i++) {
+        if (strcmp(h->th[i].area, area_id)) continue;
+        *t10 = h->th[i].t10;
+        *hum = h->th[i].hum;
+        found = true;
+        break;
+    }
+    unlock(h);
+    return found;
+}
+
+int ha_irrigation(int house, ha_irr_t *out, int max)
+{
+    if (house < 0 || house >= HA_HOUSES || !s_h[house].mtx) return 0;
+    house_t *h = &s_h[house];
+    lock(h);
+    int n = h->irr && h->n_irr < max ? h->n_irr : h->irr ? max : 0;
+    if (n) memcpy(out, h->irr, n * sizeof(*out));
+    unlock(h);
+    return n;
 }
 
 int ha_rooms(int house, ha_room_t *out, int max)

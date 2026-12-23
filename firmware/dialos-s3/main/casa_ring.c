@@ -210,6 +210,11 @@ void ring_touch(void)
     lv_timer_resume(s_coll);
 }
 
+int ring_amount(void)
+{
+    return s_t;
+}
+
 bool ring_open(void)
 {
     return s_t == T_FULL;

@@ -157,3 +157,36 @@ int notif_list(dl_notif_t *o, int max)
 bool notif_act(uint32_t u, bool p) { (void)u; (void)p; return true; }
 const char *notif_app_name(const char *b) { return strstr(b, "whats") ? "WhatsApp" : strstr(b, "mail") ? "Mail" : "Telefone"; }
 uint32_t notif_color(uint8_t c) { return c == DL_NCAT_SOCIAL ? 0x22C55E : c == DL_NCAT_EMAIL ? 0x3B82F6 : 0xEF4444; }
+bool ha_area_th(int h, const char *a, int *t, int *u)
+{
+    (void)h, (void)a;
+    *t = 245, *u = 62;
+    return true;
+}
+int ha_irrigation(int h, ha_irr_t *o, int max)
+{
+    (void)h;
+    static const ha_irr_t x[] = {
+        {"switch.lagoa_controle_irrigacao_zona_1", "Zona 1", "on", ""},
+        {"switch.lagoa_controle_irrigacao_zona_2", "Zona 2", "off", ""},
+        {"switch.lagoa_controle_irrigacao_zona_3", "Zona 3", "off", ""},
+        {"switch.lagoa_controle_irrigacao_zona_4", "Zona 4", "off", ""},
+        {"switch.lagoa_controle_irrigacao_rega_ciclo_completo", "Rega \xE2\x80\x94 ciclo completo", "off", ""},
+        {"button.lagoa_controle_irrigacao_rega_parar_tudo", "Rega \xE2\x80\x94 parar tudo", "unknown", ""},
+        {"switch.lagoa_controle_irrigacao_agenda_pular_proxima_rega", "Agenda \xE2\x80\x94 pular pr\xC3\xB3xima rega", "off", ""},
+        {"switch.lagoa_controle_irrigacao_agenda_ativa", "Agenda \xE2\x80\x94 ativa", "on", ""},
+        {"switch.lagoa_controle_irrigacao_rele_1_zona_1_valvula", "Rel\xC3\xA9 1 \xE2\x80\x94 Zona 1 (v\xC3\xA1lvula)", "on", ""},
+        {"switch.lagoa_controle_irrigacao_rele_8_bomba_contator", "Rel\xC3\xA9 8 \xE2\x80\x94 Bomba (contator)", "on", ""},
+        {"number.lagoa_controle_irrigacao_zona_1_duracao", "Zona 1 \xE2\x80\x94 dura\xC3\xA7\xC3\xA3o", "10.0", "min"},
+        {"sensor.lagoa_controle_irrigacao_cisterna_nivel_painel", "Cisterna \xE2\x80\x94 n\xC3\xADvel (painel)", "Intermedi\xC3\xA1ria", ""},
+        {"sensor.lagoa_controle_irrigacao_caixa_reserva_nivel_painel", "Caixa reserva \xE2\x80\x94 n\xC3\xADvel (painel)", "Cheia", ""},
+        {"binary_sensor.lagoa_controle_irrigacao_bomba_ligada", "Bomba ligada", "on", ""},
+        {"sensor.lagoa_controle_irrigacao_rega_zona_ativa", "Rega \xE2\x80\x94 zona ativa", "Zona 1", ""},
+        {"sensor.lagoa_controle_irrigacao_rega_tempo_restante_da_zona", "Rega \xE2\x80\x94 tempo restante", "7.5", "min"},
+        {"time.lagoa_controle_irrigacao_agenda_horario_1", "Agenda \xE2\x80\x94 hor\xC3\xA1rio 1", "06:00:00", ""},
+    };
+    int n = (int)(sizeof(x) / sizeof(x[0]));
+    if (n > max) n = max;
+    memcpy(o, x, n * sizeof(*o));
+    return n;
+}

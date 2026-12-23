@@ -101,6 +101,8 @@ typedef struct {
     int8_t soc;                   /* battery % */
     int n_ph;
     int32_t ph[3];                /* W per phase of the grid meter, INT32_MIN = unknown (keeps its letter) */
+    int16_t ph_v[3];              /* V per phase (its _voltage sensor), 0 = unknown */
+    int16_t ph_hz10[3];           /* Hz x 10 per phase (its _frequency sensor), 0 = unknown */
     bool has_today;               /* today, as the HA energy dashboard counts it (kWh, NAN = unknown) */
     bool today_partial;           /* some of today's statistics unknown */
     float t_pv, t_imp, t_exp, t_bd, t_bc, t_home;
@@ -152,6 +154,19 @@ esp_err_t ha_call_target(int house, const char *domain, const char *service, con
                          const char *const *ids, int n, const char *data_json);
 /* Rooms with lights, in the order of the HA floors and areas; returns the count. */
 int ha_rooms(int house, ha_room_t *out, int max);
+/* The room's own thermometer (not the air conditioner's): °C x 10 (INT16_MIN none) and % (-1 none). */
+#define HA_MAX_TH 24
+bool ha_area_th(int house, const char *area_id, int *t10, int *hum);
+/* The irrigation board (ESPHome "controle_irrigacao"): its zones, relays,
+ * commands and readings, kept live by a template. Empty: no such board. */
+#define HA_MAX_IRR 32
+typedef struct {
+    char id[96];
+    char name[48];  /* without the board's name */
+    char state[24];
+    char unit[8];
+} ha_irr_t;
+int ha_irrigation(int house, ha_irr_t *out, int max);
 /* Subscribe the individual lights of these areas (n == 0: every light that is on now),
  * replacing the previous watch; ha_unwatch() drops them. Watched entities carry
  * watch_idx >= 0. ha_watch_ready() is true once the list arrived. */

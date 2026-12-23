@@ -39,7 +39,7 @@
 
 /* ------------------------------------------------------------ categories */
 
-typedef enum { CAT_LUZ, CAT_CLIMA, CAT_CAM, CAT_ENER, CAT_SEG, CAT_MIDIA, CAT_UTIL, CAT_N } cat_t;
+typedef enum { CAT_LUZ, CAT_CLIMA, CAT_CAM, CAT_ENER, CAT_SEG, CAT_MIDIA, CAT_UTIL, CAT_IRR, CAT_N } cat_t;
 
 static const struct {
     const char *name;
@@ -53,6 +53,7 @@ static const struct {
     [CAT_SEG] = {"Segurança", DIAL_SYM_SHIELD, 0xFF5D6C},
     [CAT_MIDIA] = {"Mídia", LV_SYMBOL_AUDIO, 0xFF7EC2},
     [CAT_UTIL] = {"Utilidades", DIAL_SYM_PLUG, 0xC9D36A},
+    [CAT_IRR] = {"Irrigação", DIAL_SYM_DROP, 0x38BDF8},
 };
 
 #define C_OFF 0x3A4352
@@ -62,7 +63,7 @@ static const struct {
 
 /* ------------------------------------------------------------ state */
 
-typedef enum { V_HOME, V_ROOMS, V_LIGHTS, V_CLIMA, V_CAMS, V_CAMFULL, V_ENER, V_SEC, V_ALARM, V_PIN, V_MEDIA, V_UTIL, V_EDIT } view_t;
+typedef enum { V_HOME, V_ROOMS, V_LIGHTS, V_CLIMA, V_CAMS, V_CAMFULL, V_ENER, V_SEC, V_ALARM, V_PIN, V_MEDIA, V_UTIL, V_IRR, V_EDIT } view_t;
 
 /* Energia pages */
 typedef enum { EP_NOW, EP_BAT, EP_TODAY, EP_PHASES, EP_LOADS, EP_N } epage_t;
@@ -115,13 +116,17 @@ static int s_n_cams;
 
 /* camera view: a round window with the newest frame */
 static lv_obj_t *s_cam_box, *s_cam_img, *s_cam_lbl;
+/* full screen: tap toggles zoom; zoomed, a drag pans the picture */
+static bool s_cam_zoom;
+static int s_cam_ox, s_cam_oy;
+#define CAM_BIG 330 /* the window with the ring collapsed to a line */
 static lv_image_dsc_t s_cam_dsc[2]; /* alternated, so a new frame is always a new source */
 static int s_cam_di;
 static cam_frame_t s_cam_frame; /* the one on screen (px owned here) */
 static bool s_cam_on;
 
 /* what the ring shows now */
-typedef enum { R_CAT, R_ALL, R_ROOM, R_ENT, R_OPT, R_DIGIT, R_PAGE } ref_kind_t;
+typedef enum { R_CAT, R_ALL, R_ROOM, R_ENT, R_OPT, R_DIGIT, R_PAGE, R_IRR } ref_kind_t;
 typedef struct {
     uint8_t kind;
     int16_t idx;
@@ -593,6 +598,98 @@ static int cmp_watch(const void *a, const void *b)
     return s_ent[*(const int *)a].watch_idx - s_ent[*(const int *)b].watch_idx;
 }
 
+/* ------------------------------------------------------------ irrigation */
+
+/* The board's entities (ha_irrigation), found by the end of their id. */
+static ha_irr_t s_irr[HA_MAX_IRR];
+static int s_n_irr;
+
+enum { IK_STATUS, IK_ZONE, IK_CYCLE, IK_STOP, IK_SKIP, IK_SCHED, IK_RELAY, IK_LEVEL, IK_PUMP, IK_OTHER };
+
+static bool ends(const char *s, const char *suf)
+{
+    size_t a = strlen(s), b = strlen(suf);
+    return a >= b && !strcmp(s + a - b, suf);
+}
+
+static int irr_kind(const ha_irr_t *x)
+{
+    const char *id = x->id;
+    if (!strncmp(id, "switch.", 7)) {
+        if (strstr(id, "_rele_")) return IK_RELAY;
+        if (ends(id, "_rega_ciclo_completo")) return IK_CYCLE;
+        if (ends(id, "_agenda_pular_proxima_rega")) return IK_SKIP;
+        if (ends(id, "_agenda_ativa")) return IK_SCHED;
+        const char *z = strstr(id, "_zona_");
+        if (z && strlen(z) == 7) return IK_ZONE;
+    }
+    if (!strncmp(id, "button.", 7)) return IK_STOP;
+    if (!strncmp(id, "sensor.", 7) && strstr(id, "_nivel_")) return IK_LEVEL;
+    if (!strncmp(id, "binary_sensor.", 14) && strstr(id, "bomba")) return IK_PUMP;
+    return IK_OTHER;
+}
+
+static const ha_irr_t *irr_find(const char *suffix)
+{
+    for (int i = 0; i < s_n_irr; i++) {
+        if (ends(s_irr[i].id, suffix)) return &s_irr[i];
+    }
+    return NULL;
+}
+
+static const char *irr_state(const char *suffix)
+{
+    const ha_irr_t *x = irr_find(suffix);
+    return x ? x->state : "";
+}
+
+/* "Rega — ciclo completo" -> "Ciclo completo"; "Relé 1 — Zona 1 (válvula)" kept */
+static void irr_name(const ha_irr_t *x, char *o, size_t n)
+{
+    const char *s = x->name;
+    if (!strncmp(s, "Rega \xE2\x80\x94 ", 9) || !strncmp(s, "Agenda \xE2\x80\x94 ", 11)) s = strstr(s, "\xE2\x80\x94 ") + 4;
+    if (!strncmp(s, "Painel \xE2\x80\x94 ", 11)) s += 11;
+    snprintf(o, n, "%s", s);
+    if (o[0] >= 'a' && o[0] <= 'z') o[0] = (char)(o[0] - 32);
+    char *p = strstr(o, " \xE2\x80\x94 n\xC3\xADvel (painel)"); /* "Cisterna — nível (painel)" -> "Cisterna" */
+    if (p) *p = 0;
+}
+
+/* the panel's level words, short: "Intermediária" -> "média", "Cheia" -> "cheia" */
+static void irr_level(const char *s, char *o, size_t n)
+{
+    if (!s[0] || is(s, "unknown") || is(s, "unavailable")) snprintf(o, n, "?");
+    else if (!strncmp(s, "Interm", 6)) snprintf(o, n, "média");
+    else {
+        snprintf(o, n, "%s", s);
+        if (o[0] >= 'A' && o[0] <= 'Z') o[0] = (char)(o[0] + 32);
+    }
+}
+
+static bool irr_on(const ha_irr_t *x)
+{
+    return is(x->state, "on");
+}
+
+/* a zone's duration: "number.…_zona_N_duracao" next to "switch.…_zona_N" */
+static const ha_irr_t *irr_duration(const ha_irr_t *zone)
+{
+    const char *z = strstr(zone->id, "_zona_");
+    if (!z) return NULL;
+    char suf[24];
+    snprintf(suf, sizeof(suf), "%.7s_duracao", z);
+    return irr_find(suf);
+}
+
+static int irr_order(int k)
+{
+    static const int order[] = {IK_ZONE, IK_CYCLE, IK_STOP, IK_SKIP, IK_SCHED, IK_RELAY, IK_LEVEL, IK_PUMP};
+    for (int i = 0; i < (int)(sizeof(order) / sizeof(order[0])); i++) {
+        if (order[i] == k) return i;
+    }
+    return 99;
+}
+
 static int select_cat(cat_t c)
 {
     int n = 0;
@@ -614,6 +711,7 @@ static ring_mode_t items_for(const level_t *t)
             bool have = c == CAT_LUZ    ? (s_n_rooms > 0 || count_cat(CAT_LUZ) > 0)
                         : c == CAT_ENER ? s_en.ok
                         : c == CAT_CAM  ? s_n_cams > 0
+                        : c == CAT_IRR  ? s_n_irr > 0
                                         : count_cat(c) > 0;
             if (!have) continue;
             memset(&it, 0, sizeof(it));
@@ -624,7 +722,12 @@ static ring_mode_t items_for(const level_t *t)
                 if (!s_ent[i].in_panel || cat_of(&s_ent[i]) != (cat_t)c) continue;
                 act += is_active(&s_ent[i]);
             }
-            if (c == CAT_LUZ) snprintf(it.val, sizeof(it.val), "%d", on);
+            if (c == CAT_IRR) {
+                const char *z = irr_state("_rega_zona_ativa");
+                bool any = false;
+                for (int i = 0; i < s_n_irr; i++) any |= irr_kind(&s_irr[i]) == IK_ZONE && irr_on(&s_irr[i]);
+                snprintf(it.val, sizeof(it.val), "%s", any || (z[0] && !is(z, "Nenhuma")) ? "on" : "—");
+            } else if (c == CAT_LUZ) snprintf(it.val, sizeof(it.val), "%d", on);
             else if (c == CAT_CAM) snprintf(it.val, sizeof(it.val), "%u", (unsigned)(uint8_t)s_n_cams);
             else if (c == CAT_ENER) {
                 char b[12];
@@ -778,6 +881,31 @@ static ring_mode_t items_for(const level_t *t)
         }
         return n > RING_SLICE_MAX ? RING_BARS : RING_SLICES;
     }
+    case V_IRR: {
+        /* first the state of it all, then zones, commands, relays and readings */
+        memset(&it, 0, sizeof(it));
+        it.color = CATS[CAT_IRR].color;
+        it.level = 100;
+        it.on = true;
+        add_item(R_IRR, -1, &it);
+        for (int g = 0; g < 8; g++) {
+            for (int i = 0; i < s_n_irr; i++) {
+                int k = irr_kind(&s_irr[i]);
+                if (irr_order(k) != g) continue;
+                memset(&it, 0, sizeof(it));
+                bool on = irr_on(&s_irr[i]);
+                it.on = k == IK_STOP || k == IK_LEVEL || on;
+                it.level = it.on ? 100 : 25;
+                it.color = k == IK_STOP ? C_BAD
+                           : k == IK_LEVEL ? (strstr(s_irr[i].state, "Vazi") ? C_BAD : 0x38BDF8)
+                           : k == IK_PUMP ? (on ? C_WARN : C_OFF)
+                           : on ? CATS[CAT_IRR].color : C_OFF;
+                it.group = (uint8_t)(k == IK_ZONE ? 1 : k == IK_RELAY ? 3 : k == IK_LEVEL || k == IK_PUMP ? 4 : 2);
+                add_item(R_IRR, i, &it);
+            }
+        }
+        return RING_BARS;
+    }
     case V_ALARM:
         for (int k = 0; k < s_n_opts; k++) {
             memset(&it, 0, sizeof(it));
@@ -822,15 +950,18 @@ typedef struct {
 static void show(lv_obj_t *l, const char *t)
 {
     lv_obj_set_hidden(l, !t[0]);
-    if (t[0]) lv_label_set_text(l, t);
+    if (t[0] && strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t); /* the same text: a scroll goes on */
 }
 
 /* The hint lives in the band under the core: only with the ring collapsed (docs/13 §1.5). */
 static bool s_hint_on;
 
+static void cam_size(void);
+
 static void band_update(void)
 {
     if (s_hint) lv_obj_set_hidden(s_hint, !s_hint_on || !ring_band());
+    cam_size();
 }
 
 /* The centre column inside the core (r <= RING_CORE): too tall, the least
@@ -1088,7 +1219,30 @@ static void energy_center(epage_t p, center_t *c)
         (void)u;
         if (all) pw_text(sum, c->bigt, sizeof(c->bigt));
         else snprintf(c->bigt, sizeof(c->bigt), "—");
-        snprintf(c->sub2, sizeof(c->sub2), "%s", !all ? "uma fase sem leitura" : sum < 0 ? "negativo = exportando" : "da rede");
+        /* under each phase: its voltage, then the frequency (one number when they agree) */
+        size_t lv = 0;
+        int nv = 0;
+        for (int i = 0; i < s_en.n_ph && lv < sizeof(c->sub2); i++) {
+            if (s_en.ph_v[i]) nv++;
+            lv += (size_t)snprintf(c->sub2 + lv, sizeof(c->sub2) - lv, "%s%c %d V", i ? " · " : "", 'A' + i, s_en.ph_v[i]);
+        }
+        if (!nv) c->sub2[0] = 0;
+        int hz = 0;
+        bool same = true;
+        for (int i = 0; i < s_en.n_ph; i++) {
+            if (!s_en.ph_hz10[i]) continue;
+            if (hz && s_en.ph_hz10[i] != hz) same = false;
+            if (!hz) hz = s_en.ph_hz10[i];
+        }
+        const char *note = !all ? "uma fase sem leitura" : sum < 0 ? "exportando" : "da rede";
+        if (hz && same) snprintf(c->hint, sizeof(c->hint), "%d,%d Hz · %s", hz / 10, hz % 10, note);
+        else if (hz) {
+            size_t lh = 0;
+            for (int i = 0; i < s_en.n_ph && lh < sizeof(c->hint); i++)
+                lh += (size_t)snprintf(c->hint + lh, sizeof(c->hint) - lh, "%s%d,%d", i ? " · " : "",
+                                       s_en.ph_hz10[i] / 10, s_en.ph_hz10[i] % 10);
+            if (lh < sizeof(c->hint)) snprintf(c->hint + lh, sizeof(c->hint) - lh, " Hz");
+        } else snprintf(c->sub2[0] ? c->hint : c->sub2, sizeof(c->hint), "%s", note);
         break;
     }
     case EP_LOADS: {
@@ -1215,6 +1369,14 @@ static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
             snprintf(c->bigt, sizeof(c->bigt), "%.31s", nm);
         }
         climate_line(e, c->sub, sizeof(c->sub));
+        /* the room's own thermometer, small, to check the air conditioner's reading */
+        int t10, hum;
+        if (ha_area_th(s_house, e->area_id, &t10, &hum) && (t10 != INT16_MIN || hum >= 0)) {
+            char t[16] = "", u[12] = "";
+            if (t10 != INT16_MIN) snprintf(t, sizeof(t), "%d,%d°", t10 / 10, abs(t10 % 10));
+            if (hum >= 0) snprintf(u, sizeof(u), "%d%%", hum);
+            snprintf(c->sub2, sizeof(c->sub2), "sensor %s%s%s", t, t[0] && u[0] ? " · " : "", u);
+        }
         c->color = 0xF2F5FA;
         snprintf(c->hint, sizeof(c->hint), "segure: liga/desliga o cômodo");
         break;
@@ -1254,6 +1416,77 @@ static void center_for(const level_t *t, center_t *c, uint32_t *chip_color)
         for (int i = 0; i < total && l + 5 < sizeof(c->sub); i++)
             l += (size_t)snprintf(c->sub + l, sizeof(c->sub) - l, "%s", i < s_pin_len ? "\xE2\x80\xA2 " : "\xE2\x80\x93 ");
         snprintf(c->hint, sizeof(c->hint), "toque: confirma o dígito");
+        break;
+    }
+    case V_IRR: {
+        if (!r) break;
+        c->color = s_items[t->sel].color;
+        if (r->idx < 0) { /* the overview */
+            snprintf(c->kick, sizeof(c->kick), "Irrigação");
+            const char *z = irr_state("_rega_zona_ativa");
+            bool on = z[0] && !is(z, "Nenhuma");
+            snprintf(c->title, sizeof(c->title), "%s", on ? z : "Parada");
+            const ha_irr_t *left = irr_find("_rega_tempo_restante_da_zona");
+            if (on && left) {
+                char m[12];
+                dec1(strtof(left->state, NULL), m, sizeof(m));
+                snprintf(c->sub, sizeof(c->sub), "faltam %s min", m);
+            }
+            char a[16], b[16];
+            irr_level(irr_state("_cisterna_nivel_painel"), a, sizeof(a));
+            irr_level(irr_state("_caixa_reserva_nivel_painel"), b, sizeof(b));
+            snprintf(c->sub2, sizeof(c->sub2), "cist. %s · cx. %s", a, b);
+            if (!is(irr_state("_agenda_ativa"), "on")) snprintf(c->hint, sizeof(c->hint), "agenda desligada");
+            else snprintf(c->hint, sizeof(c->hint), "agenda %.5s%s", irr_state("_agenda_horario_1"),
+                          is(irr_state("_agenda_pular_proxima_rega"), "on") ? " · pula" : "");
+            break;
+        }
+        const ha_irr_t *x = &s_irr[r->idx];
+        int k = irr_kind(x);
+        if (k == IK_SCHED) snprintf(c->title, sizeof(c->title), "Agenda");
+        else irr_name(x, c->title, sizeof(c->title));
+        bool on = irr_on(x);
+        switch (k) {
+        case IK_ZONE: {
+            snprintf(c->bigt, sizeof(c->bigt), "%s", on ? "regando" : "parada");
+            const ha_irr_t *d = irr_duration(x);
+            if (d) {
+                float v = strtof(d->state, NULL);
+                char m[12];
+                if (v == (int)v) snprintf(m, sizeof(m), "%d", (int)v);
+                else dec1(v, m, sizeof(m));
+                snprintf(c->sub, sizeof(c->sub), "%s min por rega", m);
+            }
+            snprintf(c->hint, sizeof(c->hint), "%s", on ? "toque: parar" : "segure: regar (liga a bomba)");
+            break;
+        }
+        case IK_CYCLE:
+            snprintf(c->bigt, sizeof(c->bigt), "%s", on ? "rodando" : "parado");
+            snprintf(c->sub, sizeof(c->sub), "todas as zonas");
+            snprintf(c->hint, sizeof(c->hint), "%s", on ? "toque: parar" : "segure: começar");
+            break;
+        case IK_STOP:
+            snprintf(c->sub, sizeof(c->sub), "desliga zonas, relés e bomba");
+            snprintf(c->hint, sizeof(c->hint), "toque: parar tudo");
+            break;
+        case IK_SKIP:
+        case IK_SCHED:
+            snprintf(c->bigt, sizeof(c->bigt), "%s", on ? "sim" : "não");
+            if (k == IK_SCHED) snprintf(c->sub, sizeof(c->sub), "horário %.5s", irr_state("_agenda_horario_1"));
+            snprintf(c->hint, sizeof(c->hint), "toque: liga/desliga");
+            break;
+        case IK_RELAY:
+            snprintf(c->kick, sizeof(c->kick), "relé direto");
+            snprintf(c->bigt, sizeof(c->bigt), "%s", on ? "ligado" : "desligado");
+            snprintf(c->hint, sizeof(c->hint), "%s", on ? "toque: desligar" : "segure: ligar");
+            break;
+        case IK_PUMP:
+            snprintf(c->bigt, sizeof(c->bigt), "%s", on ? "ligada" : "desligada");
+            break;
+        default:
+            snprintf(c->bigt, sizeof(c->bigt), "%.31s", x->state);
+            break;
+        }
         break;
     }
     case V_MEDIA:
@@ -1426,6 +1659,53 @@ static bool cam_view(view_t v)
     return v == V_CAMS || v == V_CAMFULL;
 }
 
+/* the picture centred, moved by the pan (kept inside the window) */
+static void cam_place(void)
+{
+    int bw = lv_obj_get_width(s_cam_box), bh = lv_obj_get_height(s_cam_box);
+    int mx = s_cam_frame.w > bw ? (s_cam_frame.w - bw) / 2 : 0;
+    int my = s_cam_frame.h > bh ? (s_cam_frame.h - bh) / 2 : 0;
+    if (!s_cam_zoom) s_cam_ox = s_cam_oy = 0;
+    s_cam_ox = s_cam_ox < -mx ? -mx : s_cam_ox > mx ? mx : s_cam_ox;
+    s_cam_oy = s_cam_oy < -my ? -my : s_cam_oy > my ? my : s_cam_oy;
+    lv_obj_align(s_cam_img, LV_ALIGN_CENTER, s_cam_ox, s_cam_oy);
+}
+
+/* the window follows the ring: bigger once it collapses to a line */
+static void cam_size(void)
+{
+    if (!s_cam_box || lv_obj_is_hidden(s_cam_box) || top()->v != V_CAMS) return;
+    int t = ring_amount();
+    int d = CAM_BIG + (RING_CORE * 2 - CAM_BIG) * t / 1000;
+    if (lv_obj_get_width(s_cam_box) == d) return;
+    lv_obj_set_size(s_cam_box, d, d);
+    lv_obj_center(s_cam_box);
+    lv_obj_align(s_cam_lbl, LV_ALIGN_CENTER, 0, d / 2 - 30);
+    if (s_cam_frame.px) cam_place();
+}
+
+static void do_tap(void);
+static int s_cam_moved; /* how far this press dragged: a drag is not a tap */
+
+static void cam_drag_ev(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    if (code == LV_EVENT_PRESSED) {
+        s_cam_moved = 0;
+    } else if (code == LV_EVENT_PRESSING) {
+        lv_point_t v;
+        lv_indev_get_vect(in, &v);
+        s_cam_moved += abs(v.x) + abs(v.y);
+        s_cam_ox += v.x;
+        s_cam_oy += v.y;
+        cam_place();
+    } else if (code == LV_EVENT_SHORT_CLICKED && s_cam_moved < 12) {
+        do_tap(); /* back to the whole picture */
+    }
+}
+
 static void cam_show_frame(void)
 {
     if (!s_cam_frame.px) {
@@ -1443,7 +1723,7 @@ static void cam_show_frame(void)
     d->data_size = (uint32_t)s_cam_frame.w * s_cam_frame.h * 2;
     d->data = s_cam_frame.px;
     lv_image_set_src(s_cam_img, d);
-    lv_obj_center(s_cam_img);
+    cam_place();
     lv_obj_set_hidden(s_cam_img, false);
 }
 
@@ -1496,13 +1776,18 @@ static void cam_render(void)
         return;
     }
     bool full = t->v == V_CAMFULL;
-    int d = full ? DIAL_LCD_W : RING_CORE * 2;
+    if (!full) s_cam_zoom = false;
+    int d = full ? DIAL_LCD_W : CAM_BIG + (RING_CORE * 2 - CAM_BIG) * ring_amount() / 1000;
     lv_obj_set_size(s_cam_box, d, d);
     lv_obj_center(s_cam_box);
     lv_obj_set_hidden(s_cam_box, false);
-    lv_obj_set_hidden(s_cam_lbl, false);
+    lv_obj_set_hidden(s_cam_lbl, s_cam_zoom);
     lv_obj_set_width(s_cam_lbl, full ? 220 : 136);
     lv_obj_align(s_cam_lbl, LV_ALIGN_CENTER, 0, full ? 132 : d / 2 - 30);
+    /* zoomed: the window takes the touch (drag = pan, tap = whole picture), the swipe back included */
+    lv_obj_set_clickable(s_cam_box, s_cam_zoom);
+    lv_obj_set_gesture_bubble(s_cam_box, !s_cam_zoom);
+    if (s_cam_frame.px) cam_place();
     if (!s_cam_on) {
         s_cam_on = true;
         cam_start(s_house);
@@ -1511,7 +1796,7 @@ static void cam_render(void)
     /* never leave another camera's (or house's) picture up while this one loads */
     if (s_cam_frame.px && (!c || strcmp(s_cam_frame.id, c->id) || s_cam_frame.house != s_house)) cam_drop_frame();
     /* HA scales the snapshot down to about this width; 16:9 fills the circle's height */
-    cam_set(c ? c->id : "", full ? 640 : (d * 16 / 9 + 15) / 16 * 16);
+    cam_set(c ? c->id : "", s_cam_zoom ? 1024 : full ? 640 : (CAM_BIG * 16 / 9 + 15) / 16 * 16);
     cam_label();
 }
 
@@ -1620,6 +1905,7 @@ static void pop(void)
         s_ed_kind = NULL;
     }
     if (t->v == V_LIGHTS) ha_unwatch(s_house);
+    if (t->v == V_CAMFULL) s_cam_zoom = false;
     if (t->v == V_CAMFULL && s_depth >= 2) { /* back on the ring at that camera */
         s_st[s_depth - 2].sel = t->sel;
         memcpy(s_st[s_depth - 2].key, t->key, sizeof(t->key));
@@ -1860,6 +2146,7 @@ static void enter_cat(cat_t c)
     case CAT_CAM: push(V_CAMS, 0, NULL); break;
     case CAT_SEG: push(V_SEC, 0, NULL); break;
     case CAT_UTIL: push(V_UTIL, 0, NULL); break;
+    case CAT_IRR: push(V_IRR, 0, NULL); break;
     case CAT_MIDIA:
         if (count_cat(CAT_MIDIA) == 1) {
             for (int i = 0; i < s_n_ent; i++) {
@@ -1898,6 +2185,12 @@ static bool has_hold(void)
         float v;
         return e && edit_kind(e, &v);
     }
+    case V_IRR: {
+        /* turning water or a relay on is a hold (the pump starts); off is a tap */
+        if (!r || r->kind != R_IRR || r->idx < 0) return false;
+        int k = irr_kind(&s_irr[r->idx]);
+        return (k == IK_ZONE || k == IK_CYCLE || k == IK_RELAY) && !irr_on(&s_irr[r->idx]);
+    }
     default:
         return false;
     }
@@ -1914,8 +2207,11 @@ static void do_tap(void)
     case V_CAMS:
         if (r) push(V_CAMFULL, 0, NULL);
         break;
-    case V_CAMFULL:
-        pop();
+    case V_CAMFULL: /* the whole picture <-> zoomed in (drag to look around) */
+        s_cam_zoom = !s_cam_zoom;
+        s_cam_ox = s_cam_oy = 0;
+        dial_haptic_play(DIAL_HAPTIC_CLICK);
+        cam_render();
         break;
     case V_HOME:
         if (r) enter_cat((cat_t)r->idx);
@@ -1978,6 +2274,20 @@ static void do_tap(void)
     case V_UTIL:
         if (e) act(e);
         break;
+    case V_IRR: {
+        if (!r || r->kind != R_IRR || r->idx < 0) break;
+        const ha_irr_t *x = &s_irr[r->idx];
+        int k = irr_kind(x);
+        if (is(x->state, "unavailable")) {
+            ui_toast("Indisponível no HA");
+            break;
+        }
+        if (k == IK_STOP) call("button", "press", x->id, "");
+        else if (k == IK_SKIP || k == IK_SCHED) call("switch", "toggle", x->id, "");
+        else if ((k == IK_ZONE || k == IK_CYCLE || k == IK_RELAY) && irr_on(x)) call("switch", "turn_off", x->id, "");
+        else if (k == IK_ZONE || k == IK_CYCLE || k == IK_RELAY) ui_toast("Segure para ligar");
+        break;
+    }
     case V_EDIT: {
         const ha_entity_t *x = ent(t->id);
         if (!x) break;
@@ -2037,6 +2347,9 @@ static void do_hold(void)
     case V_MEDIA:
     case V_UTIL:
         if (e) push(V_EDIT, 0, e->id);
+        break;
+    case V_IRR:
+        if (r && r->kind == R_IRR && r->idx >= 0 && !irr_on(&s_irr[r->idx])) call("switch", "turn_on", s_irr[r->idx].id, "");
         break;
     default:
         break;
@@ -2199,6 +2512,7 @@ static void reload(void)
     build_rooms();
     ha_energy(s_house, &s_en);
     s_n_cams = ha_cameras(s_house, s_cams, HA_MAX_CAMS);
+    s_n_irr = ha_irrigation(s_house, s_irr, HA_MAX_IRR);
 }
 
 /* Screen dark for a minute: let the house go (the Wi-Fi and HA rest); the
@@ -2259,7 +2573,7 @@ static void timer_cb(lv_timer_t *t)
 static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c)
 {
     lv_obj_t *l = ui_label(parent, f, c, "");
-    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    ui_marquee(l); /* "…" past the width, then it scrolls */
     lv_obj_set_height(l, lv_font_get_line_height(f)); /* one line: "…" past the width */
     return l;
 }
@@ -2301,6 +2615,10 @@ static void open_house(lv_obj_t *scr, int house)
     lv_obj_set_style_bg_opa(s_cam_box, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(s_cam_box, false);
     lv_obj_set_clickable(s_cam_box, false);
+    lv_obj_add_event_cb(s_cam_box, cam_drag_ev, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_cam_box, cam_drag_ev, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_cam_box, cam_drag_ev, LV_EVENT_SHORT_CLICKED, NULL);
+    s_cam_zoom = false;
     s_cam_img = lv_image_create(s_cam_box);
     lv_obj_set_clickable(s_cam_img, false);
     lv_obj_set_hidden(s_cam_img, true);

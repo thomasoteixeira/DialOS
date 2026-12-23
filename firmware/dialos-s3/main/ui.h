@@ -41,6 +41,10 @@ bool ui_wifi_visible(void);
 
 /* Helpers shared by apps. */
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text);
+/* A one-line label that ends in "..." when too long: once its text has stayed
+ * the same for 1 s it scrolls instead (back to "..." when the text changes).
+ * Set its text only when it changes, or the scroll starts over. */
+void ui_marquee(lv_obj_t *label);
 lv_obj_t *ui_button(lv_obj_t *parent, const char *text, lv_color_t bg, lv_event_cb_t cb);
 void ui_toast(const char *text);
 

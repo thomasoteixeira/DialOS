@@ -1,6 +1,7 @@
 /*
  * Timer: the time left around the ring (one segment per 1/30), mm:ss in the
- * centre. Stopped: knob = minutes (1..99), tap = start. Running: tap = pause.
+ * centre. Stopped: knob = the duration (5 s steps to 1 min, then 30 s to
+ * 10 min, then minutes to 99), tap = start. Running: tap = pause.
  * Paused: tap = resume, ↺ = back to the set time. It keeps counting with the
  * app closed (timer.c) and wakes the screen and buzzes at the end.
  */
@@ -101,11 +102,9 @@ static void timer_open(lv_obj_t *scr)
 static void timer_knob(int steps)
 {
     if (tmr_state() != TMR_STOPPED || !steps) return;
-    int m = tmr_duration() / 60 + steps; /* a fast turn: the knob acceleration (Ajustes) */
-    if (m < 1) m = 1;
-    if (m > 99) m = 99;
-    if (m * 60 == tmr_duration()) return;
-    tmr_set(m * 60);
+    int was = tmr_duration();
+    tmr_step(steps); /* a fast turn: the knob acceleration (Ajustes) */
+    if (tmr_duration() == was) return;
     dial_haptic_play(DIAL_HAPTIC_TICK);
     draw();
 }
@@ -121,7 +120,7 @@ static void timer_close(void)
 }
 
 const dial_app_t app_timer = {.name = "Timer",
-                              .subtitle = "conta mesmo fora do app",
+                              .subtitle = "de 5 s a 99 min",
                               .icon = DIAL_ICON_TIMER,
                               .color = C_TIMER,
                               .open = timer_open,

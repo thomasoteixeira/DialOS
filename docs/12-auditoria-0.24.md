@@ -331,3 +331,14 @@ Do log da noite (0.34.0 → 0.34.1):
 - **Launcher:** sem a bolinha ao lado de Wi-Fi/bateria; fica só a de avisos novos ao lado do relógio.
 
 **Teste físico:** girar o anel na bateria (deve ficar fluido como no USB). Ajustes › Tela › Apagar = 15 s. Launcher: Casa Araruama no alto à esquerda, Ajustes à direita; depois de 30 min na bateria, aparece "~N h" na faixa. Casa › Luzes: o total cai 10; tocar numa luz liga/desliga, segurar não abre editor. Deslizar curto a partir da borda de baixo abre a Central de controle.
+
+## 0.35.0: rodada de ajustes (itens 7, 8, 9, 11, 13, 15)
+
+- **Câmeras:** com o anel recolhido a imagem cresce para um círculo de 330 px; ao abrir o anel volta ao miolo. Tocar abre em tela cheia; na tela cheia, tocar alterna imagem inteira ↔ zoom (imagem de 1024 px); com zoom, arrastar move a imagem e tocar volta à imagem inteira. Sair com ‹ (ou deslizar →, só sem zoom).
+- **Fases:** em Energia › Fases, abaixo dos W de cada fase aparece a tensão ("A 117 V · B 119 V · C 118 V") e a frequência da rede ("60,0 Hz"), lidas no mesmo aparelho de cada fase.
+- **Irrigação:** nova categoria na Casa (gota azul), achada pelo nome das entidades da placa (`*_irrigacao_*`). O centro mostra a zona ativa e o tempo restante, os níveis da cisterna e da caixa, e a agenda na faixa. O anel tem: zonas 1–4, Ciclo completo, Parar tudo, Pular próxima rega, Agenda, relés 1–8 (incluindo a bomba) e as leituras (cisterna, caixa, bombas). Ligar água ou relé exige **segurar**; desligar é um toque; Parar tudo é um toque.
+- **Timer:** de 5 s a 99 min (passos de 5 s até 1 min, de 30 s até 10 min, depois de 1 min). Quando acaba, a tela fica âmbar piscando com "Acabou", sobre qualquer app, e vibra a cada segundo; tocar ou girar para; "+1 min" recomeça por um minuto. Para sozinho depois de 60 s.
+- **Textos longos:** um título ou uma linha que termina em "..." passa a rolar depois de 1 s parado nele (menus em anel e centro da Casa).
+- **Ar-condicionado:** o centro continua com a temperatura do Daikin; embaixo, pequeno, aparece o sensor do cômodo ("sensor 30,1° · 67%").
+
+**Teste físico:** Casa › Câmeras: esperar o anel recolher (imagem maior), tocar (tela cheia), tocar (zoom), arrastar, tocar (volta), ‹. Energia › Fases: V e Hz. Casa › Irrigação: conferir níveis e agenda; segurar Zona 1 liga a zona, tocar desliga; Parar tudo. Timer: ajustar 10 s, iniciar, abrir outro app e esperar a tela âmbar; testar "+1 min". Clima: "sensor …" embaixo. Um nome longo num menu rola depois de 1 s.

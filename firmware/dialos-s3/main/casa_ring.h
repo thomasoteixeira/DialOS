@@ -46,10 +46,11 @@ int ring_hit(const lv_point_t *p);
 int ring_inner(void);
 #define RING_CORE 124
 
-/* Collapse (docs/13 §1.4): the ring opens on input and becomes a line 1.2 s
+/* Collapse (docs/13 §1.4): the ring opens on input and becomes a line 2.5 s
    later. ring_touch() = input (open now, restart the delay). */
 void ring_touch(void);
 bool ring_open(void); /* fully open: a tap on an item acts */
+int ring_amount(void); /* 0 collapsed .. 1000 open (animating in between) */
 bool ring_band(void); /* fully collapsed: the centre band (hint) shows */
 void ring_set_pinned(bool on);     /* never collapse (the PIN) */
 void ring_on_state(void (*cb)(void)); /* called on every change of the open amount */

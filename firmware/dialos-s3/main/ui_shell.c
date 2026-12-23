@@ -3,6 +3,8 @@
  * overlay on the top layer so an update is visible whatever app is open.
  */
 #include <stdio.h>
+#include <string.h>
+#include "esp_timer.h"
 
 #include "bus.h"
 #include "dcota.h"
@@ -28,6 +30,73 @@ void ui_launcher_build(lv_obj_t *scr);
 void ui_launcher_on_knob(int steps);
 
 /* ------------------------------------------------------------ helpers */
+
+/* ------------------------------------------------------------ marquee */
+
+#define MQ_MAX 16
+#define MQ_WAIT_US 1000000
+static struct {
+    lv_obj_t *l;
+    uint32_t hash;
+    int64_t at;
+} s_mq[MQ_MAX];
+static lv_timer_t *s_mq_timer;
+
+static uint32_t mq_hash(const char *t)
+{
+    uint32_t h = 5381;
+    while (t && *t) h = h * 33 + (uint8_t)*t++;
+    return h;
+}
+
+static bool mq_dotted(lv_obj_t *l)
+{
+    const char *t = lv_label_get_text(l);
+    size_t n = t ? strlen(t) : 0;
+    return n >= 3 && !strcmp(t + n - 3, "...");
+}
+
+static void mq_tick(lv_timer_t *tm)
+{
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < MQ_MAX; i++) {
+        lv_obj_t *l = s_mq[i].l;
+        if (!l) continue;
+        uint32_t h = mq_hash(lv_label_get_text(l));
+        bool scrolling = lv_label_get_long_mode(l) == LV_LABEL_LONG_MODE_SCROLL_CIRCULAR;
+        if (h != s_mq[i].hash) { /* new text: "..." again, wait */
+            if (scrolling) lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+            s_mq[i].hash = mq_hash(lv_label_get_text(l));
+            s_mq[i].at = now;
+            continue;
+        }
+        if (scrolling || now - s_mq[i].at < MQ_WAIT_US || lv_obj_is_hidden(l) || !mq_dotted(l)) continue;
+        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+        s_mq[i].hash = mq_hash(lv_label_get_text(l)); /* the whole text again */
+    }
+}
+
+static void mq_deleted(lv_event_t *e)
+{
+    lv_obj_t *l = lv_event_get_target_obj(e);
+    for (int i = 0; i < MQ_MAX; i++) {
+        if (s_mq[i].l == l) s_mq[i].l = NULL;
+    }
+}
+
+void ui_marquee(lv_obj_t *l)
+{
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    for (int i = 0; i < MQ_MAX; i++) {
+        if (s_mq[i].l) continue;
+        s_mq[i].l = l;
+        s_mq[i].hash = mq_hash(lv_label_get_text(l));
+        s_mq[i].at = esp_timer_get_time();
+        lv_obj_add_event_cb(l, mq_deleted, LV_EVENT_DELETE, NULL);
+        if (!s_mq_timer) s_mq_timer = lv_timer_create(mq_tick, 250, NULL);
+        return;
+    }
+}
 
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text)
 {

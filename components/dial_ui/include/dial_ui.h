@@ -104,6 +104,7 @@ LV_FONT_DECLARE(dial_icons_22); /* the same icons inside the ring cards; falls b
 #define DIAL_SYM_PLUG "\xEF\x87\xA6"   /* F1E6 plug */
 #define DIAL_SYM_DOOR "\xEF\x94\xAB"   /* F52B door open */
 #define DIAL_SYM_MAGIC "\xEF\x83\x90"  /* F0D0 magic (scene) */
+#define DIAL_SYM_DROP "\xEF\x81\x83"   /* F043 tint (water) */
 
 /* Palette (dark, high contrast for a small round screen). */
 #define DIAL_COLOR_BG lv_color_hex(0x07090D)
